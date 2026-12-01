@@ -24,10 +24,12 @@ const Id = z.object({ id: z.string().min(1).max(128) });
 const localOrigin = (origin: string) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
 export function createApp(options: { store: SqliteStore; token: string; accountId?: string; profileScope?: ProfileScope;
   profiles?: { registry: ProfileRegistry; onQuiesced?: (operation: ProfileOperation) => Promise<void>; activation?: boolean; drainTimeoutMs?: number };
-  desktopDir?: string; onPcDisplay?: (intent: PcDisplayIntent) => Promise<void>;
+  desktopDir?: string; headless?: boolean; onPcDisplay?: (intent: PcDisplayIntent) => Promise<void>;
   onShutdownPhase?: (phase: 'gating' | 'transport' | 'requests' | 'reply-work' | 'workflow' | 'profile-transition' | 'storage' | 'stopped') => void;
   now?: () => number; seed?: boolean; remoteModel?: RemoteModel; whatsapp?: { authDir: string; requireOwnerLock?: boolean }; allowedOrigins?: string[]; launcher?: { rootId:string; instanceId:string } }) {
-  const app = Fastify({ logger: false, bodyLimit: 16384 });
+  // Outlast the upstream's usual 90s idle pool, but bound incomplete request bodies.
+  // Neither timeout cuts off admitted work during the graceful drain.
+  const app = Fastify({ logger: false, bodyLimit: 16384, trustProxy: false, keepAliveTimeout: 95_000, requestTimeout: 120_000 });
   const now = options.now ?? Date.now;
   const accountId = options.accountId ?? (options.whatsapp ? 'whatsapp-owner' : DEMO_ACCOUNT);
   const scope = Object.freeze(options.profileScope ?? { profileId: 'original', accountId, revision: 0 });
@@ -105,12 +107,18 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
   }});
   const generateDraft=draftGenerator(flow,options.remoteModel,media,audio,now);
   const mediaReplies=new Map<string,()=>void>();
-  app.register(cors, { origin: (origin, callback) => callback(null, !origin || allowedOrigin(origin)) });
+  // Run the peer and Origin checks before CORS can answer a preflight.
   app.addHook('onRequest', async (request, reply) => {
     const ip = request.ip.replace(/^::ffff:/,'');
     if (!(ip === '::1' || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip))) return reply.code(403).send({ error: 'private_network_only' });
     const origin = request.headers.origin;
     if (origin && !allowedOrigin(origin)) return reply.code(403).send({ error: 'origin_denied' });
+  });
+  app.register(cors, {
+    origin: (origin, callback) => callback(null, !!origin && allowedOrigin(origin)),
+    maxAge: 60, exposedHeaders: ['X-Otherme-Profile', 'X-Otherme-Revision', 'X-Otherme-Media-Version'],
+  });
+  app.addHook('onRequest', async (request, reply) => {
     // The router decodes literal segments before these hooks. Check its matched
     // route too, so an encoded API prefix cannot inherit public-asset access.
     if (options.desktopDir && ['GET', 'HEAD'].includes(request.method)
@@ -250,7 +258,8 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
   });
   app.post('/v1/local-provision', async request => {
     z.object({ confirmLocalDemo: z.literal(true) }).strict().parse(request.body);
-    if (!['127.0.0.1', '::1'].includes(request.ip.replace(/^::ffff:/, '')) || !request.headers.origin || !localOrigin(request.headers.origin))
+    // A reverse proxy's loopback socket does not establish a local browser.
+    if (options.headless || !['127.0.0.1', '::1'].includes(request.ip.replace(/^::ffff:/, '')) || !request.headers.origin || !localOrigin(request.headers.origin))
       throw new DomainError('local_browser_provision_only', 403);
     return { token: options.token, demo: !whatsapp };
   });

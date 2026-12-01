@@ -40,7 +40,7 @@ test('Assistant history feedback is local and retry recovery does not clear an u
   });
   const assistant=assistantFixture(f);assistant.render();await settle();let tree=assistant.render();
   const feedback=nodes(tree).find(node=>node.props?.accessibilityRole==='alert');
-  assert.match(feedback?.props.children ?? '',/Could not reach the Windows service to refresh/);
+  assert.match(feedback?.props.children ?? '',/Could not reach the Otherme service to refresh/);
   assert.equal(f.render().error,'Send outcome is unknown. Do not resend.');
   const retry=nodes(tree).find(node=>node.props?.label==='Retry Assistant history');assert.ok(retry);assert.equal(retry.props.disabled,false);
   fail=false;retry.props.onPress();await settle();tree=assistant.render();

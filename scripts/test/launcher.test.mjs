@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { fork } from 'node:child_process';
+import { fork, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { once } from 'node:events';
 import { EventEmitter } from 'node:events';
 import { ensureService, inspectService, stopOwned, openDesktop } from '../launcher-service.mjs';
 import { createPcQrViewer } from '../pc-qr.mjs';
+import { acquireLauncherLock } from '../launcher-lock.mjs';
 
 const token = 'synthetic-owner-token';
 const identity = { service: 'otherme-backend', protocol: 2, accountId: 'whatsapp-owner', profileScope: { profileId: 'original', accountId: 'whatsapp-owner', revision: 0 }, demo: false, whatsapp: 'connected',rootId:'synthetic-root',instanceId:'synthetic-instance' };
@@ -16,6 +20,76 @@ async function fake(handler) {
   assert.notEqual(port, 3210); assert.notEqual(port, 8081); assert.notEqual(port, 8083);
   return { port, close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }) };
 }
+function lockFixture(t, options = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'otherme-test-lock-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return { path: join(dir, 'launcher.lock'), metadata: { pid: process.pid, rootId: basename(dir), instanceId: 'launcher-a', startedAt: new Date().toISOString(), headless: true, ...options } };
+}
+const probeError = code => () => { throw Object.assign(new Error(code), { code }); };
+const staleSupported = ['linux', 'win32'].includes(process.platform);
+
+test('launcher lock writes ownership metadata, refuses its live PID, and cleans up on release', async t => {
+  const {path, metadata} = lockFixture(t);
+  const release = await acquireLauncherLock(path, metadata);
+  try {
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), metadata);
+    await assert.rejects(acquireLauncherLock(path, metadata), /Ownership could not be verified/);
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), metadata);
+  } finally { release(); }
+  assert.throws(() => readFileSync(path), { code: 'ENOENT' });
+});
+
+test('launcher lock recovery refuses EPERM, unknown probe errors, foreign and malformed ownership', { skip: !staleSupported }, async t => {
+  const {path, metadata} = lockFixture(t);
+  for (const [contents, probe] of [
+    [JSON.stringify(metadata), probeError('EPERM')], [JSON.stringify(metadata), probeError('EIO')],
+    [JSON.stringify({...metadata, rootId: 'foreign'}), probeError('ESRCH')],
+    [JSON.stringify({...metadata, pid: -1}), probeError('ESRCH')], ['null', probeError('ESRCH')], ['{', probeError('ESRCH')],
+  ]) {
+    writeFileSync(path, contents);
+    await assert.rejects(acquireLauncherLock(path, metadata, { probe }), /Ownership could not be verified/);
+    assert.equal(readFileSync(path, 'utf8'), contents);
+  }
+});
+
+test('dead same-checkout holder is reclaimed by only one launcher', { skip: !staleSupported }, async t => {
+  const {path, metadata} = lockFixture(t);
+  writeFileSync(path, JSON.stringify({...metadata, instanceId: 'old'}));
+  let allow;
+  const vacant = new Promise(resolve => { allow = resolve; });
+  let checking;
+  const reached = new Promise(resolve => { checking = resolve; });
+  const first = acquireLauncherLock(path, metadata, { probe: probeError('ESRCH'), verifyVacant: () => { checking(); return vacant; } });
+  await reached;
+  try {
+    await assert.rejects(acquireLauncherLock(path, {...metadata, instanceId: 'launcher-b'}, { probe: probeError('ESRCH') }), /Ownership could not be verified/);
+  } finally { allow(true); (await first)(); }
+  assert.throws(() => readFileSync(path), { code: 'ENOENT' });
+});
+
+test('legacy empty locks are reclaimed only in headless mode on a verified vacant port', { skip: !staleSupported }, async t => {
+  const {path, metadata} = lockFixture(t);
+  writeFileSync(path, '');
+  await assert.rejects(acquireLauncherLock(path, {...metadata, headless: false}), /Ownership could not be verified/);
+  await assert.rejects(acquireLauncherLock(path, metadata, { verifyVacant: () => false }), /Ownership could not be verified/);
+  assert.equal(readFileSync(path, 'utf8'), '');
+  const release = await acquireLauncherLock(path, metadata, { verifyVacant: () => true });
+  try { assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), metadata); } finally { release(); }
+});
+
+test('unexpected clean child exit is a headless failure but requested stops and PC exits stay clean', () => {
+  for (const [headless, stopRequested, expected] of [[true, false, 1], [true, true, 0], [false, false, 0]]) {
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { spawn } from 'node:child_process';
+      import { handleBackendExit } from ${JSON.stringify(new URL('../launcher-service.mjs', import.meta.url).href)};
+      const child = spawn(process.execPath, ['-e', '']);
+      child.once('exit', () => handleBackendExit({ headless: ${headless}, stopRequested: ${stopRequested}, requestStop: () => console.info('stop requested') }));
+    `], { encoding: 'utf8' });
+    assert.equal(result.status, expected, result.stderr);
+    assert.match(result.stdout, /stop requested/);
+  }
+});
+
 test('occupied port attaches only with matching token, live account and launcher identity, without starting anything', async () => {
   let requests = 0;
   const service = await fake((req, res) => {

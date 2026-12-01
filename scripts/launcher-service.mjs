@@ -51,7 +51,7 @@ export async function ensureService({ port, rootId, instanceId, profileScope, re
   const existing = await inspectService(port, readToken(),{rootId, ...(profileScope ? { instanceId, profileScope } : {})});
   if (shouldStop()) throw new Error('Startup cancelled. Waiting for owned work to stop.');
   if (existing) return { owned: false, child: null, identity: existing };
-  const child = start();
+  const child = await start();
   let spawnFailed = false;
   child.once('error', () => { spawnFailed = true; });
   for (let i = 0; i < attempts; i++) {
@@ -67,7 +67,13 @@ export async function ensureService({ port, rootId, instanceId, profileScope, re
       if (i === attempts - 1) throw error;
     }
   }
-  throw new Error('Backend did not become ready. Inspect its window output before trying again.');
+  throw new Error('Backend did not become ready. Check the backend logs before trying again.');
+}
+
+export function handleBackendExit({ headless, stopRequested, requestStop }) {
+  console.info('Backend stopped.');
+  if (headless && !stopRequested) process.exitCode = 1;
+  requestStop();
 }
 
 export async function stopOwned(child, timeoutMs = 15000, identity) {

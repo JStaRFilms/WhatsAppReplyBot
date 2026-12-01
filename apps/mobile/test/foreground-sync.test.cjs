@@ -46,8 +46,8 @@ test('read timeout is bounded even when transport ignores abort and retry clears
     return json(snapshot(a,2));
   });
   const pending=f.render().refresh();await settle();timeout();await settle();
-  assert.match(f.render().error,/Could not refresh/);assert.doesNotMatch(f.render().error,/send|No action|acknowledge/i);
-  assert.equal(f.render().snapshotFresh,false);assert.ok(f.render().snapshot);
+  assert.equal(f.render().error,null);assert.equal(f.render().status,'online');
+  assert.equal(f.render().pcStatus,'authenticated');assert.equal(f.render().snapshotFresh,false);assert.ok(f.render().snapshot);
   await pending;
   assert.equal(reads,2);assert.equal(f.render().error,null);assert.equal(f.render().snapshotFresh,true);
   f.render().reportError('A send outcome is unknown. Do not resend.');
@@ -62,6 +62,54 @@ test('transport read retries stop at three; authentication is not retried',async
   await f.render().refresh();assert.equal(reads,1);assert.equal(f.render().pcStatus,'auth-required');
   f.respond(async call=>json(call.path==='/v1/session'?descriptor(a):snapshot(a)));
   await f.render().refresh();assert.equal(f.render().error,null);assert.equal(f.render().pcStatus,'authenticated');
+});
+
+test('a proxy outage marks cached data stale, recovers on read retry and never replays mutations',async()=>{
+  const f=providerFixture(),a=scope();await f.connect(a);
+  let snapshotReads=0;
+  f.respond(async({path,method})=>{
+    if(method==='POST' || path==='/v1/snapshot' && ++snapshotReads===1)return new Response('Bad Gateway',{status:502});
+    return json(path==='/v1/session'?descriptor(a):snapshot(a,7));
+  });
+  const retry=f.render().refresh();await settle();
+  assert.equal(f.render().status,'online');assert.equal(f.render().snapshotFresh,false);
+  await retry;
+  assert.equal(snapshotReads,2);assert.equal(f.render().snapshot.conversations[0].workflowVersion,7);
+  await assert.rejects(f.render().mutate('/v1/synthetic-action',z.unknown(),{}),/outcome is unconfirmed/);
+  assert.equal(f.calls.filter(call=>call.method==='POST').length,1);
+});
+
+test('saved credentials keep polling after a long startup outage without a false profile-change warning',async()=>{
+  const a=scope(),f=providerFixture({saved:JSON.stringify({url:'http://synthetic.local',token:'synthetic-token',scope:a}),
+    appGlobals:{setTimeout:fn=>{queueMicrotask(fn);return 1;},clearTimeout(){}}});
+  f.respond(async()=>new Response('Service Unavailable',{status:503}));
+  f.render();f.h.flush();await settle();f.render();f.h.flush();
+  const tick=f.timers.at(-1);
+  assert.equal(f.render().status,'offline');
+  for(let i=0;i<31;i++)tick();
+  await settle();f.render();f.h.flush();
+  assert.equal(f.render().profileNotice,null);
+  f.respond(async({path})=>json(path==='/v1/session'?descriptor(a):snapshot(a,8)));
+  tick();await settle();
+  assert.equal(f.render().status,'online');assert.equal(f.render().snapshot.conversations[0].workflowVersion,8);
+});
+
+test('browser online and restored-page events refresh visible data without waiting for a poll',async()=>{
+  const window=new EventTarget(),document={visibilityState:'visible',hasFocus:()=>false};
+  const f=providerFixture({foregroundGlobals:{window,document}}),a=scope();
+  await f.connect(a);f.render();f.h.flush();await settle();
+  const pending=deferred();f.respond(()=>pending.promise);
+  const old=f.render().refresh();await settle();const signal=f.calls.at(-1).signal;
+  f.respond(async({path})=>json(path==='/v1/session'?descriptor(a):snapshot(a,3)));
+  window.dispatchEvent(new Event('online'));await settle();
+  assert.equal(signal.aborted,true);assert.equal(f.render().snapshot.conversations[0].workflowVersion,3);
+  pending.resolve(json(descriptor(a)));await old;
+  const before=f.calls.length;
+  const pageShow=persisted=>window.dispatchEvent(Object.assign(new Event('pageshow'),{persisted}));
+  pageShow(false);document.visibilityState='hidden';pageShow(true);window.dispatchEvent(new Event('online'));
+  assert.equal(f.calls.length,before);
+  document.visibilityState='visible';pageShow(true);await settle();
+  assert.equal(f.calls.length,before+2);
 });
 
 test('authenticated PC without accepted profile saves private credential and reconnect does not provision again',async()=>{

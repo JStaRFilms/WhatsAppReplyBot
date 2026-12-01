@@ -14,6 +14,11 @@ export const WhatsAppStatus = z.object({
   error: z.string().nullable(), historyMessages: z.number(),
 });
 export type WhatsAppStatus = z.infer<typeof WhatsAppStatus>;
+const Disconnect = z.object({ output: z.object({ statusCode: z.number() }), data: z.object({ tag: z.string() }).optional().catch(undefined) });
+const recoverableDisconnects = new Set<number>([
+  DisconnectReason.connectionClosed, DisconnectReason.connectionLost, DisconnectReason.restartRequired, DisconnectReason.unavailableService,
+  502, 504, // WebSocket upgrade can report an upstream gateway failure.
+]);
 export class WhatsAppAdapter {
   private readonly loadAuth = useMultiFileAuthState;
   private readonly makeSocket = makeWASocket;
@@ -25,9 +30,12 @@ export class WhatsAppAdapter {
   private sealed = false;
   private generation = 0;
   private stopping: Promise<void> | undefined;
+  private rejectedSocketClosed: Promise<void> | undefined;
   private reconnect: ReturnType<typeof setTimeout> | undefined;
+  private reconnectAttempts = 0;
   private openedAt = 0;
   private events: Promise<void> = Promise.resolve();
+  private credentialsSaved: Promise<void> = Promise.resolve();
   private batchItems = 0;
   private batchStartedAt = 0;
   private connectionLife = new AbortController();
@@ -43,11 +51,25 @@ export class WhatsAppAdapter {
     if (this.starting) return this.starting;
     if (this.socket && ['connecting','connected','qr'].includes(this.status.state)) return;
     this.stopped = false;
-    clearTimeout(this.reconnect);
+    clearTimeout(this.reconnect); this.reconnect = undefined;
     this.starting = this.connect(this.generation);
     try { await this.starting; } finally { this.starting = undefined; }
   }
+  private scheduleReconnect(generation: number): void {
+    const delay = Math.min(30000, 1000 * 2 ** Math.min(this.reconnectAttempts++, 5));
+    this.reconnect = setTimeout(() => {
+      this.reconnect = undefined;
+      if (this.stopped || this.sealed || generation !== this.generation) return;
+      void this.start().catch(() => {
+        if (!this.stopped && generation === this.generation) this.fail('WhatsApp reconnection failed. Check the saved login and use Connect WhatsApp again.');
+      });
+    }, delay);
+  }
   private async connect(generation: number): Promise<void> {
+    await this.rejectedSocketClosed;
+    // Baileys may ask for a new socket immediately after emitting pairing credentials.
+    await this.credentialsSaved;
+    if (this.stopped || this.sealed || generation !== this.generation) return;
     const ownerPath = join(this.authDir, 'owner-identity.json');
     let owner: string | undefined;
     if (this.requireOwnerLock || existsSync(ownerPath)) {
@@ -74,9 +96,16 @@ export class WhatsAppAdapter {
       },
     });
     this.socket = socket;
-    socket.ev.on('creds.update', () => { this.enqueue(async () => {
-      if (!this.stopped && this.socket === socket && generation === this.generation) await saveCreds();
-    }); });
+    socket.ev.on('creds.update', () => {
+      if (this.stopped || this.socket !== socket || generation !== this.generation) return;
+      this.credentialsSaved = this.credentialsSaved.then(async () => {
+        if (this.stopped || generation !== this.generation) return;
+        if (owner && state.creds.me && jidNormalizedUser(state.creds.me.id) !== owner) return;
+        await saveCreds();
+      }).catch(() => {
+        if (!this.stopped && generation === this.generation) this.status = { ...this.status, error: 'WhatsApp credentials could not be saved.' };
+      });
+    });
     socket.ev.on('connection.update', update => {
       if (this.stopped || this.socket !== socket || generation !== this.generation) return;
       if (update.qr) {
@@ -86,7 +115,17 @@ export class WhatsAppAdapter {
       }
       if (update.connection === 'open') {
         const me = state.creds.me?.id;
-        if (!me) { this.fail('WhatsApp did not provide an owner identity.'); socket.end(new Error('identity_missing')); return; }
+        const rejectIdentity = (message: string) => {
+          if (this.verifiedSocket === socket) {
+            this.connectionLife.abort(); this.clearPresence(); this.onConnectionLost?.();
+          }
+          this.stopped = true; this.generation++;
+          this.socket = undefined; this.verifiedSocket = undefined;
+          this.fail(message);
+          this.rejectedSocketClosed = Promise.resolve(socket.end(new Error('owner_identity_unverified')));
+          void this.rejectedSocketClosed.catch(() => {});
+        };
+        if (!me) { rejectIdentity('WhatsApp did not provide an owner identity.'); return; }
         const owner = jidNormalizedUser(me);
         const path = join(this.authDir, 'owner-identity.json');
         try {
@@ -97,8 +136,7 @@ export class WhatsAppAdapter {
             writeFileSync(path, JSON.stringify({ owner }), { mode: 0o600, flag: 'wx' });
           }
         } catch {
-          this.fail('Owner identity could not be verified. Account history was not mixed.');
-          this.stopped = true; this.verifiedSocket = undefined; socket.end(new Error('owner_mismatch')); return;
+          rejectIdentity('Owner identity could not be verified. Account history was not mixed.'); return;
         }
         this.connectionLife = new AbortController();
         this.verifiedSocket = socket;
@@ -106,11 +144,20 @@ export class WhatsAppAdapter {
       }
       if (update.connection === 'close') {
         this.connectionLife.abort(); this.clearPresence(); this.onConnectionLost?.();
-        this.socket = undefined; this.verifiedSocket = undefined; this.status = { ...this.status, state: 'disconnected', qr: null };
-        const parsed = z.object({ output: z.object({ statusCode: z.number() }) }).safeParse(update.lastDisconnect?.error);
-        if (parsed.success && parsed.data.output.statusCode === DisconnectReason.loggedOut) {
-          this.stopped = true; this.fail('WhatsApp logged out. In Settings, use Repair this number to re-link it, or Use another number for a separate profile.');
-        } else if (!this.stopped) this.reconnect = setTimeout(() => { void this.start().catch(() => this.fail('WhatsApp reconnection failed. Use Connect WhatsApp again.')); }, 3000);
+        if (this.verifiedSocket === socket && this.clock() - this.openedAt >= 30000) this.reconnectAttempts = 0;
+        this.socket = undefined; this.verifiedSocket = undefined; this.status = { ...this.status, state: 'disconnected', qr: null, error: null };
+        const disconnect = Disconnect.safeParse(update.lastDisconnect?.error);
+        const code = disconnect.data?.output.statusCode;
+        const conflict = code === DisconnectReason.connectionReplaced || disconnect.data?.data?.tag === 'conflict';
+        if (!conflict && (code !== undefined && recoverableDisconnects.has(code) || !update.lastDisconnect?.error)) {
+          this.scheduleReconnect(generation);
+        } else {
+          this.stopped = true; this.generation++; this.reconnectAttempts = 0;
+          this.fail(code === DisconnectReason.loggedOut
+            ? 'WhatsApp logged out. In Settings, use Repair this number to re-link it, or Use another number for a separate profile.'
+            : conflict ? 'Another WhatsApp connection replaced this one. Check linked devices before reconnecting.'
+              : 'WhatsApp rejected the connection. Check linked devices and the saved login before reconnecting.');
+        }
       }
     });
     socket.ev.on('lid-mapping.update', mapping => {
@@ -531,13 +578,18 @@ export class WhatsAppAdapter {
   quiesce(): Promise<void> { this.sealed = true; return this.stop(); }
   stop(): Promise<void> {
     if (this.stopping) return this.stopping;
-    if (this.stopped && !this.socket && !this.starting) return this.events;
-    this.stopped = true; this.generation++;
-    clearTimeout(this.reconnect); this.connectionLife.abort(); this.clearPresence(); this.onConnectionLost?.();
+    const alreadyStopped = this.stopped && !this.socket && !this.starting;
+    this.stopped = true; this.generation++; this.reconnectAttempts = 0;
+    clearTimeout(this.reconnect); this.reconnect = undefined;
+    this.connectionLife.abort(); this.clearPresence();
+    if (!alreadyStopped) this.onConnectionLost?.();
     const socket = this.socket; this.socket = undefined; this.verifiedSocket = undefined;
-    socket?.end(new Error('Owner disconnected'));
     const work = (async () => {
-      await this.starting;
+      await socket?.end(new Error('Owner disconnected'));
+      await this.rejectedSocketClosed;
+      // Startup failures are reported by start(); they must not prevent draining.
+      await this.starting?.catch(() => {});
+      await this.credentialsSaved;
       await this.events;
       await Promise.allSettled(this.presenceLanes.values());
       this.status = { ...this.status, state: 'disconnected', qr: null };

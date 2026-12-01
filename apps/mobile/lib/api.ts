@@ -14,7 +14,7 @@ const labels: Record<string, string> = {
   whatsapp_not_connected: 'Connect WhatsApp in Settings before sending.',
   start_live_backend: 'Start pnpm backend:live on your computer first.',
   unverified_chat_identity: 'This contact identity is not verified yet. No send was attempted.',
-  owner_auth_required: 'Reconnect this client to the Windows service.',
+  owner_auth_required: 'Reconnect this client to the Otherme service.',
   ai_access_denied: 'AI is off or paused for this contact.',
   stale_draft: 'This draft is outdated. Request a fresh one.',
   stale_workflow: 'The conversation changed. Request a fresh draft.',
@@ -24,18 +24,18 @@ const labels: Record<string, string> = {
   model_consent_required: 'Allow OpenRouter text drafts in Settings first.',
   model_consent_revoked: 'OpenRouter consent was disabled. This draft was discarded.',
   media_unavailable: 'This attachment is unavailable.',
-  media_encoder_unavailable: 'Install FFmpeg on the Windows service to display media.',
+  media_encoder_unavailable: 'Install FFmpeg on the device running Otherme to display media.',
   image_too_large:'Choose an image under 10 MB.',
   invalid_image:'This image could not be read. Choose another.',
   unsupported_image:'This image format is not supported.',
   image_upload_busy:'Another image is processing. Try again shortly.',
   model_request_failed: 'The model request failed. No draft was approved or sent.',
   invalid_model_response: 'The model returned an invalid action. Nothing was sent.',
-  local_browser_provision_only: 'Enter the service token from your computer to connect this device.',
-  client_upgrade_required: 'Update Otherme and the Windows service, then reconnect. Profile protocol 2 is required.',
+  local_browser_provision_only: 'Enter the service token from the device running Otherme.',
+  client_upgrade_required: 'Update the Otherme app and service, then reconnect. Profile protocol 2 is required.',
   profile_scope_changed: 'The active account changed. Review it before continuing.',
   profile_transition_in_progress: 'An account change is still in progress. No action was retried.',
-  launcher_restart_required: 'Start Otherme with its Windows launcher before changing accounts.',
+  launcher_restart_required: 'Start the service with the Otherme launcher before changing accounts.',
   profile_busy: 'A send is still in progress. Wait for its outcome before changing accounts.',
 };
 export class ApiError extends Error {
@@ -46,7 +46,7 @@ export function sameScope(a: ProfileScope | null | undefined, b: ProfileScope | 
 }
 export class ReadError extends Error {}
 export class UnconfirmedMutationError extends Error {
-  constructor(connectionChanged = false) { super((connectionChanged ? 'Connection changed. ' : '') + 'The Windows service did not acknowledge this request. Its outcome is unconfirmed. No action was retried.'); }
+  constructor(connectionChanged = false) { super((connectionChanged ? 'Connection changed. ' : '') + 'The Otherme service did not acknowledge this request. Its outcome is unconfirmed. No action was retried.'); }
 }
 export class ApiClient {
   readonly scope: ProfileScope | undefined;
@@ -68,7 +68,7 @@ export class ApiClient {
   }
   private headers(contentType?: string): Record<string,string> {
     this.assertActive();
-    if (!this.token) throw new Error('Connect to the Windows service first.');
+    if (!this.token) throw new Error('Connect to the Otherme service first.');
     return { Authorization: 'Bearer '+this.token, ...(contentType ? {'Content-Type':contentType} : {}),
       ...(this.scope ? {'X-Otherme-Profile':this.scope.profileId,'X-Otherme-Revision':String(this.scope.revision)} : {}) };
   }
@@ -86,7 +86,7 @@ export class ApiClient {
     this.requests.set(abort,readOnly);
     const timeout = setTimeout(()=>abort.abort(),expectedVersion ? 45000 : path === '/v1/snapshot' ? 20000 : 10000);
     const interrupted = () => readOnly
-      ? new ReadError('Could not refresh from the Windows service. Showing cached data, if available.')
+      ? new ReadError('Could not refresh from the Otherme service. Showing cached data, if available.')
       : new UnconfirmedMutationError();
     const check = () => {
       this.assertActive();
@@ -108,6 +108,9 @@ export class ApiClient {
         const parsed = Failure.safeParse(await wait(response.json().catch(()=>null)));
         check();
         if (parsed.success && !upgradeRequired) code = parsed.data.error;
+        // A proxy error page is not an authoritative rejection from Otherme.
+        const gatewayFailure = !parsed.success && [408, 502, 503, 504].includes(response.status);
+        if (gatewayFailure || readOnly && (response.status === 429 || code === 'service_stopping')) throw interrupted();
         const error = new ApiError(code);
         if (code === 'profile_scope_changed' || code === 'profile_transition_in_progress' || code === 'client_upgrade_required') {
           this.invalidScope?.(error);this.revoke();
@@ -138,10 +141,11 @@ export class ApiClient {
       check();
       return result;
     } catch (error) {
-      if (error instanceof ApiError) throw error;
+      if (error instanceof ApiError || error instanceof UnconfirmedMutationError) throw error;
       if (!readOnly) throw new UnconfirmedMutationError(this.revoked);
       check();
-      throw new ReadError('Could not reach the Windows service to refresh. Showing cached data, if available.');
+      if (error instanceof ReadError) throw error;
+      throw new ReadError('Could not reach the Otherme service to refresh. Showing cached data, if available.');
     } finally {
       clearTimeout(timeout);
       if(rejectAbort)abort.signal.removeEventListener('abort',rejectAbort);

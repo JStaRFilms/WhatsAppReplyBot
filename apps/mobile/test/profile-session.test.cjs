@@ -47,7 +47,7 @@ test('426 and pre-profile service 404 give upgrade guidance; scope rejection nev
   for(const status of [404,426]){
     let calls=0;
     const {ApiClient}=apiFixture(async()=>{calls++;return json({error:'not_found'},status);});
-    await assert.rejects(new ApiClient('http://synthetic.local','synthetic-token').session(),/Update Otherme and the Windows service/);
+    await assert.rejects(new ApiClient('http://synthetic.local','synthetic-token').session(),/Update the Otherme app and service/);
     assert.equal(calls,1);
   }
   for(const code of ['profile_scope_changed','profile_transition_in_progress']){

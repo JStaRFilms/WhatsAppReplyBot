@@ -30,13 +30,13 @@ export default function Settings() {
     borderWidth: 1, borderColor: palette.border, borderRadius: 12, padding: 14 };
   const section = { gap: 12, paddingBottom: 20, borderBottomWidth: 1, borderColor: palette.border };
   return <Page title="Settings">
-    <View style={section}><Text style={{ fontFamily: fonts.semibold, fontSize: 16, color: palette.text }}>PC service</Text>
+    <View style={section}><Text style={{ fontFamily: fonts.semibold, fontSize: 16, color: palette.text }}>Otherme service</Text>
     <TextInput accessibilityLabel="Service address" autoCapitalize="none" autoCorrect={false} value={url} onChangeText={setUrl} style={input}/>
     <TextInput accessibilityLabel="Service token" autoCapitalize="none" autoCorrect={false} secureTextEntry value={token} onChangeText={setToken}
       placeholder={hasSavedCredential && sameAddress?'Saved service token, leave blank to reuse':'Service token'} placeholderTextColor={palette.muted} style={input}/>
-    <Button label={pcStatus==='connecting'?'Connecting to PC…':connected?'Connected to PC':pcStatus==='auth-required'?'Update PC connection':hasSavedCredential && sameAddress?'Reconnect to PC':'Connect to PC'}
+    <Button label={pcStatus==='connecting'?'Connecting…':connected?'Connected to Otherme':pcStatus==='auth-required'?'Update service connection':hasSavedCredential && sameAddress?'Reconnect to Otherme':'Connect to Otherme'}
       disabled={pcStatus==='connecting' || connected} onPress={() => { void connect(url, token || undefined).finally(()=>setToken('')); }}/>
-    <Text selectable style={{ fontFamily: fonts.regular, fontSize: 13, lineHeight: 20, color: palette.muted }}>{pcStatus==='auth-required'?'The saved service token was not accepted. Check the service address and token on your PC.':hasSavedCredential?'The saved service token is reused. Linking WhatsApp does not need it again.':'Enter the service token from your PC once. Use trusted Wi-Fi.'}</Text>
+    <Text selectable style={{ fontFamily: fonts.regular, fontSize: 13, lineHeight: 20, color: palette.muted }}>{pcStatus==='auth-required'?'The saved service token was not accepted. Check the address and token on the device running Otherme.':hasSavedCredential?'Otherme reuses the saved service token. Linking WhatsApp does not need it again.':'Enter the service address and token. Use trusted Wi-Fi for a local address, or connect to Tailscale for a private HTTPS address.'}</Text>
     </View>
     <View style={section}><ProfileControls/></View>
     <View style={section}><WhatsAppConnection/></View>

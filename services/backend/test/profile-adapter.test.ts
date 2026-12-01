@@ -6,13 +6,14 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setImmediate as flush } from 'node:timers/promises';
 import { SqliteStore, Workflow } from '@replybot/core';
+import { DisconnectReason } from '@whiskeysockets/baileys';
 import { WhatsAppAdapter } from '../src/whatsapp.ts';
 
-function fixture(requireLock = true) {
+function fixture(requireLock = true, clock = Date.now) {
   const auth = mkdtempSync(join(tmpdir(), 'otherme-synthetic-adapter-'));
   writeFileSync(join(auth, 'owner-identity.json'), JSON.stringify({ owner: '456@s.whatsapp.net' }));
   const store = new SqliteStore(); const flow = new Workflow(store, 'a'); let losses = 0;
-  const adapter = new WhatsAppAdapter(flow, auth, async () => {}, () => { losses++; }, Date.now, requireLock);
+  const adapter = new WhatsAppAdapter(flow, auth, async () => {}, () => { losses++; }, clock, requireLock);
   return { auth, store, flow, adapter, losses: () => losses, dispose: () => { store.close(); rmSync(auth, { recursive: true, force: true }); } };
 }
 
@@ -66,34 +67,108 @@ test('saved mismatched owner never opens a socket or rewrites auth; registered f
   }
 });
 
+function deferred() {
+  let resolve: () => void = () => {};
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 test('shutdown wins an in-flight auth startup and clears connection callback only once', async () => {
-  const f = fixture(); let release: () => void = () => {}; let sockets = 0;
-  const authLoaded = new Promise<void>(resolve => { release = resolve; });
+  const f = fixture(); const { promise: authLoaded, resolve: release } = deferred();
+  const { promise: loading, resolve: entered } = deferred();
+  let sockets = 0;
   Object.defineProperties(f.adapter, {
-    loadAuth: { value: async () => { await authLoaded; return { state: { creds: {}, keys: {} }, saveCreds: async () => {} }; } },
+    loadAuth: { value: async () => { entered(); await authLoaded; throw new Error('synthetic auth read failed'); } },
     makeSocket: { value: () => { sockets++; throw new Error('must not create a socket'); } },
   });
   try {
-    const startup = f.adapter.start(); const stopped = f.adapter.quiesce();
-    release(); await startup; await stopped; await f.adapter.quiesce();
+    const startup = f.adapter.start(); await loading; const stopped = f.adapter.quiesce();
+    release(); await assert.rejects(startup, /synthetic auth read failed/); await stopped; await f.adapter.quiesce();
     assert.equal(sockets, 0); assert.equal(f.losses(), 1);
     await assert.rejects(f.adapter.start(), /profile_transition_in_progress/);
   } finally { release(); await f.adapter.stop(); f.dispose(); }
 });
 
-test('shutdown drains an admitted credential write and rejects late socket credential events', async () => {
-  const f = fixture(); const ev = new EventEmitter(); let writes = 0; let release: () => void = () => {}; let entered: () => void = () => {};
-  const saving = new Promise<void>(resolve => { entered = resolve; }); const finish = new Promise<void>(resolve => { release = resolve; });
+test('shutdown drains the socket close and admitted credential write, and rejects late credential events', async () => {
+  const f = fixture(); const ev = new EventEmitter(); let writes = 0;
+  const { promise: saving, resolve: entered } = deferred();
+  const { promise: finish, resolve: release } = deferred();
+  const { promise: socketClosed, resolve: finishClose } = deferred();
   Object.defineProperties(f.adapter, {
     loadAuth: { value: async () => ({ state: { creds: {}, keys: {} }, saveCreds: async () => { writes++; entered(); await finish; } }) },
-    makeSocket: { value: () => ({ ev, end: () => {} }) },
+    makeSocket: { value: () => ({ ev, end: () => socketClosed }) },
   });
   try {
     await f.adapter.start(); ev.emit('creds.update', {}); await saving;
     let stopped = false; const closing = f.adapter.quiesce().then(() => { stopped = true; });
     ev.emit('creds.update', {}); ev.emit('connection.update', { connection: 'close' });
-    await flush(); assert.equal(stopped, false); release(); await closing;
+    await flush(); assert.equal(stopped, false);
+    release(); await flush(); assert.equal(stopped, false);
+    finishClose(); await closing;
     ev.emit('creds.update', {}); await f.adapter['events'];
     assert.equal(writes, 1); assert.equal(f.adapter.snapshot().state, 'disconnected'); assert.equal(f.losses(), 1);
-  } finally { release(); await f.adapter.stop(); f.dispose(); }
+  } finally { release(); finishClose(); await f.adapter.stop(); f.dispose(); }
+});
+
+const disconnect = (socket: EventEmitter, code: number, tag?: string) => {
+  socket.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: code }, data: { tag } } } });
+};
+
+test('restart-required waits for saved credentials; transient drops back off and stop cancels retries', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 100_000, loads = 0;
+  const f = fixture(true, () => now), sockets: EventEmitter[] = [];
+  const { promise: saving, resolve: entered } = deferred();
+  const { promise: save, resolve: finishSave } = deferred();
+  Object.defineProperties(f.adapter, {
+    loadAuth: { value: async () => { loads++; return {
+      state: { creds: { me: { id: '456@s.whatsapp.net' } }, keys: {} },
+      saveCreds: async () => { entered(); await save; },
+    }; } },
+    makeSocket: { value: () => { const ev = new EventEmitter(); sockets.push(ev); return { ev, end: async () => {} }; } },
+  });
+  try {
+    await f.adapter.start();
+    const first = sockets[0]; assert.ok(first);
+    first.emit('creds.update', {});
+    disconnect(first, DisconnectReason.restartRequired);
+    await saving;
+    t.mock.timers.tick(1000); await flush(); assert.equal(loads, 1, 'new socket must not load stale credentials');
+    finishSave(); await flush(); assert.equal(sockets.length, 2);
+    for (const delay of [2000, 4000, 8000, 16000, 30000, 30000]) {
+      const socket = sockets.at(-1); assert.ok(socket);
+      socket.emit('connection.update', { connection: 'open' });
+      disconnect(socket, DisconnectReason.connectionLost);
+      assert.equal(f.adapter.snapshot().state, 'disconnected');
+      t.mock.timers.tick(delay - 1); await flush(); assert.equal(sockets.at(-1), socket);
+      t.mock.timers.tick(1); await flush(); assert.notEqual(sockets.at(-1), socket);
+    }
+    const stable = sockets.at(-1); assert.ok(stable);
+    stable.emit('connection.update', { connection: 'open' });
+    now += 60_000;
+    disconnect(stable, DisconnectReason.unavailableService);
+    t.mock.timers.tick(1000); await flush();
+    const replacement = sockets.at(-1); assert.ok(replacement); assert.notEqual(replacement, stable);
+    disconnect(replacement, DisconnectReason.connectionClosed);
+    const count = sockets.length;
+    await f.adapter.stop(); t.mock.timers.tick(60_000); await flush();
+    assert.equal(sockets.length, count);
+  } finally { finishSave(); await f.adapter.stop(); f.dispose(); }
+});
+
+test('logout, conflicts and invalid sessions never create an automatic replacement socket', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [code, tag] of [[DisconnectReason.loggedOut], [DisconnectReason.connectionReplaced],
+    [DisconnectReason.badSession], [DisconnectReason.connectionLost, 'conflict']] as const) {
+    const f = fixture(), ev = new EventEmitter(); let sockets = 0;
+    Object.defineProperties(f.adapter, {
+      loadAuth: { value: async () => ({ state: { creds: {}, keys: {} }, saveCreds: async () => {} }) },
+      makeSocket: { value: () => { sockets++; return { ev, end: async () => {} }; } },
+    });
+    try {
+      await f.adapter.start(); disconnect(ev, code, tag);
+      t.mock.timers.tick(60_000); await flush();
+      assert.equal(sockets, 1); assert.equal(f.adapter.snapshot().state, 'error');
+    } finally { await f.adapter.stop(); f.dispose(); }
+  }
 });

@@ -10,6 +10,7 @@ import { MediaCache } from './media-cache';
 import { PendingIntents } from './pending-intents';
 import { ClientClock } from './client-clock';
 import { stopPlayback } from './audio-lane';
+import { subscribeForegroundRecovery } from './foreground';
 import { readSetting, saveSetting, getClientId } from './storage';
 import { palettes, type Palette, type ThemeChoice } from './theme';
 
@@ -152,13 +153,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
     setStatus('online');setSnapshotFresh(true);
   };
-  const discover = async (epoch: number, signal: AbortSignal, allowRestore?: ProfileScope, monitor = monitorEpoch.current): Promise<void> => {
+  const discover = async (epoch: number, signal: AbortSignal, allowRestore?: ProfileScope, monitor = monitorEpoch.current): Promise<boolean | undefined> => {
     const saved=credentials.current;
     if (!saved) return;
     const reader=new ApiClient(saved.url,saved.token);
     const data=await reader.session(signal);
     if (signal.aborted || connectionEpoch.current !== epoch || monitorEpoch.current !== monitor || data.scope.revision < highRevision.current) return;
-    setPcStatus('authenticated');setReadError(null);
     if (data.scope.revision === highRevision.current && latestDiscovery.current && !sameScope(data.scope,latestDiscovery.current.scope)) return;
     highRevision.current=data.scope.revision;
     latestDiscovery.current=data;setDiscovery(data);
@@ -174,7 +174,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         observed=recorded;
       } catch (reason) {
         if (signal.aborted || connectionEpoch.current !== epoch || monitorEpoch.current !== monitor || latestDiscovery.current !== data) return;
-        setProfileNotice(reason instanceof ApiError ? 'The profile change is not confirmed yet. Check its status again.' : 'Waiting for the Windows service. The profile change is not confirmed.');
+        setProfileNotice(reason instanceof ApiError ? 'The profile change is not confirmed yet. Check its status again.' : 'Waiting for the Otherme service. The profile change is not confirmed.');
       }
     }
     if (signal.aborted || connectionEpoch.current !== epoch || monitorEpoch.current !== monitor || latestDiscovery.current !== data) return;
@@ -182,8 +182,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (observed && !['completed','failed'].includes(observed.state)) {
       if (active.current.client.scope) replaceBinding(null);
       setProfileBusy(true); setStatus('connecting');
-      setProfileNotice('Account change '+observed.state+'. Waiting for the Windows service.');
-      return;
+      setProfileNotice('Account change '+observed.state+'. Waiting for the Otherme service.');
+      return true;
     }
     setProfileBusy(transitionLock.current);
     if (observed?.state === 'failed') {
@@ -191,7 +191,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setProfileNotice('Account change failed. '+(observed.error?.replaceAll('_',' ') ?? 'Review the service before trying another action.'));
     }
     const bound=active.current;
-    if (sameScope(bound.client.scope,data.scope)) { await loadSnapshot(bound,signal); return; }
+    if (sameScope(bound.client.scope,data.scope)) { await loadSnapshot(bound,signal); return true; }
     if (bound.client.scope) replaceBinding(null);
     const acknowledged=sameScope(allowRestore,data.scope) || acknowledgedOperation(ownTransition.current,observed,data.scope);
     if (!acknowledged) {
@@ -199,7 +199,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if(signal.aborted || connectionEpoch.current!==epoch)return;
       setStatus('offline');
       if (observed?.state !== 'failed') setProfileNotice('Review the active account, then Continue. Its chats have not been loaded.');
-      return;
+      return true;
     }
     ownTransition.current=null;
     pendingRestore.current=undefined;
@@ -207,6 +207,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setProfileNotice(null);setProfileBusy(false);
     await persistScope(data.scope,epoch);
     if (!signal.aborted && current(next)) await loadSnapshot(next,signal);
+    return true;
   };
   const startRead = (allowRestore = pendingRestore.current, supersede = true): Promise<void> => {
     if(!credentials.current || !foreground.current)return Promise.resolve();
@@ -216,21 +217,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const valid=()=>!abort.signal.aborted && connectionEpoch.current===epoch && monitorEpoch.current===monitor;
     const task=(async()=>{
       for(let attempt=0;attempt<3;attempt++) {
-        try { await discover(epoch,abort.signal,allowRestore,monitor);return; }
-        catch(reason) {
-          if(!valid())return;
-          const authRequired=reason instanceof ApiError && reason.code==='owner_auth_required';
-          const transientBackground = !supersede && reason instanceof ReadError && attempt < 2 && !!active.current.client.scope;
-          if (!transientBackground) {
-            setSnapshotFresh(false);setStatus('offline');
-            setPcStatus(authRequired?'auth-required':'offline');
-            if(authRequired || reason instanceof ApiError && reason.code==='client_upgrade_required')setPolling(false);
-            if(authRequired || reason instanceof ApiError && reason.code==='client_upgrade_required') {
-              replaceBinding(null);latestDiscovery.current=null;setDiscovery(null);
-            }
-            setReadError(reason instanceof Error ? reason.message : 'Could not refresh from the Windows service.');
+        try {
+          if (await discover(epoch,abort.signal,allowRestore,monitor) && valid()) {
+            setPcStatus('authenticated');setReadError(null);
           }
-          if(!(reason instanceof ReadError) || attempt===2)return;
+          return;
+        } catch(reason) {
+          if(!valid())return;
+          setSnapshotFresh(false);
+          if (!(reason instanceof ReadError) || attempt===2) {
+            const authRequired=reason instanceof ApiError && reason.code==='owner_auth_required';
+            setStatus('offline');setPcStatus(authRequired?'auth-required':'offline');
+            if(authRequired || reason instanceof ApiError && reason.code==='client_upgrade_required') {
+              setPolling(false);replaceBinding(null);latestDiscovery.current=null;setDiscovery(null);
+            }
+            setReadError(reason instanceof Error ? reason.message : 'Could not refresh from the Otherme service.');
+            return;
+          }
           await new Promise<void>(resolve=>{
             const done=()=>{clearTimeout(timer);abort.signal.removeEventListener('abort',done);resolve();};
             const timer=setTimeout(done,attempt===0?250:750);
@@ -264,8 +267,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!polling) return;
     const timer=setInterval(()=>{
       if(!foreground.current)return;
-      const needsReview=!active.current.client.scope;
-      if (needsReview && pollBudget.current-- <= 0) {
+      const transition=latestDiscovery.current?.transition;
+      const waitingForTransition=!!ownTransition.current || !!transition && !['completed','failed'].includes(transition.state);
+      if (!active.current.client.scope && waitingForTransition && pollBudget.current-- <= 0) {
         monitorEpoch.current++;
         setPolling(false);setProfileBusy(false);setStatus('offline');
         setProfileNotice('The account change is not confirmed. Check status to read it again. Do not repeat the action.');
@@ -276,8 +280,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return()=>clearInterval(timer);
   },[polling,refresh]);
   useEffect(()=>{
-    const subscription=AppState.addEventListener('change',state=>{
-      const visible=state==='active';
+    const updateForeground=(visible:boolean)=>{
       if(visible===foreground.current)return;
       foreground.current=visible;
       active.current.intents.setForeground(visible);
@@ -290,8 +293,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       } else if(!visible) {
         setStatus('offline');setPcStatus('offline');
       }
+    };
+    const subscription=AppState.addEventListener('change',state=>updateForeground(state==='active'));
+    const unsubscribeRecovery=subscribeForegroundRecovery(()=>{
+      if (!foreground.current) updateForeground(true);
+      else if (credentials.current) void refresh();
     });
-    return()=>{subscription.remove();readRun.current?.abort.abort();active.current.intents.stop();active.current.client.revoke();active.current.history.dispose();active.current.mediaCache.dispose(false);stopPlayback();};
+    return()=>{subscription.remove();unsubscribeRecovery();readRun.current?.abort.abort();active.current.intents.stop();active.current.client.revoke();active.current.history.dispose();active.current.mediaCache.dispose(false);stopPlayback();};
   },[refresh]);
   const connect = async (url: string, enteredToken?: string) => {
     const previous=credentials.current;
@@ -341,7 +349,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const result=await session.client.request('/v1/profile-transitions',ProfileTransitionResult,parsed);
       if(connectionEpoch.current!==epoch || ownTransition.current!==intent)return;
       setOperation(result.operation);
-      setProfileNotice('Account change requested. Waiting for confirmation from the Windows service.');
+      setProfileNotice('Account change requested. Waiting for confirmation from the Otherme service.');
       replaceBinding(null);setStatus('connecting');
     } catch(reason) {
       if(connectionEpoch.current!==epoch || ownTransition.current!==intent)return;

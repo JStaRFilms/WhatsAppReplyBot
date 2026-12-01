@@ -51,7 +51,7 @@ const addresses = Object.entries(networkInterfaces()).flatMap(([name, entries]) 
   (entries ?? []).filter(i => !i.internal && i.family === 'IPv4' && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(i.address)).map(i => ({ name, address: i.address })));
 const app = createApp({ store, token, accountId, profileScope,
   ...(registry ? { profiles: { registry, activation, ...(owningLauncher ? { onQuiesced: operation => notifyQuiesced(operation.requestId) } : {}) } } : {}),
-  launcher:{rootId,instanceId},
+  launcher:{rootId,instanceId}, headless,
   desktopDir: fileURLToPath(new URL('../../../apps/mobile/dist/', import.meta.url)),
   ...(owningLauncher && !headless ? { onPcDisplay: (intent: import('./pc-display.ts').PcDisplayIntent) => new Promise<void>((resolve, reject) => {
     if (!process.connected || !process.send) return reject(new Error('launcher_ipc_unavailable'));
@@ -84,7 +84,7 @@ const lifecycle = manageServer({ events: process,
 try {
   if (await lifecycle.ready) {
     if (activation && registry && activationId) registry.complete(activationId, profileScope);
-    console.info((live ? 'Live' : 'Demo')+' backend ready. Pair through Settings or the Otherme launcher.');
+    console.info((live ? 'Live' : 'Demo')+' backend ready. '+(headless ? 'Pair through Settings.' : 'Pair through Settings or the Otherme launcher.'));
     if (lan) for (const { name, address } of addresses) console.info('Phone service address: http://'+address+':3210 ('+name+'). Owner token required.');
   }
 } catch {
@@ -98,9 +98,9 @@ if (!lifecycle.stopping && live && !activation && !registry?.blocked() && proces
       const result = await app.inject({ method: 'POST', url: '/v1/whatsapp/connect', headers: { authorization: 'Bearer '+token, 'x-otherme-profile': profileScope.profileId, 'x-otherme-revision': String(profileScope.revision) },
         payload: { requestId: 'launcher-restore-'+randomBytes(12).toString('hex'), confirm: true } });
       if (result.statusCode !== 200) throw new Error('pairing_restore_failed');
-      console.info('Saved WhatsApp pairing requested. Check connection status on the phone.');
-    } else console.info('No verified saved pairing. Use Connect WhatsApp in phone Settings.');
+      console.info('Saved WhatsApp pairing requested. Check connection status in Settings.');
+    } else console.info('No verified saved pairing. Use Connect WhatsApp in Settings.');
   } catch {
-    console.info('Saved pairing could not be restored. Use Connect WhatsApp in phone Settings.');
+    console.info('Saved pairing could not be restored. Use Connect WhatsApp in Settings.');
   }
 }

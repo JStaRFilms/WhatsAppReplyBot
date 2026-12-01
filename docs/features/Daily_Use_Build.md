@@ -93,6 +93,18 @@ No live launcher, viewer, pairing, profile or device operation was used. Final w
 export, signed APK and actual Windows/device acceptance follow UI integration and
 focused integrated review.
 
+## Headless VPS operation
+
+`node scripts/start-otherme.mjs --headless` binds the backend to loopback on port
+3210. For private HTTPS via Tailscale Serve, include its exact browser origin in
+`OTHERME_ALLOWED_ORIGINS`. Enter the owner token in Settings. Headless mode never
+provisions a token to the browser, even when the proxy connects over loopback.
+
+On Linux and Windows, the launcher reclaims a dead same-checkout lock only after
+confirming the service port is vacant. Headless mode can also recover an old empty
+lock. A live or unverified holder still blocks startup. Use SIGTERM for a graceful
+stop; an unexpected backend exit returns failure so systemd can restart it.
+
 ## Batch 1 selected UI source evidence
 
 The selected charcoal/blue and light layouts now cover Chats, Conversation,

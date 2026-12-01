@@ -74,17 +74,35 @@ test('OTHERME_ALLOWED_ORIGINS approves explicit HTTPS reverse-proxy origins with
   const origins = configuredOrigins(false, ' https://node.tailnet.ts.net:3210 , invalid-origin , https://node.tailnet.ts.net/path ');
   assert.deepEqual(origins, ['https://node.tailnet.ts.net:3210']);
   const scope = { profileId: 'original', accountId: 'invented-owner', revision: 1 };
-  const app = createApp({ store: new SqliteStore(), token: 'invented-owner-token', accountId: scope.accountId, profileScope: scope, seed: false, allowedOrigins: origins });
+  const app = createApp({ store: new SqliteStore(), token: 'invented-owner-token', accountId: scope.accountId, profileScope: scope, seed: false, headless: true, allowedOrigins: origins });
+  const origin = 'https://node.tailnet.ts.net:3210';
+  const url = '/v1/owner-instructions';
+  const proxyHeaders = { origin, 'x-forwarded-for': '100.80.90.10', 'x-forwarded-proto': 'https' };
   try {
-    const allowed = await app.inject({ url: '/v1/owner-instructions', remoteAddress: '127.0.0.1', headers: {
-      origin: 'https://node.tailnet.ts.net:3210', authorization: 'Bearer invented-owner-token',
+    const allowed = await app.inject({ url, remoteAddress: '127.0.0.1', headers: {
+      ...proxyHeaders, authorization: 'Bearer invented-owner-token',
       'x-otherme-profile': scope.profileId, 'x-otherme-revision': String(scope.revision),
     } });
     assert.equal(allowed.statusCode, 200);
-    assert.equal(allowed.headers['access-control-allow-origin'], 'https://node.tailnet.ts.net:3210');
-    const provision = await app.inject({ method: 'POST', url: '/v1/local-provision', remoteAddress: '127.0.0.1',
-      headers: { origin: 'https://node.tailnet.ts.net:3210' }, payload: { confirmLocalDemo: true } });
-    assert.equal(provision.statusCode, 403);
-    assert.doesNotMatch(provision.body, /invented-owner-token|"token"/);
+    assert.equal(allowed.headers['access-control-allow-origin'], origin);
+    assert.equal(allowed.headers['access-control-expose-headers'], 'X-Otherme-Profile, X-Otherme-Revision, X-Otherme-Media-Version');
+    assert.equal(app.server.keepAliveTimeout, 95_000);
+    assert.equal(app.server.requestTimeout, 120_000);
+    const unauthorized = await app.inject({ url, remoteAddress: '127.0.0.1', headers: proxyHeaders });
+    assert.equal(unauthorized.statusCode, 401);
+    assert.equal(unauthorized.headers['access-control-allow-origin'], origin);
+    for (const method of ['GET', 'OPTIONS'] as const) {
+      const denied = await app.inject({ method, url, remoteAddress: '203.0.113.5', headers: {
+        origin, 'x-forwarded-for': '127.0.0.1', 'access-control-request-method': 'GET',
+      } });
+      assert.equal(denied.statusCode, 403);
+      assert.equal(denied.json().error, 'private_network_only');
+    }
+    for (const provisionOrigin of [origin, 'http://127.0.0.1:3210']) {
+      const provision = await app.inject({ method: 'POST', url: '/v1/local-provision', remoteAddress: '127.0.0.1',
+        headers: { ...proxyHeaders, origin: provisionOrigin }, payload: { confirmLocalDemo: true } });
+      assert.equal(provision.statusCode, 403);
+      assert.doesNotMatch(provision.body, /invented-owner-token|"token"/);
+    }
   } finally { await app.close(); }
 });

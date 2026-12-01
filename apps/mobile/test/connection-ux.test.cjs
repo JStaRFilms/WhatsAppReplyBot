@@ -92,22 +92,23 @@ test('authenticated PC button stays connected before Continue and while WhatsApp
     '../../components/ui':{Page:'page',Button:'button'},'../../lib/app-state':{useApp:()=>app},'../../components/whatsapp-connection':{WhatsAppConnection:'whatsapp'},
     '../../components/release-settings':{ReleaseSettings:'release-settings'},'../../components/profile-controls':{ProfileControls:'profiles'},'../../lib/theme':{fonts:{}}});
   const render=()=>h.render(component.default);
-  let tree=render();assert.equal(button(tree,'Connected to PC').props.disabled,true);
+  let tree=render();assert.equal(button(tree,'Connected to Otherme').props.disabled,true);
   assert.equal(label(tree,'Service token').props.value,'');assert.equal(label(tree,'Service token').props.secureTextEntry,true);
-  assert.match(text(tree),/saved service token is reused/);
-  app.pcStatus='offline';tree=render();button(tree,'Reconnect to PC').props.onPress();await settle();assert.deepEqual(calls,[['http://synthetic.local',undefined]]);
-  app.pcStatus='auth-required';assert.match(text(render()),/saved service token was not accepted/);button(render(),'Update PC connection');
-  app.pcStatus='connecting';assert.equal(button(render(),'Connecting to PC…').props.disabled,true);
+  assert.match(text(tree),/reuses the saved service token/);
+  app.pcStatus='offline';tree=render();button(tree,'Reconnect to Otherme').props.onPress();await settle();assert.deepEqual(calls,[['http://synthetic.local',undefined]]);
+  app.pcStatus='auth-required';assert.match(text(render()),/saved service token was not accepted/);button(render(),'Update service connection');
+  app.pcStatus='connecting';assert.equal(button(render(),'Connecting…').props.disabled,true);
+  app.pcStatus='offline';app.hasSavedCredential=false;assert.match(text(render()),/connect to Tailscale for a private HTTPS address/);
 });
 
 test('service strip separates PC auth, profile acceptance, stale cache, WhatsApp link and AI permission',()=>{
   const app={palette:{},pcStatus:'authenticated',acceptedScope:null,profileBusy:false,snapshot:null,snapshotFresh:false};
   const component=load('components/ui.tsx',{'react':hooks().react,'react-native':{},'react-native-safe-area-context':{useSafeAreaInsets:()=>({bottom:0})},'../lib/app-state':{useApp:()=>app},'../lib/theme':{fonts:{}}});
-  assert.match(text(component.ServiceStrip()),/Connected to PC · Review profile/);
+  assert.match(text(component.ServiceStrip()),/Connected to Otherme · Review profile/);
   app.acceptedScope=scope();app.snapshot={...snapshot(scope()),demo:false};app.snapshotFresh=true;
   assert.match(text(component.ServiceStrip()),/WhatsApp disconnected · AI paused/);
-  app.pcStatus='offline';app.snapshotFresh=false;assert.match(text(component.ServiceStrip()),/PC unavailable · Cached data/);
-  app.pcStatus='auth-required';assert.match(text(component.ServiceStrip()),/PC authentication needed · Cached data/);
+  app.pcStatus='offline';app.snapshotFresh=false;assert.match(text(component.ServiceStrip()),/Otherme service unavailable · Cached data/);
+  app.pcStatus='auth-required';assert.match(text(component.ServiceStrip()),/Service token needed · Cached data/);
 });
 
 test('desktop public build flag uses browser origin; Metro and native keep their separate defaults',()=>{

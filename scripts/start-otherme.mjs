@@ -1,5 +1,5 @@
 import { fork, spawn } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, openSync, closeSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join } from 'node:path';
@@ -7,7 +7,8 @@ import { parseEnv } from 'node:util';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
-import { ensureService, inspectService, stopOwned, restartOwned, openDesktop } from './launcher-service.mjs';
+import { ensureService, inspectService, stopOwned, restartOwned, openDesktop, handleBackendExit } from './launcher-service.mjs';
+import { acquireLauncherLock } from './launcher-lock.mjs';
 import { createPcQrViewer } from './pc-qr.mjs';
 import { tsImport } from 'tsx/esm/api';
 const { ProfileRegistry } = await tsImport('../services/backend/src/profiles.ts', import.meta.url);
@@ -30,7 +31,8 @@ let stopRequested = false;
 let pairing = false;
 let restarting;
 let requestStop = () => { stopRequested = true; };
-let backendExited = () => { console.info('Backend stopped.'); requestStop(); };
+const hasExited = () => !!child && (child.exitCode !== null || child.signalCode !== null);
+const backendExited = () => handleBackendExit({ headless, stopRequested, requestStop });
 function openLocal(target) {
   return new Promise((resolve, reject) => {
     const viewer = spawn('explorer.exe', [target], { stdio: 'ignore', windowsHide: true });
@@ -83,7 +85,7 @@ function spawnBackend(operationId) {
       serviceIdentity = result.identity;
       console.info('Profile changed. WhatsApp is disconnected and AI is off. Connect in Settings when ready.');
     }).catch(() => { console.error('Profile restart blocked. No account was automatically reconnected. Check Settings operation status.'); })
-      .finally(() => { restarting = undefined; if (child?.exitCode !== null) backendExited(); });
+      .finally(() => { restarting = undefined; if (hasExited()) backendExited(); });
   });
   spawned.once('exit', () => { if (!restarting && spawned === child) backendExited(); });
   return spawned;
@@ -144,23 +146,27 @@ try {
     process.once('SIGINT', () => requestStop()); process.once('SIGTERM', () => requestStop());
   });
   console.info(headless ? 'Starting Otherme service.' : 'Starting Otherme. Q stops startup safely; active work may need time to drain.');
-  const service = await ensureService({ port: 3210, rootId, instanceId, readToken, shouldStop: () => stopRequested, start: () => {
+  const service = await ensureService({ port: 3210, rootId, instanceId, readToken, shouldStop: () => stopRequested, start: async () => {
     mkdirSync(runtime, { recursive: true });
-    try { lock = openSync(lockPath, 'wx', 0o600); }
-    catch { throw new Error('Another launcher is open or its lock remains after a crash. Ownership could not be verified. Nothing was started or removed.'); }
+    lock = await acquireLauncherLock(lockPath, { pid: process.pid, rootId, instanceId, startedAt: new Date().toISOString(), headless }, {
+      verifyVacant: async () => !await inspectService(3210, readToken(), { rootId }),
+    });
+    if (stopRequested) throw new Error('Startup cancelled before the backend started.');
     return spawnBackend();
   } });
   serviceIdentity=service.identity;
-  console.info(service.owned ? 'Backend ready. Saved pairing is restored when available.' : 'Verified existing backend. This window will not stop that service.');
+  console.info(service.owned ? 'Backend ready. Saved pairing is restored when available.' : 'Verified existing backend. This launcher will not stop it.');
   console.info('WhatsApp: '+service.identity.whatsapp);
-  for (const entries of Object.values(networkInterfaces())) for (const item of entries ?? []) {
-    if (!item.internal && item.family === 'IPv4' && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(item.address))
-      console.info('Phone Settings service address: http://'+item.address+':3210');
+  if (!headless) {
+    for (const entries of Object.values(networkInterfaces())) for (const item of entries ?? []) {
+      if (!item.internal && item.family === 'IPv4' && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(item.address))
+        console.info('Phone Settings service address: http://'+item.address+':3210');
+    }
+    console.info('Use your Wi-Fi adapter address. DHCP may change it. Phone token stays in .runtime/owner-token.txt.');
+    console.info('Phone setup: open .runtime/owner-token.txt on this PC and enter its private token in phone Settings, then Connect.');
+    console.info('Link WhatsApp in Settings to request the PC QR. P is the manual fallback. D opens the local desktop app.');
+    console.info(service.owned ? 'Type Q and press Enter to stop Otherme safely. Keep this window open while using the app.' : 'Type Q and press Enter to close this status window. Stop the backend from its original window.');
   }
-  console.info('Use your Wi-Fi adapter address. DHCP may change it. Phone token stays in .runtime/owner-token.txt.');
-  console.info('Phone setup: open .runtime/owner-token.txt on this PC and enter its private token in phone Settings, then Connect.');
-  console.info('Link WhatsApp in Settings to request the PC QR. P is the manual fallback. D opens the local desktop app.');
-  console.info(service.owned ? 'Type Q and press Enter to stop Otherme safely. Keep this window open while using the app.' : 'Type Q and press Enter to close this status window. Stop the backend from its original window.');
   let status = service.identity.whatsapp;
   timer = setInterval(() => {
     void inspectService(3210, readToken(),{rootId,instanceId:serviceIdentity.instanceId}).then(identity => {
@@ -177,9 +183,9 @@ try {
 } finally {
   clearInterval(timer); input?.close();
   qrViewer.cancel();
-  if (lock !== undefined) {
-    closeSync(lock);
-    if (!child || child.exitCode !== null || child.signalCode !== null) unlinkSync(lockPath);
-    else console.error('Backend exit was not verified. Launcher lock retained.');
+  if (lock) {
+    const remove = !child?.pid || hasExited();
+    lock({ remove });
+    if (!remove) console.error('Backend exit was not verified. Launcher lock retained.');
   }
 }

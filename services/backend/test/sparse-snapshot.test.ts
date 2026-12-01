@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { gunzipSync } from 'node:zlib';
 import { Workflow } from '@replybot/core';
 import { createApp } from '../src/server.ts';
 import { fixture, accountId, now, phone } from './snapshot-fixture.ts';
@@ -51,4 +52,19 @@ test('many-contact policy listing projects physical outboxes only once', t => {
     assert.equal(flow.effectiveConversations().length,3437);
     assert.equal(outboxes,1); assert.ok(total<1000,`${total} SQL preparations`);
   } finally { t.mock.restoreAll(); store.close(); }
+});
+
+test('gzip compression shrinks large JSON snapshots when requested by the client', async () => {
+  const store = fixture(false);
+  const app = createApp({ store, accountId, token: 'synthetic', seed: false, now: () => now });
+  try {
+    const plain = await app.inject({ url: '/v1/snapshot', headers: { authorization: 'Bearer synthetic' } });
+    const zipped = await app.inject({ url: '/v1/snapshot', headers: { authorization: 'Bearer synthetic', 'accept-encoding': 'gzip' } });
+    assert.equal(plain.statusCode, 200);
+    assert.equal(zipped.statusCode, 200);
+    assert.equal(zipped.headers['content-encoding'], 'gzip');
+    assert.equal(zipped.headers['vary'], 'Accept-Encoding');
+    assert.ok(zipped.rawPayload.byteLength < plain.rawPayload.byteLength / 3, `expected >3x compression (${zipped.rawPayload.byteLength} vs ${plain.rawPayload.byteLength})`);
+    assert.deepEqual(JSON.parse(gunzipSync(zipped.rawPayload).toString('utf8')), plain.json());
+  } finally { await app.close(); }
 });

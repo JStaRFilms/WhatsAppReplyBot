@@ -51,7 +51,7 @@ export function isViewOnce(raw: WAMessage): boolean {
   }
   return false;
 }
-export function normalizeWhatsApp(raw: WAMessage, accountId: string, chat: string, source: Message['source'], verifiedQuoteChat = (id:string) => id === chat): Message | null {
+export function normalizeWhatsApp(raw: WAMessage, accountId: string, chat: string, source: Message['source'], verifiedQuoteChat = (id:string) => id === chat, canonicalQuoteChat = (id:string) => id): Message | null {
   if (!raw.key.id || !raw.message || !directJid(chat)) return null;
   const original = raw.message;
   const viewOnce = isViewOnce(raw);
@@ -68,7 +68,8 @@ export function normalizeWhatsApp(raw: WAMessage, accountId: string, chat: strin
     : content.audioMessage ? { kind: 'audio' as const, access: 'available' as const }
     : content.documentMessage ? { kind: 'document' as const, access: 'unsupported' as const } : null;
   const context = extended?.contextInfo ?? photo?.contextInfo ?? sticker?.contextInfo ?? video?.contextInfo ?? content.audioMessage?.contextInfo;
-  const quoteChat = context?.remoteJid ? jidNormalizedUser(context.remoteJid) : chat;
+  const rawQuoteChat = context?.remoteJid ? jidNormalizedUser(context.remoteJid) : chat;
+  const quoteChat = verifiedQuoteChat(rawQuoteChat) ? rawQuoteChat : canonicalQuoteChat(rawQuoteChat);
   const quoted = context?.stanzaId && directJid(quoteChat) && verifiedQuoteChat(quoteChat) ? messageId(quoteChat, context.stanzaId) : null;
   const seconds = Number(raw.messageTimestamp ?? 0);
   if (!Number.isFinite(seconds) || seconds <= 0) return null;

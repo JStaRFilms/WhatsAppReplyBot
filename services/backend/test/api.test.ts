@@ -33,5 +33,17 @@ test('owner boundary and complete demo approval/confirmation flow', async () => 
       payload: { requestId: 'resume-propose', kind: 'resume' } })).json());
     assert.equal((await app.inject({ method: 'POST', url: '/v1/owner-actions/'+p.id+'/confirm', headers,
       payload: { requestId: 'resume-confirm', payloadHash: p.payloadHash } })).statusCode, 200);
+    const created = Draft.parse((await app.inject({ method: 'POST', url: '/v1/conversations/demo-chat-1/draft', headers,
+      payload: { requestId: 'fresh-draft-before-stale' } })).json());
+    assert.equal((await app.inject({ method: 'POST', url: '/v1/conversations/demo-chat-1/demo-incoming', headers,
+      payload: { requestId: 'incoming-makes-stale', text: 'Wait one more thing' } })).statusCode, 200);
+    const staleReject = await app.inject({ method: 'POST', url: '/v1/drafts/'+created.id+'/decision', headers,
+      payload: { requestId: 'approve-stale-rejected', revision: created.revision, operation: 'approve' } });
+    assert.equal(staleReject.statusCode, 409);
+    const sentStale = await app.inject({ method: 'POST', url: '/v1/drafts/'+created.id+'/decision', headers,
+      payload: { requestId: 'send-stale-ok', revision: created.revision, operation: 'send_stale' } });
+    assert.equal(sentStale.statusCode, 200);
+    assert.equal(sentStale.json().outbox?.state, 'accepted');
+    assert.equal(sentStale.json().draft?.state, 'approved');
   } finally { await app.close(); }
 });

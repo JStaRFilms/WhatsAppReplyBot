@@ -14,6 +14,7 @@ const { ProfileRegistry } = await tsImport('../services/backend/src/profiles.ts'
 import { rootIdentifier } from '../services/backend/src/launcher-startup.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const headless = process.argv.includes('--headless');
 const runtime = join(root, '.runtime');
 const tokenPath = join(runtime, 'owner-token.txt');
 const lockPath = join(runtime, 'launcher.lock');
@@ -62,9 +63,10 @@ function spawnBackend(operationId) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (key.startsWith('OTHERME_SIGNING_') || key === 'OTHERME_PROFILE_OPERATION') delete env[key];
   env.OTHERME_LAUNCH_INSTANCE_ID = instanceId;
+  if (headless) env.OTHERME_HEADLESS = '1';
   if (operationId) env.OTHERME_PROFILE_OPERATION = operationId;
-  for (const [key, value] of Object.entries(local)) if (/^(OPENROUTER_|FFMPEG_PATH$)/.test(key)) env[key] = value;
-  const spawned = fork(join(root, 'services/backend/src/index.ts'), ['--live', '--enable-openrouter', '--lan', ...(!operationId ? ['--restore-pairing'] : [])], {
+  for (const [key, value] of Object.entries(local)) if (/^(OPENROUTER_|FFMPEG_PATH$|OTHERME_ALLOWED_ORIGINS$)/.test(key)) env[key] = value;
+  const spawned = fork(join(root, 'services/backend/src/index.ts'), ['--live', '--enable-openrouter', ...(headless ? [] : ['--lan']), ...(!operationId ? ['--restore-pairing'] : [])], {
     cwd: join(root, 'services/backend'), env, execArgv: ['--import', pathToFileURL(require.resolve('tsx')).href],
     stdio: ['ignore', 'inherit', 'inherit', 'ipc'], windowsHide: true,
   });
@@ -121,23 +123,27 @@ async function stop() {
 }
 try {
   console.info('Otherme | JStar Studios | https://jstarstudios.com');
-  console.info('Keep this PC awake and on the same trusted Wi-Fi as your phone. No Metro or Expo Go needed.');
-  input = createInterface({ input: process.stdin, output: process.stdout });
+  console.info(headless
+    ? 'Running Otherme in headless loopback mode (127.0.0.1:3210). Stop with SIGTERM or SIGINT.'
+    : 'Keep this PC awake and on the same trusted Wi-Fi as your phone. No Metro or Expo Go needed.');
   const stopped = new Promise(resolve => {
     requestStop = () => { stopRequested = true; qrViewer.cancel(); resolve(); };
-    input.on('line', line => {
-      const key = line.trim().toLowerCase();
-      if (key === 'q') requestStop();
-      if (key === 'p' && serviceIdentity) void showPairing();
-      if (key === 'd' && serviceIdentity && !stopRequested && !restarting) {
-        void openDesktop({ port: 3210, token: readToken(), identity: serviceIdentity, open: openLocal })
-          .catch(error => console.info(error instanceof Error ? error.message : 'Desktop could not open.'));
-      }
-    });
-    input.once('close', () => requestStop());
+    if (!headless) {
+      input = createInterface({ input: process.stdin, output: process.stdout });
+      input.on('line', line => {
+        const key = line.trim().toLowerCase();
+        if (key === 'q') requestStop();
+        if (key === 'p' && serviceIdentity) void showPairing();
+        if (key === 'd' && serviceIdentity && !stopRequested && !restarting) {
+          void openDesktop({ port: 3210, token: readToken(), identity: serviceIdentity, open: openLocal })
+            .catch(error => console.info(error instanceof Error ? error.message : 'Desktop could not open.'));
+        }
+      });
+      input.once('close', () => requestStop());
+    }
     process.once('SIGINT', () => requestStop()); process.once('SIGTERM', () => requestStop());
   });
-  console.info('Starting Otherme. Q stops startup safely; active work may need time to drain.');
+  console.info(headless ? 'Starting Otherme service.' : 'Starting Otherme. Q stops startup safely; active work may need time to drain.');
   const service = await ensureService({ port: 3210, rootId, instanceId, readToken, shouldStop: () => stopRequested, start: () => {
     mkdirSync(runtime, { recursive: true });
     try { lock = openSync(lockPath, 'wx', 0o600); }

@@ -34,6 +34,7 @@ const activation = !!(registry && activationId && process.connected && registry.
   && registry.current()?.state === 'restarting' && registry.current()?.targetProfileId === profileScope.profileId);
 if (activationId && !activation) throw new Error('invalid_profile_activation');
 const owningLauncher = !!(process.connected && process.env.OTHERME_LAUNCH_INSTANCE_ID);
+const headless = process.env.OTHERME_HEADLESS === '1';
 async function notifyQuiesced(requestId: string): Promise<void> {
   const acknowledge = z.object({ type: z.literal('otherme-profile-ack'), requestId: z.literal(requestId), rootId: z.literal(rootId), instanceId: z.literal(instanceId) });
   let listener: ((message: unknown) => void) | undefined;
@@ -52,7 +53,7 @@ const app = createApp({ store, token, accountId, profileScope,
   ...(registry ? { profiles: { registry, activation, ...(owningLauncher ? { onQuiesced: operation => notifyQuiesced(operation.requestId) } : {}) } } : {}),
   launcher:{rootId,instanceId},
   desktopDir: fileURLToPath(new URL('../../../apps/mobile/dist/', import.meta.url)),
-  ...(owningLauncher ? { onPcDisplay: (intent: import('./pc-display.ts').PcDisplayIntent) => new Promise<void>((resolve, reject) => {
+  ...(owningLauncher && !headless ? { onPcDisplay: (intent: import('./pc-display.ts').PcDisplayIntent) => new Promise<void>((resolve, reject) => {
     if (!process.connected || !process.send) return reject(new Error('launcher_ipc_unavailable'));
     process.send(intent, error => error ? reject(new Error('launcher_ipc_unavailable')) : resolve());
   }) } : {}),
@@ -60,7 +61,10 @@ const app = createApp({ store, token, accountId, profileScope,
     console.info('Stopping Otherme: '+phase);
     if (process.connected && process.send) process.send({ type: 'otherme-stopping', rootId, instanceId, phase }, () => {});
   },
-  allowedOrigins: lan ? addresses.flatMap(i => [3210, 8081].map(port => 'http://'+i.address+':'+port)) : [],
+  allowedOrigins: [
+    ...(lan ? addresses.flatMap(i => [3210, 8081].map(port => 'http://'+i.address+':'+port)) : []),
+    ...(typeof process !== 'undefined' ? (process.env.OTHERME_ALLOWED_ORIGINS ?? '').split(',').map(v => v.trim()).filter(v => /^https?:\/\/[^/\s]+$/.test(v)) : []),
+  ],
   ...(live ? { whatsapp: { authDir: paths.auth, requireOwnerLock: registry?.requiresOwnerLock(profileScope.profileId) ?? false } } : {}),
   ...(remote ? { remoteModel: { generate: (context,visuals) => new OpenRouterClient({
     apiKey, allowRemote: true, ownerConsent: store.modelConsent(accountId),

@@ -179,3 +179,46 @@ test('grant expiry and source-window cancellation clear presence, while presence
     const result=await adapter.dispatch(queued.id);await flush();assert.equal(result.state,'accepted');assert.equal(store.grants('a',chat)[0]?.successfulUnits,2);
   }finally{await adapter.stop();store.close();}
 });
+
+test('quoting a LID-addressed message preserves the physical quote envelope and avoids false historyConflict on echo',async()=>{
+  const {store,flow,adapter,socket}=setup();
+  const lid='123@lid';
+  store.saveWaAlias('a',lid,chat);
+  const lidInboundRaw:WAMessage={key:{remoteJid:lid,id:'lid-msg',fromMe:false},messageTimestamp:1,message:{conversation:'Hi from LID'}};
+  const lidInbound=normalizeWhatsApp(lidInboundRaw,'a',chat,'live');assert.ok(lidInbound);
+  store.saveMessage(lidInbound);
+  store.saveWaMessage('a',chat,'lid-msg',JSON.stringify({protobuf:Buffer.from(proto.WebMessageInfo.encode(lidInboundRaw).finish()).toString('base64')}));
+  let sentQuotedJid:string|null|undefined;
+  let sentId='';
+  socket.sendMessage=async(jid,content,options)=>{
+    sentQuotedJid=options?.quoted?.key.remoteJid;
+    sentId=options?.messageId ?? 'sent-quote';
+    const text='text' in content ? content.text : '';
+    return {key:{remoteJid:jid,id:sentId,fromMe:true},messageTimestamp:2,message:{extendedTextMessage:{text,contextInfo:{stanzaId:'lid-msg',remoteJid:lid}}}};
+  };
+  try{
+    const outbox=flow.manualSend(chat,{kind:'text',text:'Quoted reply',reason:'test'},'manual-lid-quote',lidInbound.id);
+    const dispatched=await adapter.dispatch(outbox.id);
+    assert.equal(dispatched.state,'accepted');
+    assert.equal(sentQuotedJid,lid);
+    // Even if WhatsApp echoes back contextInfo.remoteJid as the verified LID alias, it must not conflict.
+    await adapter['receive']({key:{remoteJid:chat,id:sentId,fromMe:true},messageTimestamp:2,
+      message:{extendedTextMessage:{text:'Quoted reply',contextInfo:{stanzaId:'lid-msg',remoteJid:lid}}}},'live');
+    const saved=store.eventMessages('a',chat,sentId)[0];assert.ok(saved);
+    const source=store.historySource('a',chat,saved.id,2000);
+    assert.equal(source?.state,'available');
+    assert.equal(source?.message.quotedMessageId,lidInbound.id);
+  }finally{await adapter.stop();store.close();}
+});
+
+test('reactions with omitted or zero senderTimestampMs fall back to messageTimestamp or clock',async()=>{
+  const {store,adapter,target}=setup();
+  try{
+    await adapter['receive']({key:{remoteJid:chat,id:'wa-react-zero',fromMe:true},messageTimestamp:3,
+      message:{reactionMessage:{key:{remoteJid:chat,id:'target',fromMe:true},text:'❤️',senderTimestampMs:0}}},'live');
+    assert.equal(store.message('a',target.id)?.observedReactions?.[0]?.emoji,'❤️');
+    assert.equal(store.message('a',target.id)?.observedReactions?.[0]?.occurredAt,3000);
+    adapter['receiveReaction']({remoteJid:chat,id:'target',fromMe:true},{key:{remoteJid:chat,id:'wa-react-missing',fromMe:false},text:'🔥'},'unknown');
+    assert.equal(store.message('a',target.id)?.observedReactions?.find(r=>r.actor==='contact')?.emoji,'🔥');
+  }finally{await adapter.stop();store.close();}
+});

@@ -219,14 +219,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
         try { await discover(epoch,abort.signal,allowRestore,monitor);return; }
         catch(reason) {
           if(!valid())return;
-          setSnapshotFresh(false);setStatus('offline');
           const authRequired=reason instanceof ApiError && reason.code==='owner_auth_required';
-          setPcStatus(authRequired?'auth-required':'offline');
-          if(authRequired || reason instanceof ApiError && reason.code==='client_upgrade_required')setPolling(false);
-          if(authRequired || reason instanceof ApiError && reason.code==='client_upgrade_required') {
-            replaceBinding(null);latestDiscovery.current=null;setDiscovery(null);
+          const transientBackground = !supersede && reason instanceof ReadError && attempt < 2 && !!active.current.client.scope;
+          if (!transientBackground) {
+            setSnapshotFresh(false);setStatus('offline');
+            setPcStatus(authRequired?'auth-required':'offline');
+            if(authRequired || reason instanceof ApiError && reason.code==='client_upgrade_required')setPolling(false);
+            if(authRequired || reason instanceof ApiError && reason.code==='client_upgrade_required') {
+              replaceBinding(null);latestDiscovery.current=null;setDiscovery(null);
+            }
+            setReadError(reason instanceof Error ? reason.message : 'Could not refresh from the Windows service.');
           }
-          setReadError(reason instanceof Error ? reason.message : 'Could not refresh from the Windows service.');
           if(!(reason instanceof ReadError) || attempt===2)return;
           await new Promise<void>(resolve=>{
             const done=()=>{clearTimeout(timer);abort.signal.removeEventListener('abort',done);resolve();};
@@ -269,7 +272,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return;
       }
       void startRead(undefined,false);
-    },2000);
+    },3000);
     return()=>clearInterval(timer);
   },[polling,refresh]);
   useEffect(()=>{

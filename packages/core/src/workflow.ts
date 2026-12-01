@@ -724,6 +724,19 @@ export class Workflow {
       this.store.saveDraft({ ...draft, state: 'approved' }); return outbox;
     });
   }
+  sendStaleDraft(id: string, revision: number, requestId: string): Outbox {
+    return this.request(requestId, { operation: 'send_stale', id, revision }, Outbox, () => {
+      const draft = this.store.draft(this.accountId, id);
+      if (!draft) throw new DomainError('draft_not_found', 404);
+      const c = this.conversation(draft.conversationId);
+      const stale = draft.state === 'stale' || draft.state === 'pending'
+        && (draft.workflowVersion !== c.workflowVersion || draft.policyVersion !== c.policyVersion
+          || draft.sourceEpoch !== undefined && draft.sourceEpoch !== this.store.historyGroup(this.accountId,c.id).sourceEpoch);
+      if (!stale || draft.revision !== revision) throw new DomainError('stale_draft');
+      const outbox = this.queue(this.takeOver(c), draft.action, requestId, 'owner_manual', draft.edited ? 'owner_edited_assistant' : 'assistant_written', null);
+      this.store.saveDraft({ ...draft, state: 'approved' }); return outbox;
+    });
+  }
   autoSend(id: string, requestId: string): Outbox {
     return this.request(requestId, { operation: 'auto', id }, Outbox, () => {
       const draft = this.store.draft(this.accountId, id);

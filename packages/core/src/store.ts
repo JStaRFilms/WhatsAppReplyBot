@@ -10,6 +10,21 @@ const Payload = z.object({ payload: z.string() });
 const Cached = z.object({ payload_hash: z.string(), result: z.string() });
 const AsrRow = z.object({attemptId:z.string(),state:z.enum(['reserved','complete','unknown','suppressed']),
   transcript:z.string().nullable(),provenance:z.string().nullable()});
+const UnreadRow = z.object({conversation_id:z.string(),count:z.number()});
+const TransportRow = z.object({transportId:z.string()});
+const FloorRow = z.object({floor:z.number()});
+const PositionRow = z.object({position:z.number()});
+const CanonicalRow = z.object({canonical:z.string()});
+const RevisionRow = z.object({revision:z.number()});
+const StateRow = z.object({revision:z.number(),sourceEpoch:z.number()});
+function expectString(value: unknown, field: string): string {
+  if (typeof value !== 'string') throw new Error(`Invalid ${field}`);
+  return value;
+}
+function expectNumber(value: unknown, field: string): number {
+  if (typeof value !== 'number') throw new Error(`Invalid ${field}`);
+  return value;
+}
 type Table = 'conversations' | 'messages' | 'drafts' | 'delegations' | 'outbox' | 'owner_actions';
 type RecordData = Conversation | Message | Draft | Grant | Outbox | Proposal;
 
@@ -22,6 +37,7 @@ export interface HistoryRead {
   states: Map<string, {revision:number;sourceEpoch:number}>;
   versions: Map<string, number>;
   populated: Set<string>;
+  receiptKeys: Set<string>;
   groups: Map<string, HistoryGroup>;
   latest: Map<string, Message | undefined>;
 }
@@ -178,10 +194,11 @@ export class SqliteStore {
     if (!payload) return {deleted:false,viewOnce:false,expiresAt:null,mediaIdentity:null};
     if (this.inspectHistoryRaw) return this.inspectHistoryRaw(payload);
     const value: unknown = JSON.parse(payload);
-    return {deleted:z.object({deleted:z.literal(true)}).safeParse(value).success,
-      conflict:z.object({historyConflict:z.literal(true)}).safeParse(value).success,
-      viewOnce:z.object({historyViewOnce:z.literal(true)}).safeParse(value).success,
-      expiresAt:z.object({historyExpiresAt:z.number()}).safeParse(value).data?.historyExpiresAt ?? null,
+    const record = !!value && typeof value === 'object' ? value as Record<string, unknown> : {};
+    return {deleted:record.deleted === true,
+      conflict:record.historyConflict === true,
+      viewOnce:record.historyViewOnce === true,
+      expiresAt:typeof record.historyExpiresAt === 'number' ? record.historyExpiresAt : null,
       mediaIdentity:historyDigest(value)};
   }
   historyProjectionVersion(accountId: string): number {
@@ -200,24 +217,29 @@ export class SqliteStore {
   }
   historyRead(accountId: string, conversations = this.conversations(accountId)): HistoryRead {
     const aliases = new Map<string,string>(), aliasesByCanonical = new Map<string,string[]>();
-    for (const row of this.db.prepare('SELECT alias,canonical FROM wa_aliases WHERE account_id=? ORDER BY alias').all(accountId)) {
-      const {alias,canonical} = z.object({alias:z.string(),canonical:z.string()}).parse(row);
+    for (const row of this.db.prepare('SELECT alias,canonical FROM wa_aliases WHERE account_id=? ORDER BY alias').all(accountId) as Record<string, unknown>[]) {
+      const alias = expectString(row.alias, 'alias'), canonical = expectString(row.canonical, 'canonical');
       aliases.set(alias,canonical);
-      const members = aliasesByCanonical.get(canonical) ?? [];
-      members.push(alias); aliasesByCanonical.set(canonical,members);
+      const members = aliasesByCanonical.get(canonical);
+      if (members) members.push(alias); else aliasesByCanonical.set(canonical,[alias]);
     }
     const states = new Map<string,{revision:number;sourceEpoch:number}>();
-    for (const row of this.db.prepare('SELECT conversation_id AS id,revision,source_epoch AS sourceEpoch FROM history_group_state WHERE account_id=?').all(accountId)) {
-      const {id,...state} = z.object({id:z.string(),revision:z.number(),sourceEpoch:z.number()}).parse(row);
-      states.set(id,state);
+    for (const row of this.db.prepare('SELECT conversation_id AS id,revision,source_epoch AS sourceEpoch FROM history_group_state WHERE account_id=?').all(accountId) as Record<string, unknown>[]) {
+      states.set(expectString(row.id, 'id'), { revision: expectNumber(row.revision, 'revision'), sourceEpoch: expectNumber(row.sourceEpoch, 'sourceEpoch') });
     }
     const versions = new Map<string,number>();
-    for (const row of this.db.prepare('SELECT conversation_id AS id,revision FROM history_versions WHERE account_id=?').all(accountId)) {
-      const {id,revision} = z.object({id:z.string(),revision:z.number()}).parse(row); versions.set(id,revision);
+    for (const row of this.db.prepare('SELECT conversation_id AS id,revision FROM history_versions WHERE account_id=?').all(accountId) as Record<string, unknown>[]) {
+      versions.set(expectString(row.id, 'id'), expectNumber(row.revision, 'revision'));
     }
-    const populated = new Set(this.db.prepare('SELECT DISTINCT conversation_id AS id FROM messages WHERE account_id=?').all(accountId)
-      .map(row => z.object({id:z.string()}).parse(row).id));
-    return {accountId,conversations:new Map(conversations.map(c=>[c.id,c])),aliases,aliasesByCanonical,states,versions,populated,groups:new Map(),latest:new Map()};
+    const populated = new Set<string>();
+    for (const row of this.db.prepare('SELECT DISTINCT conversation_id AS id FROM messages WHERE account_id=?').all(accountId) as Record<string, unknown>[]) {
+      populated.add(expectString(row.id, 'id'));
+    }
+    const receiptKeys = new Set<string>();
+    for (const row of this.db.prepare('SELECT conversation_id AS chat,transport_id AS transportId FROM wa_receipts WHERE account_id=?').all(accountId) as Record<string, unknown>[]) {
+      receiptKeys.add(expectString(row.chat, 'chat')+'\0'+expectString(row.transportId, 'transportId'));
+    }
+    return {accountId,conversations:new Map(conversations.map(c=>[c.id,c])),aliases,aliasesByCanonical,states,versions,populated,receiptKeys,groups:new Map(),latest:new Map()};
   }
   historyGroup(accountId: string, conversationId: string, read?: HistoryRead): HistoryGroup {
     if (read && read.accountId !== accountId) throw new DomainError('record_scope_conflict',403);
@@ -234,15 +256,18 @@ export class SqliteStore {
     const aliases = /^\d+@s\.whatsapp\.net$/.test(canonical) && canonicalFor(canonical) === canonical
       && conversation(canonical)?.kind === 'direct'
       ? (read ? read.aliasesByCanonical.get(canonical) ?? []
-        : this.db.prepare('SELECT alias FROM wa_aliases WHERE account_id=? AND canonical=? ORDER BY alias').all(accountId,canonical)
-          .map(row => z.object({alias:z.string()}).parse(row).alias)).filter(id => /^\d+@lid$/.test(id) && !!conversation(id)) : [];
+        : (this.db.prepare('SELECT alias FROM wa_aliases WHERE account_id=? AND canonical=? ORDER BY alias').all(accountId,canonical) as Record<string, unknown>[])
+          .map(row => expectString(row.alias, 'alias'))).filter(id => /^\d+@lid$/.test(id) && !!conversation(id)) : [];
     const memberIds = [...new Set([canonical,...aliases])].sort();
-    const state = read ? read.states.get(canonical)
-      : this.db.prepare('SELECT revision,source_epoch AS sourceEpoch FROM history_group_state WHERE account_id=? AND conversation_id=?').get(accountId,canonical);
-    const versions = state ? z.object({revision:z.number(),sourceEpoch:z.number()}).parse(state)
-      : {revision:read ? Math.max(0,...memberIds.map(id=>read.versions.get(id) ?? 0))
-        : z.object({revision:z.number()}).parse(this.db.prepare('SELECT COALESCE(MAX(revision),0) AS revision FROM history_versions WHERE account_id=? AND conversation_id IN (SELECT value FROM json_each(?))').get(accountId,JSON.stringify(memberIds))).revision,sourceEpoch:0};
-    const last = !read || memberIds.some(id=>read.populated.has(id)) ? this.historyRows(accountId,memberIds,Number.MAX_SAFE_INTEGER,1)[0] : undefined;
+    const readState = read ? read.states.get(canonical) : undefined;
+    const versions = readState ?? (read
+      ? {revision:Math.max(0,...memberIds.map(id=>read.versions.get(id) ?? 0)),sourceEpoch:0}
+      : (() => {
+        const state = this.db.prepare('SELECT revision,source_epoch AS sourceEpoch FROM history_group_state WHERE account_id=? AND conversation_id=?').get(accountId,canonical);
+        return state ? StateRow.parse(state)
+          : {revision:RevisionRow.parse(this.db.prepare('SELECT COALESCE(MAX(revision),0) AS revision FROM history_versions WHERE account_id=? AND conversation_id IN (SELECT value FROM json_each(?))').get(accountId,JSON.stringify(memberIds))).revision,sourceEpoch:0};
+      })());
+    const last = !read || memberIds.some(id=>read.populated.has(id)) ? this.historyRows(accountId,memberIds,Number.MAX_SAFE_INTEGER,1,undefined,undefined,read)[0] : undefined;
     const aiBlocked = mapped !== conversationId && canonical === conversationId || memberIds.some(id => {
       const c = conversation(id);
       return !c || c.excluded || c.mode === 'never_reply' || c.kind !== 'direct' && !(c.kind === 'unknown' && /^\d+@lid$/.test(id) && canonical !== id);
@@ -261,7 +286,7 @@ export class SqliteStore {
       .run(accountId,id,revision+1,epoch+(source?1:0),revision,epoch,source?1:0);
   }
   private historyRows(accountId: string, memberIds: string[], fence: number, limit: number,
-    edge?: {at:number;id:string;direction:'before'|'after'}, filter?:'inbound'|'style'): Message[] {
+    edge?: {at:number;id:string;direction:'before'|'after'}, filter?:'inbound'|'style', read?: HistoryRead): Message[] {
     const op = edge?.direction === 'after' ? '>' : '<';
     const order = edge?.direction === 'after' ? 'ASC' : 'DESC';
     const members = JSON.stringify(memberIds);
@@ -279,28 +304,30 @@ export class SqliteStore {
         AND json_extract(d.payload,'$.transportId')=json_extract(m.payload,'$.transportId')) ${where} ${eligibility}
       ORDER BY json_extract(m.payload,'$.occurredAt') ${order},m.id ${order} LIMIT ?)
       ORDER BY json_extract(result.payload,'$.occurredAt') ${order},result.id ${order} LIMIT ?`)
-      .all(members,accountId,fence,members,...params,limit,limit).map(row => this.projectMessage(Message.parse(JSON.parse(Payload.parse(row).payload))));
+      .all(members,accountId,fence,members,...params,limit,limit).map(row => this.projectMessage(Message.parse(JSON.parse(Payload.parse(row).payload)),read));
   }
   eventMessages(accountId: string, conversationId: string, transportId: string, read?: HistoryRead): Message[] {
     const group = this.historyGroup(accountId,conversationId,read);
     return this.db.prepare(`SELECT payload FROM messages WHERE account_id=? AND conversation_id IN (SELECT value FROM json_each(?))
       AND json_extract(payload,'$.transportId')=? ORDER BY rowid`).all(accountId,JSON.stringify(group.memberIds),transportId)
-      .map(row => this.projectMessage(Message.parse(JSON.parse(Payload.parse(row).payload))));
+      .map(row => this.projectMessage(Message.parse(JSON.parse(Payload.parse(row).payload)),read));
   }
-  historySource(accountId: string, conversationId: string, messageId: string, now = Date.now(), read?: HistoryRead): HistorySource | undefined {
+  historySource(accountId: string, conversationId: string, messageId: string, now = Date.now(), read?: HistoryRead, known?: Message): HistorySource | undefined {
     const group = this.historyGroup(accountId,conversationId,read);
-    let original = this.message(accountId,messageId);
+    let original = known && known.id === messageId && known.accountId === accountId ? known : this.message(accountId,messageId);
     if (!original) {
       const reference = /^wa:([^:]+):(.+)$/.exec(messageId);
       if (!reference || !group.memberIds.includes(reference[1] ?? '')) return undefined;
       original = this.eventMessages(accountId,conversationId,reference[2] ?? '',read)[0];
     }
     if (!original || !group.memberIds.includes(original.conversationId)) return undefined;
-    const candidates = this.eventMessages(accountId,conversationId,original.transportId,read);
+    const candidates = group.memberIds.length === 1 && original.conversationId === group.id
+      ? [original] : this.eventMessages(accountId,conversationId,original.transportId,read);
     const first = candidates[0];
     if (!first) return undefined;
     const evidence = candidates.map(m => this.rawEvidence(this.waMessage(accountId,m.conversationId,m.transportId)));
-    const allEvidence = group.memberIds.map(id => this.rawEvidence(this.waMessage(accountId,id,original.transportId)));
+    const allEvidence = group.memberIds.length === 1 && candidates.length === 1 && candidates[0]?.conversationId === group.memberIds[0]
+      ? evidence : group.memberIds.map(id => this.rawEvidence(this.waMessage(accountId,id,original.transportId)));
     const expires = [...candidates.map(m => m.media?.expiresAt ?? null),...allEvidence.map(e => e.expiresAt)].filter((n): n is number => n !== null);
     const expiresAt = expires.length ? Math.min(...expires) : null;
     const identity = (m: Message, i: number) => {
@@ -315,8 +342,8 @@ export class SqliteStore {
       && (!m.quotedMessageId || identity({...first,quotedMessageId:m.quotedMessageId},0)===identity(first,0))
       && (!evidence[i]?.mediaIdentity || evidence[i]?.mediaIdentity===evidence[0]?.mediaIdentity);
     const invalidSource = candidates.some(m=>{
-      const mapped=this.waCanonical(accountId,m.conversationId);
-      const kind=this.conversation(accountId,m.conversationId)?.kind;
+      const mapped = read ? (read.aliases.get(m.conversationId) ?? m.conversationId) : this.waCanonical(accountId,m.conversationId);
+      const kind = (read ? read.conversations.get(m.conversationId) : this.conversation(accountId,m.conversationId))?.kind;
       return mapped!==m.conversationId && (!/^\d+@lid$/.test(m.conversationId) || mapped!==group.id
         || kind!=='direct' && kind!=='unknown');
     });
@@ -335,7 +362,7 @@ export class SqliteStore {
       candidateIds:candidates.map(m => m.id),state,expiresAt};
   }
   private historyMessage(accountId: string, conversationId: string, message: Message, now: number, read?: HistoryRead): Message {
-    const source = this.historySource(accountId,conversationId,message.id,now,read);
+    const source = this.historySource(accountId,conversationId,message.id,now,read,message);
     const projected = source?.message ?? message;
     if (!projected.quotedMessageId) return projected;
     const quote = this.historySource(accountId,conversationId,projected.quotedMessageId,now,read);
@@ -508,27 +535,28 @@ export class SqliteStore {
       GROUP BY m.conversation_id`).all(accountId);
     const counts: Record<string,number> = {};
     for (const row of rows) {
-      const r = z.object({conversation_id:z.string(),count:z.number()}).parse(row);
+      const r = UnreadRow.parse(row);
       const id = this.historyGroup(accountId,r.conversation_id,read).id;
       counts[id] = (counts[id] ?? 0)+r.count;
     }
     // Correct only multi-copy events; the ordinary count is an indexed SQL aggregate.
     const duplicates = this.db.prepare(`SELECT json_extract(payload,'$.transportId') AS transportId,COUNT(*) AS copies
       FROM messages WHERE account_id=? GROUP BY json_extract(payload,'$.transportId') HAVING COUNT(*)>1`).iterate(accountId);
+    const canonicalConversations = read ? [...read.conversations.values()].filter(c => this.historyGroup(accountId,c.id,read).id === c.id) : undefined;
     for (const raw of duplicates) {
-      const {transportId} = z.object({transportId:z.string()}).parse(raw);
-      for (const c of this.conversations(accountId).filter(c => this.historyGroup(accountId,c.id).id === c.id)) {
-        const copies = this.eventMessages(accountId,c.id,transportId);
+      const {transportId} = TransportRow.parse(raw);
+      for (const c of canonicalConversations ?? this.conversations(accountId).filter(c => this.historyGroup(accountId,c.id).id === c.id)) {
+        const copies = this.eventMessages(accountId,c.id,transportId,read);
         if (copies.length < 2) continue;
         const visibility = copies.map(m => {
           const position = this.historyWatermark(accountId,m.conversationId,[m.id]);
           const floor = this.db.prepare('SELECT last_rowid AS floor FROM conversation_views WHERE account_id=? AND conversation_id=?').get(accountId,m.conversationId);
-          const viewed = position <= (floor ? z.object({floor:z.number()}).parse(floor).floor : 0)
+          const viewed = position <= (floor ? FloorRow.parse(floor).floor : 0)
             || !!this.db.prepare('SELECT 1 FROM message_views WHERE account_id=? AND message_id=?').get(accountId,m.id);
           return {viewed,unread:m.direction === 'inbound' && m.source === 'live' && automaticTrigger(m) && !viewed};
         });
         const unread = visibility.filter(value=>value.unread).length;
-        const source = this.historySource(accountId,c.id,copies[0]?.id ?? '');
+        const source = this.historySource(accountId,c.id,copies[0]?.id ?? '',Date.now(),read);
         const retained = unread > 0 && !visibility.some(value=>value.viewed) && source?.state === 'available' ? 1 : 0;
         if (unread) counts[c.id] = Math.max(0,(counts[c.id] ?? 0)-unread+retained);
       }
@@ -540,7 +568,7 @@ export class SqliteStore {
   }
   historyWatermark(accountId:string,conversationId:string,messageIds:string[]): number {
     const row=this.db.prepare('SELECT COALESCE(MAX(rowid),0) AS position FROM messages WHERE account_id=? AND conversation_id=? AND id IN (SELECT value FROM json_each(?))').get(accountId,conversationId,JSON.stringify(messageIds));
-    return z.object({position:z.number()}).parse(row).position;
+    return PositionRow.parse(row).position;
   }
   markViewedPosition(accountId:string,conversationId:string,position:number): void {
     const max=this.db.prepare('SELECT COALESCE(MAX(rowid),0) AS position FROM messages WHERE account_id=? AND conversation_id=?').get(accountId,conversationId);
@@ -564,7 +592,7 @@ export class SqliteStore {
   }
   waCanonical(accountId: string, jid: string): string {
     const row = this.db.prepare('SELECT canonical FROM wa_aliases WHERE account_id=? AND alias=?').get(accountId, jid);
-    return row ? z.object({ canonical: z.string() }).parse(row).canonical : jid;
+    return row ? CanonicalRow.parse(row).canonical : jid;
   }
   saveWaAlias(accountId: string, alias: string, canonical: string): void {
     if (!this.db.isTransaction) {this.transaction(()=>this.saveWaAlias(accountId,alias,canonical));return;}
@@ -654,8 +682,9 @@ export class SqliteStore {
   clearContactNames(accountId: string, source: 'wa_saved'|'phone_matched'): void {
     this.db.prepare('DELETE FROM contact_names WHERE account_id=? AND source=?').run(accountId,source);
   }
-  outgoingReceipt(accountId: string, conversationId: string, transportId: string): OutgoingReceipt | undefined {
-    const chat = this.waCanonical(accountId,conversationId);
+  outgoingReceipt(accountId: string, conversationId: string, transportId: string, read?: HistoryRead): OutgoingReceipt | undefined {
+    const chat = read ? (read.aliases.get(conversationId) ?? conversationId) : this.waCanonical(accountId,conversationId);
+    if (read && !read.receiptKeys.has(chat+'\0'+transportId)) return undefined;
     const row = this.db.prepare('SELECT level,observed_at AS observedAt,source FROM wa_receipts WHERE account_id=? AND conversation_id=? AND transport_id=?').get(accountId,chat,transportId);
     if (!row) return undefined;
     const targets = this.db.prepare(`WITH chats AS (SELECT ? AS id UNION SELECT alias FROM wa_aliases WHERE account_id=? AND canonical=?)
@@ -714,9 +743,9 @@ export class SqliteStore {
     }
     this.db.prepare('DELETE FROM wa_receipts WHERE account_id=? AND conversation_id=?').run(accountId,from);
   }
-  private projectMessage(message: Message): Message {
+  private projectMessage(message: Message, read?: HistoryRead): Message {
     const {outgoingReceipt: _receipt, ...record} = message;
-    const receipt = record.direction === 'outbound' ? this.outgoingReceipt(record.accountId,record.conversationId,record.transportId) : undefined;
+    const receipt = record.direction === 'outbound' ? this.outgoingReceipt(record.accountId,record.conversationId,record.transportId,read) : undefined;
     return receipt ? {...record,outgoingReceipt:receipt} : record;
   }
   private projectOutbox(outbox: Outbox): Outbox {

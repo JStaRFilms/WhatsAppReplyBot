@@ -8,7 +8,7 @@ import { createApp } from '../src/server.ts';
 
 // Evaluate only the startup's adapter selection and Origin option. Never import
 // index.ts, which would open the real runtime and start a service.
-function configuredOrigins(lan: boolean): string[] {
+function configuredOrigins(lan: boolean, extra?: string): string[] {
   const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
   let addresses: ts.VariableStatement | undefined;
   let origins: ts.Expression | undefined;
@@ -19,7 +19,7 @@ function configuredOrigins(lan: boolean): string[] {
   }
   visit(source);assert.ok(addresses);assert.ok(origins);
   const code = ts.transpileModule(addresses.getText(source)+'\n'+origins.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const result: unknown = runInNewContext(code, { lan, networkInterfaces: () => ({
+  const result: unknown = runInNewContext(code, { lan, ...(extra !== undefined ? { process: { env: { OTHERME_ALLOWED_ORIGINS: extra } } } : {}), networkInterfaces: () => ({
     ethernet: [{ address: '192.168.50.8', internal: false, family: 'IPv4' }],
     wifi: [{ address: '10.5.6.7', internal: false, family: 'IPv4' }, { address: '172.20.1.8', internal: false, family: 'IPv4' }],
     excluded: [{ address: '127.0.0.1', internal: true, family: 'IPv4' }, { address: '203.0.113.5', internal: false, family: 'IPv4' }, { address: 'fd00::1', internal: false, family: 'IPv6' }],
@@ -67,5 +67,24 @@ test('approved LAN browser Origins never permit remote or LAN-origin token provi
         assert.equal(response.statusCode,403);assert.doesNotMatch(response.body,/invented-owner-token|"token"/);
       }
     }
+  } finally { await app.close(); }
+});
+
+test('OTHERME_ALLOWED_ORIGINS approves explicit HTTPS reverse-proxy origins without enabling local provisioning', async () => {
+  const origins = configuredOrigins(false, ' https://node.tailnet.ts.net:3210 , invalid-origin , https://node.tailnet.ts.net/path ');
+  assert.deepEqual(origins, ['https://node.tailnet.ts.net:3210']);
+  const scope = { profileId: 'original', accountId: 'invented-owner', revision: 1 };
+  const app = createApp({ store: new SqliteStore(), token: 'invented-owner-token', accountId: scope.accountId, profileScope: scope, seed: false, allowedOrigins: origins });
+  try {
+    const allowed = await app.inject({ url: '/v1/owner-instructions', remoteAddress: '127.0.0.1', headers: {
+      origin: 'https://node.tailnet.ts.net:3210', authorization: 'Bearer invented-owner-token',
+      'x-otherme-profile': scope.profileId, 'x-otherme-revision': String(scope.revision),
+    } });
+    assert.equal(allowed.statusCode, 200);
+    assert.equal(allowed.headers['access-control-allow-origin'], 'https://node.tailnet.ts.net:3210');
+    const provision = await app.inject({ method: 'POST', url: '/v1/local-provision', remoteAddress: '127.0.0.1',
+      headers: { origin: 'https://node.tailnet.ts.net:3210' }, payload: { confirmLocalDemo: true } });
+    assert.equal(provision.statusCode, 403);
+    assert.doesNotMatch(provision.body, /invented-owner-token|"token"/);
   } finally { await app.close(); }
 });

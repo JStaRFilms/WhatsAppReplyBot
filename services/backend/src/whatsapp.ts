@@ -300,7 +300,8 @@ export class WhatsAppAdapter {
     if (!chat || !directJid(chat) || reactorChat && reactorChat !== chat) return;
     const target = this.flow.store.historySource(this.flow.accountId,chat,messageId(chat,key.id),this.clock())?.message;
     if (!target || !this.raw(chat,key.id)) return;
-    const at = Number(reaction.senderTimestampMs ?? 0);
+    const rawAt = Number(reaction.senderTimestampMs ?? 0);
+    const at = Number.isFinite(rawAt) && rawAt > 0 ? rawAt : this.clock();
     if (!Number.isFinite(at) || at <= 0) return;
     this.flow.observeReaction(chat,target.id,{
       actor:reactor.fromMe === false ? 'contact' : 'unknown', actorId:reactor.fromMe ? 'owner' : chat,
@@ -313,14 +314,18 @@ export class WhatsAppAdapter {
     const reaction = normalizeMessageContent(raw.message)?.reactionMessage;
     if (reaction?.key) {
       this.canonical(raw.key.remoteJid,raw.key.remoteJidAlt);
-      this.receiveReaction(reaction.key,{key:raw.key,text:reaction.text ?? null,senderTimestampMs:reaction.senderTimestampMs ?? Number(raw.messageTimestamp ?? 0)*1000},source);
+      const reactionTs = Number(reaction.senderTimestampMs ?? 0);
+      const messageTs = Number(raw.messageTimestamp ?? 0) * 1000;
+      const senderTimestampMs = Number.isFinite(reactionTs) && reactionTs > 0 ? reactionTs : (Number.isFinite(messageTs) && messageTs > 0 ? messageTs : this.clock());
+      this.receiveReaction(reaction.key,{key:raw.key,text:reaction.text ?? null,senderTimestampMs},source);
       return;
     }
     const chat = this.canonical(raw.key.remoteJid, raw.key.remoteJidAlt);
     this.conversation(chat);
     if (!raw.key.fromMe && raw.pushName !== undefined) this.flow.observeContactNames(chat,{wa_notify:raw.pushName});
+    const canonicalQuote = (id: string) => this.flow.store.waCanonical(this.flow.accountId, id);
     const message = normalizeWhatsApp(raw,this.flow.accountId,chat,source,
-      id=>this.flow.store.historyGroup(this.flow.accountId,chat).memberIds.includes(id));
+      id=>this.flow.store.historyGroup(this.flow.accountId,chat).memberIds.includes(id),canonicalQuote);
     if (!message) return;
     const candidates = this.flow.store.eventMessages(this.flow.accountId,chat,message.transportId);
     const existing = candidates[0];
@@ -335,7 +340,7 @@ export class WhatsAppAdapter {
         const group=this.flow.store.historyGroup(this.flow.accountId,chat);
         const known=group.memberIds.flatMap(id=>this.flow.store.outboxes(this.flow.accountId,id))
           .find(o=>o.components.some(p=>p.transportId===message.transportId));
-        const baseline=original ? normalizeWhatsApp(original,this.flow.accountId,existing.conversationId,existing.source,id=>group.memberIds.includes(id)) : null;
+        const baseline=original ? normalizeWhatsApp(original,this.flow.accountId,existing.conversationId,existing.source,id=>group.memberIds.includes(id),canonicalQuote) : null;
         const comparable=(m:Message)=>({...m,source:existing.source,quotedMessageId:m.quotedMessageId
           ? this.flow.store.historySource(this.flow.accountId,chat,m.quotedMessageId,this.clock())?.messageId ?? m.quotedMessageId : null});
         const incoming={...message,authorship:raw.key.fromMe ? known?.authoredAs ?? message.authorship : message.authorship,

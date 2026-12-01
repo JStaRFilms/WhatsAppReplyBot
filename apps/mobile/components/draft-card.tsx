@@ -28,13 +28,15 @@ export const DraftCard = memo(function DraftCard({ draft: provided, onEditorFocu
   const [unconfirmed,setUnconfirmed]=useState(false);
   const blocked=busy || unconfirmed;
   const pending = draft.state === 'pending' && !local?.outbox;
+  const stale = draft.state === 'stale' && !local?.outbox;
+  const sendableStale = stale && draft.action.kind !== 'silence' && draft.action.kind !== 'handover';
   const outboxTitle=local?.outbox && { accepted:'Approved', unknown:'Send unconfirmed', partial:'Send unconfirmed', failed:'Not sent', cancelled:'Cancelled', queued:'Pending', dispatching:'Pending' }[local.outbox.state];
   const title=outboxTitle || (draft.state === 'needs_owner' ? 'Needs you' : draft.state === 'stale' ? 'Outdated draft' : pending ? 'Suggested reply' : draft.state === 'approved' ? 'Approved' : draft.state==='resolved' ? 'Resolved' : 'Dismissed');
   const editorSession=useMemo<{target:number | null}>(()=>({target:null}),[editing,client,provided.id,onEditorFocus]);
   useEffect(() => { if (editing) return () => {
     if(editorSession.target!==null)onEditorFocus?.(null,editorSession.target);
   }; }, [editing, editorSession, onEditorFocus]);
-  const decide = async (operation: 'approve' | 'dismiss' | 'edit' | 'needs_owner') => {
+  const decide = async (operation: 'approve' | 'send_stale' | 'dismiss' | 'edit' | 'needs_owner') => {
     if(decisionLock.current || unconfirmed || !sourceReady)return;
     const source=scope.current;
     decisionLock.current=true;setBusy(true);setDecisionFeedback(null);
@@ -45,7 +47,7 @@ export const DraftCard = memo(function DraftCard({ draft: provided, onEditorFocu
       if(!alive.current || scope.current!==source)return;
       setAcknowledged({client,id:provided.id,revision:result.draft?.revision ?? draft.revision,...result});
       setEditing(false);
-      if (operation === 'approve' && result.outbox?.state === 'accepted' && draft.action.kind !== 'reaction') onSent?.();
+      if ((operation === 'approve' || operation === 'send_stale') && result.outbox?.state === 'accepted' && draft.action.kind !== 'reaction') onSent?.();
     } catch(error) {
       if(!alive.current || scope.current!==source)return;
       const uncertain=!(error instanceof ApiError) || error.code==='service_error';
@@ -73,14 +75,21 @@ export const DraftCard = memo(function DraftCard({ draft: provided, onEditorFocu
           <Text style={{color:palette.muted,fontFamily:fonts.regular,fontSize:12}}>Message {index+1}{message.quotedMessageId ? ' · quoted reply' : ''}</Text>
           <Text selectable style={{fontFamily:fonts.regular,fontSize:16,lineHeight:23,color:palette.text}}>{message.text}</Text>
         </View>)}
-      </View> : <Text selectable style={{ fontFamily: fonts.regular, fontSize: 16, lineHeight: 23, color: palette.text }}>
-        {'text' in draft.action ? draft.action.text : 'reaction' in draft.action ? 'React '+draft.action.reaction.emoji : draft.action.reason}
-      </Text>)}
+      </View> : <View style={{gap:4}}>
+        {draft.action.kind==='reaction_plus_text' && <Text style={{color:palette.muted,fontFamily:fonts.regular,fontSize:12}}>{'React '+draft.action.reaction.emoji}</Text>}
+        {'quotedMessageId' in draft.action && !!draft.action.quotedMessageId && <Text style={{color:palette.muted,fontFamily:fonts.regular,fontSize:12}}>Quoted reply</Text>}
+        <Text selectable style={{ fontFamily: fonts.regular, fontSize: 16, lineHeight: 23, color: palette.text }}>
+          {'text' in draft.action ? draft.action.text : 'reaction' in draft.action ? 'React '+draft.action.reaction.emoji : draft.action.reason}
+        </Text>
+      </View>)}
     {!sourceReady && <Text style={{color:palette.muted,fontSize:12}}>Can't save or send this draft right now.</Text>}
     {editing && editingRevision!==draft.revision && <Text accessibilityRole="alert" style={{color:palette.danger,fontSize:12}}>This draft changed on another client. Your unsaved text is kept; saving may be rejected.</Text>}
     {decisionFeedback && <Text accessibilityRole="alert" style={{color:palette.danger,fontFamily:fonts.regular,fontSize:13}}>{decisionFeedback}</Text>}
     {local?.outbox && <OutboxStatus outbox={local.outbox} simulated={local.simulated}/>}
-    {draft.state === 'stale' && <Button label="Dismiss" secondary disabled={blocked || !sourceReady || status!=='online'} onPress={()=>{void decide('dismiss');}}/>}
+    {stale && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+      {sendableStale && <Button label="Send anyway" disabled={blocked || !sourceReady || status!=='online'} onPress={()=>{void decide('send_stale');}}/>}
+      <Button label="Dismiss" secondary disabled={blocked || !sourceReady || status!=='online'} onPress={()=>{void decide('dismiss');}}/>
+    </View>}
     {draft.state === 'needs_owner' && <Button label="Handled" secondary disabled={blocked || !sourceReady || status !== 'online'} onPress={() => { void decide('dismiss'); }}/>}
     {pending && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
       <Button label={editing ? 'Save draft' : 'Send reply'} disabled={blocked || !sourceReady || status !== 'online' || (editing && (!text.trim() || text.trim().length>4000))} onPress={() => { void decide(editing ? 'edit' : 'approve'); }}/>

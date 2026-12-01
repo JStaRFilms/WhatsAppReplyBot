@@ -1,6 +1,7 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import { timingSafeEqual, randomUUID } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { z } from 'zod';
 import { Action, OwnerAction, DomainError, Workflow, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
 import { ClientSnapshot, MediaVariant, ProfileTransitionInput, OwnerInstructionsInput, ContactNamesInput, ContactNamesImportInput, type ProfileScope, type ProfileOperation } from '@replybot/core/api';
@@ -147,6 +148,17 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     mediaReplies.delete(request.id);
     if (guard) guard();
     if (shutdownStarted) reply.header('Connection', 'close');
+    const accept = request.headers['accept-encoding'];
+    const contentType = String(reply.getHeader('content-type') ?? '');
+    if (typeof accept === 'string' && /\bgzip\b/i.test(accept) && !reply.getHeader('content-encoding') && request.method !== 'HEAD'
+      && /^(?:application\/json|text\/|image\/svg\+xml)/.test(contentType)
+      && (typeof payload === 'string' || Buffer.isBuffer(payload))) {
+      const raw = typeof payload === 'string' ? Buffer.from(payload) : payload;
+      if (raw.byteLength >= 1024) {
+        reply.header('Content-Encoding', 'gzip').header('Vary', 'Accept-Encoding').removeHeader('content-length');
+        return gzipSync(raw, { level: 4 });
+      }
+    }
     return payload;
   });
   app.addHook('onResponse', async request => {
@@ -360,7 +372,7 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
   });
   app.post('/v1/drafts/:id/decision', async request => {
     const { id } = Id.parse(request.params);
-    const body = Request.extend({ operation: z.enum(['approve','edit','dismiss','needs_owner']), revision: z.number().int().positive(), action: Action.optional() }).strict().parse(request.body);
+    const body = Request.extend({ operation: z.enum(['approve','send_stale','edit','dismiss','needs_owner']), revision: z.number().int().positive(), action: Action.optional() }).strict().parse(request.body);
     if (body.operation === 'dismiss') return { draft: flow.dismissDraft(id, body.requestId), outbox: null };
     if (body.operation === 'edit' || body.operation === 'needs_owner') {
       const action = body.operation === 'needs_owner' ? { kind: 'handover' as const, reason: 'The owner marked this conversation as their responsibility.' } : body.action;
@@ -370,7 +382,9 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     const original=options.store.draft(accountId,id);
     const retired=original && options.store.historyGroup(accountId,original.conversationId).id!==original.conversationId;
     if(!retired)ready();
-    const queued = flow.approve(id, body.revision, body.requestId);
+    const queued = body.operation === 'send_stale'
+      ? flow.sendStaleDraft(id, body.revision, body.requestId)
+      : flow.approve(id, body.revision, body.requestId);
     return { simulated: !whatsapp, outbox: retired ? queued : await dispatch(queued.id), draft: options.store.draft(accountId, id) };
   });
   app.post('/v1/conversations/:id/owner-actions', async request => {

@@ -163,3 +163,25 @@ test('a read begun before a newer validated draft result cannot replace that res
   assert.equal(f.render().snapshot.drafts[0].revision,3);
   fresh.resolve(json({...snapshot(scope()),drafts:[{...value,revision:2}]}));await settle();assert.equal(f.render().snapshot.drafts[0].revision,3);
 });
+
+test('outdated drafts expose Send anyway (not Send reply) for sendable actions and dispatch send_stale',async()=>{
+  const h=lifecycleHooks(),calls=[],sent=[];
+  const api=apiFixture(()=>assert.fail('No network'));
+  const client={};
+  const staleDraft=draft({state:'stale',revision:1,action:{kind:'reaction_plus_text',reaction:{targetMessageId:'source',emoji:'❤️'},text:'Still relevant',quotedMessageId:'source',reason:'Synthetic'}});
+  const approved={...staleDraft,state:'approved'};
+  const outbox={id:'o1',accountId:'a',conversationId:'chat',requestId:'r1',workflowVersion:2,policyVersion:1,action:staleDraft.action,origin:'owner_manual',authoredAs:'assistant_written',state:'accepted',components:[{id:'c1',kind:'reaction',text:null,reaction:staleDraft.action.reaction,state:'accepted',transportId:'t1'},{id:'c2',kind:'text',text:'Still relevant',reaction:null,state:'accepted',transportId:'t2'}],quotedMessageId:'source',grantId:null,units:1,transportId:'t2',createdAt:10};
+  const component=load('components/draft-card.tsx',{react:h.react,'react-native':{View:'view',Text:'text',TextInput:'input'},
+    '@replybot/core/contracts':contracts,'../lib/app-state':{useApp:()=>({palette:{},status:'online',client,mutate:async(...args)=>{calls.push(args);return {draft:approved,outbox,simulated:false};}})},
+    '../lib/api':api,'../lib/theme':{fonts:{}},'./ui':{Button:'button'},'./outgoing-status':{OutboxStatus:'outbox'}});
+  const render=value=>h.commit(()=>component.DraftCard({draft:value,onSent:()=>sent.push(true)}));
+  const tree=render(staleDraft);
+  assert.match(copy(tree),/Outdated draft/);assert.match(copy(tree),/React ❤️/);assert.match(copy(tree),/Quoted reply/);
+  assert.equal(nodes(tree).some(node=>node.props?.label==='Send reply'),false);
+  button(tree,'Send anyway').props.onPress();await settle();
+  assert.equal(calls.length,1);assert.equal(calls[0][2].operation,'send_stale');assert.equal(calls[0][2].revision,1);
+  assert.equal(sent.length,1);assert.equal(nodes(render(staleDraft)).filter(node=>node.type==='outbox').length,1);
+  const silenceStale=draft({id:'d-silence',state:'stale',action:{kind:'silence',reason:'No reply needed'}});
+  assert.equal(nodes(render(silenceStale)).some(node=>node.props?.label==='Send anyway'),false);
+  h.unmount();
+});

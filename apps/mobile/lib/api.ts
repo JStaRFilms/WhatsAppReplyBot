@@ -84,7 +84,7 @@ export class ApiClient {
     if(init.signal?.aborted) abort.abort();
     const readOnly = init.method === undefined || init.method === 'GET';
     this.requests.set(abort,readOnly);
-    const timeout = setTimeout(()=>abort.abort(),expectedVersion ? 45000 : 10000);
+    const timeout = setTimeout(()=>abort.abort(),expectedVersion ? 45000 : path === '/v1/snapshot' ? 20000 : 10000);
     const interrupted = () => readOnly
       ? new ReadError('Could not refresh from the Windows service. Showing cached data, if available.')
       : new UnconfirmedMutationError();

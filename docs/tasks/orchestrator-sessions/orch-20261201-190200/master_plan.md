@@ -32,6 +32,7 @@
 | # | Phase | Task | Assigned Model | Status |
 | --- | --- | --- | --- | --- |
 | 01 | Phase 1 | VPS Stability, Stale Lock Recovery & Tailscale/Reconnect Hardening | GPT-6.2 Sol (`takomi`) | `done` |
+| 01b | Phase 1 | Web Reload Performance, Immutable Asset Caching, Non-blocking Fonts & Snapshot Speed | GPT-6.2 Sol (`takomi`) | `done` |
 | 02 | Phase 2 | Incoming Message Gaps, Reopen Sync Completeness & Contact Names Fix | GPT-6.2 Sol (`takomi`) | `planned` |
 | 03 | Phase 2 | Daily-Use Reliability & Notifications (Web/PWA + Live Verification) | GPT-6.2 Sol (`takomi`) | `planned` |
 | 04 | Phase 3 | UI/UX Polish Passes (Otherme UI Brief — Inbox, Conversation, Drafts, Desktop, Settings) | GPT-6.2 Sol (`takomi`) | `planned` |

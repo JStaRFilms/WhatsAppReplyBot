@@ -2,13 +2,13 @@ import { SqliteStore, Conversation, Message, Draft, Outbox } from '@replybot/cor
 export const accountId = 'whatsapp-owner';
 export const now = 2000000;
 export const phone = (i: number) => (15550000000+i)+'@s.whatsapp.net';
-export function fixture(dense = false) {
+export function fixture(dense = false, hours: Conversation['hours'] = null) {
   const store = new SqliteStore(); const db = store['db'];
   const conversations = dense ? 100 : 3437;
   db.exec('BEGIN');
   const insert = db.prepare('INSERT INTO conversations VALUES(?,?,?)');
   for(let i=0;i<conversations;i++) {
-    const c = Conversation.parse({id:phone(i),accountId,contactId:phone(i),name:'Invented '+i,kind:'direct',mode:null,excluded:false,control:'assistant_allowed',workflowVersion:1,policyVersion:1,lastHumanActivityAt:i,hours:null});
+    const c = Conversation.parse({id:phone(i),accountId,contactId:phone(i),name:'Invented '+i,kind:'direct',mode:null,excluded:false,control:'assistant_allowed',workflowVersion:1,policyVersion:1,lastHumanActivityAt:i,hours});
     insert.run(c.id,accountId,JSON.stringify(c));
   }
   const alias = db.prepare('INSERT INTO wa_aliases VALUES(?,?,?)');

@@ -3,7 +3,7 @@ import { Stack } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Settings from './(tabs)/settings';
 import { StatusBar } from 'expo-status-bar';
-import { useFonts } from 'expo-font';
+import { FontDisplay, useFonts } from 'expo-font';
 import { Inter_400Regular } from '@expo-google-fonts/inter/400Regular';
 import { Inter_500Medium } from '@expo-google-fonts/inter/500Medium';
 import { Inter_600SemiBold } from '@expo-google-fonts/inter/600SemiBold';
@@ -12,6 +12,10 @@ import { AppProvider, useApp } from '../lib/app-state';
 import { LocalDraftProvider } from '../lib/local-drafts';
 import { DesktopShell } from '../components/desktop-shell';
 export const unstable_settings = { initialRouteName: '(tabs)' };
+const web = process.env.EXPO_OS === 'web';
+const inter = { Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold };
+const fontSources = web ? Object.fromEntries(Object.entries(inter).map(([name, asset]) =>
+  [name, { uri: asset, display: FontDisplay.SWAP }])) : inter;
 
 function Navigation() {
   const { palette, dark } = useApp();
@@ -29,7 +33,7 @@ function SessionNavigation() {
 }
 export default function Root() {
   const { height } = useWindowDimensions();
-  const [loaded, error] = useFonts({ Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold });
-  if (!loaded && !error) return null;
-  return <AppProvider><View style={{ flex: 1, minHeight: 0, maxHeight: process.env.EXPO_OS === 'web' ? height : undefined }}><SessionNavigation/></View></AppProvider>;
+  const [loaded, error] = useFonts(fontSources);
+  if (!web && !loaded && !error) return null;
+  return <AppProvider><View style={{ flex: 1, minHeight: 0, maxHeight: web ? height : undefined }}><SessionNavigation/></View></AppProvider>;
 }

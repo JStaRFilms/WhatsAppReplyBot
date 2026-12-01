@@ -3,16 +3,15 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import http from 'node:http';
-import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
+import { gunzipSync } from 'node:zlib';
 import { SqliteStore } from '@replybot/core';
 import { createApp } from '../src/server.ts';
 
 const exportRoot = '/assets/__node_modules/.pnpm';
 const packageRoot = exportRoot+'/@expo-google-fonts+inter@0.4.2/node_modules/@expo-google-fonts/inter';
 function fixture() {
-  const owned = new URL('../../../.runtime/pc-task54/', import.meta.url);
-  mkdirSync(owned, { recursive:true });
-  const temporary = mkdtempSync(fileURLToPath(new URL('export-assets-',owned)));
+  const temporary = mkdtempSync(join(tmpdir(), 'otherme-export-assets-'));
   const directory = join(temporary,'public');
   const put = (path:string,content:string) => { const file=join(directory,path);mkdirSync(dirname(file),{recursive:true});writeFileSync(file,content); };
   put('index.html','synthetic-public-app');
@@ -21,12 +20,16 @@ function fixture() {
 
 for (const font of ['400Regular/Inter_400Regular','500Medium/Inter_500Medium','600SemiBold/Inter_600SemiBold','700Bold/Inter_700Bold']) {
   test('exported Inter font '+font+' is public without exposing dependencies',async()=>{
-    const f=fixture(),url=packageRoot+'/'+font+'.synthetic.ttf';f.put(url,'invented-font-bytes');
+    const f=fixture(),url=packageRoot+'/'+font+'.0123456789abcdef.ttf',body='invented-font-bytes'.repeat(500);f.put(url,body);
     const app=createApp({store:new SqliteStore(),token:'invented-owner-token',seed:false,desktopDir:f.directory});
     try {
-      const response=await app.inject({url});assert.equal(response.statusCode,200);assert.equal(response.body,'invented-font-bytes');
-      assert.match(response.headers['content-type'] ?? '',/^font\/ttf/);assert.equal(response.headers['x-content-type-options'],'nosniff');assert.equal(response.headers['cache-control'],'no-store');
+      const response=await app.inject({url,headers:{'accept-encoding':'gzip'}});assert.equal(response.statusCode,200);
+      assert.equal(response.headers['content-encoding'],'gzip');assert.equal(gunzipSync(response.rawPayload).toString(),body);
+      assert.match(response.headers['content-type'] ?? '',/^font\/ttf/);assert.equal(response.headers['x-content-type-options'],'nosniff');
+      assert.equal(response.headers['cache-control'],'private, max-age=31536000, immutable');
       const head=await app.inject({method:'HEAD',url});assert.equal(head.statusCode,200);assert.equal(head.body,'');
+      assert.equal(head.headers.etag,response.headers.etag);
+      assert.equal((await app.inject({url,headers:{'if-none-match':String(response.headers.etag)}})).statusCode,304);
     } finally {await app.close();rmSync(f.temporary,{recursive:true,force:true});}
   });
 }
@@ -72,5 +75,6 @@ test('export namespace permits public images but rejects hidden, private, source
     rmSync(join(f.directory,'assets/__node_modules/.pnpm'),{recursive:true,force:true});
     symlinkSync(outside,join(f.directory,'assets/__node_modules/.pnpm'),'junction');
     assert.notEqual((await app.inject({url:exportRoot+'/escape.png'})).statusCode,200);
+    assert.equal((await app.inject({url:image,headers:{'if-none-match':'*'}})).statusCode,404);
   } finally {await app.close();rmSync(f.temporary,{recursive:true,force:true});}
 });

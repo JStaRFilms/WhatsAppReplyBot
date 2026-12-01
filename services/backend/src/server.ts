@@ -1,10 +1,9 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import { timingSafeEqual, randomUUID } from 'node:crypto';
-import { gzipSync } from 'node:zlib';
 import { z } from 'zod';
 import { Action, OwnerAction, DomainError, Workflow, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
-import { ClientSnapshot, MediaVariant, ProfileTransitionInput, OwnerInstructionsInput, ContactNamesInput, ContactNamesImportInput, type ProfileScope, type ProfileOperation } from '@replybot/core/api';
+import { MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContactNamesInput, ContactNamesImportInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
 import { ProfileRegistry, bounded } from './profiles.ts';
 import { assistantTurn, attention } from './assistant.ts';
 import { draftGenerator, type RemoteModel } from './draft-model.ts';
@@ -17,6 +16,7 @@ import { ReplyWindow } from './reply-window.ts';
 import { AudioService, readableAudio, registerAudioUploads } from './audio.ts';
 import { registerImageUploads } from './image-uploads.ts';
 import { desktopAvailable, isDesktopRequest, registerDesktop } from './desktop.ts';
+import { acceptsGzip, compressibleType, gzipAsync, minimumGzipBytes, varyOnEncoding } from './http-compression.ts';
 import { PcQrDisplay, type PcDisplayIntent } from './pc-display.ts';
 
 const Request = z.object({ requestId: z.string().min(1).max(96) });
@@ -32,7 +32,7 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
   const app = Fastify({ logger: false, bodyLimit: 16384, trustProxy: false, keepAliveTimeout: 95_000, requestTimeout: 120_000 });
   const now = options.now ?? Date.now;
   const accountId = options.accountId ?? (options.whatsapp ? 'whatsapp-owner' : DEMO_ACCOUNT);
-  const scope = Object.freeze(options.profileScope ?? { profileId: 'original', accountId, revision: 0 });
+  const scope = Object.freeze(ProfileScope.parse(options.profileScope ?? { profileId: 'original', accountId, revision: 0 }));
   if (scope.accountId !== accountId) throw new Error('profile_account_mismatch');
   const registry = options.profiles?.registry;
   let gated = registry?.blocked() ?? false;
@@ -151,20 +151,21 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     }
   });
   app.addHook('onSend', async (request, reply, payload) => {
-    if ((request.routeOptions.url ?? request.url).startsWith('/v1/')) reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff');
+    if (!isDesktopRequest(request.url) || !isDesktopRequest(request.routeOptions.url ?? request.url)) {
+      reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff');
+    }
     const guard=mediaReplies.get(request.id);
     mediaReplies.delete(request.id);
     if (guard) guard();
     if (shutdownStarted) reply.header('Connection', 'close');
-    const accept = request.headers['accept-encoding'];
     const contentType = String(reply.getHeader('content-type') ?? '');
-    if (typeof accept === 'string' && /\bgzip\b/i.test(accept) && !reply.getHeader('content-encoding') && request.method !== 'HEAD'
-      && /^(?:application\/json|text\/|image\/svg\+xml)/.test(contentType)
-      && (typeof payload === 'string' || Buffer.isBuffer(payload))) {
-      const raw = typeof payload === 'string' ? Buffer.from(payload) : payload;
-      if (raw.byteLength >= 1024) {
-        reply.header('Content-Encoding', 'gzip').header('Vary', 'Accept-Encoding').removeHeader('content-length');
-        return gzipSync(raw, { level: 4 });
+    if (!reply.getHeader('content-encoding') && compressibleType.test(contentType)
+      && (typeof payload === 'string' || Buffer.isBuffer(payload)) && Buffer.byteLength(payload) >= minimumGzipBytes) {
+      varyOnEncoding(reply);
+      if (request.method !== 'HEAD' && acceptsGzip(request.headers['accept-encoding'])) {
+        const zipped = await gzipAsync(payload, { level: 4 });
+        reply.header('Content-Encoding', 'gzip').removeHeader('content-length');
+        return zipped;
       }
     }
     return payload;
@@ -182,16 +183,18 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
   if (options.desktopDir) registerDesktop(app, options.desktopDir);
   registerImageUploads(app,flow);
   registerAudioUploads(app,flow);
-  const snapshot = () => {
+  const snapshot = (): ClientSnapshot => {
+    const at = now();
     const base = flow.snapshot();
     const read = options.store.historyRead(accountId,base.conversations);
-    const effective = flow.effectiveConversations(read,base.outbox);
-    return ClientSnapshot.parse({ ...base, profileScope:scope, serverTime:now(), demo: !whatsapp, connection: whatsapp?.snapshot().state ?? 'disconnected', model: options.remoteModel ? 'openai/gpt-6-luna' : 'local-demo',
-      modelConsent: options.store.modelConsent(accountId), unreadCounts:options.store.unreadCounts(accountId,read),historyVersions:options.store.historyVersions(accountId,read),
-      conversations:base.conversations.map(c=>options.store.historyGroup(accountId,c.id,read).id===c.id ? flow.effectiveConversation(c.id,read):c),
-      historyGroups:effective.map(c=>({...options.store.historyGroup(accountId,c.id,read),aiBlocked:!aiAccess(c,accountId) || c.control==='manual' || !inPermittedHours(c,now())})),
-      lastMessages: options.store.lastMessages(accountId,now(),read),
-      latestTenIds: latestTen(effective, accountId, now()) });
+    const effective = flow.effectiveConversations(read,base.outbox,at);
+    // Store reads already validate persisted records. Rebuild projections on every poll.
+    return { ...base, profileScope:scope, serverTime:at, demo: !whatsapp, connection: whatsapp?.snapshot().state ?? 'disconnected', model: options.remoteModel ? 'openai/gpt-6-luna' : 'local-demo',
+      modelConsent: options.store.modelConsent(accountId), unreadCounts:options.store.unreadCounts(accountId,read,at),historyVersions:options.store.historyVersions(accountId,read),
+      conversations:base.conversations.map(c=>options.store.historyGroup(accountId,c.id,read).id===c.id ? flow.effectiveConversation(c.id,read,at):c),
+      historyGroups:effective.map(c=>({...options.store.historyGroup(accountId,c.id,read),aiBlocked:!aiAccess(c,accountId) || c.control==='manual' || !inPermittedHours(c,at)})),
+      lastMessages: options.store.lastMessages(accountId,at,read),
+      latestTenIds: latestTen(effective, accountId, at) };
   };
   const dispatch = (id: string) => whatsapp ? whatsapp.dispatch(id) : flow.dispatch(id, async () => ({ state: 'accepted', transportId: 'demo-'+randomUUID() }));
   const ready = () => whatsapp?.requireReady();

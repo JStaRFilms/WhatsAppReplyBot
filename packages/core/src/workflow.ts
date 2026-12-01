@@ -88,7 +88,7 @@ export class Workflow {
     if (!c) throw new DomainError('conversation_not_found', 404);
     return c;
   }
-  effectiveConversation(id: string, read?: HistoryRead): Conversation {
+  effectiveConversation(id: string, read?: HistoryRead, at = this.clock()): Conversation {
     const group = this.store.historyGroup(this.accountId,id,read);
     const conversation = (member:string) => {
       if (!read) return this.conversation(member);
@@ -100,17 +100,17 @@ export class Workflow {
     const members = group.memberIds.map(conversation);
     const mode = members.some(m => m.mode === 'never_reply') ? 'never_reply'
       : members.some(m => m.mode === 'draft_only') ? 'draft_only' : c.mode;
-    const blocked = members.some(m => m.control === 'manual' || held(pauseState(m),this.clock()));
+    const blocked = members.some(m => m.control === 'manual' || held(pauseState(m),at));
     return {...c,mode,excluded:c.excluded || group.aiBlocked,control:blocked?'manual':c.control,
       lastHumanActivityAt:Math.max(...members.map(m => m.lastHumanActivityAt)),
       // An invalid hours rule denies through the existing shared hours evaluator.
-      hours:members.every(m => inPermittedHours(m,this.clock())) ? c.hours : {timezone:'invalid',start:0,end:0}};
+      hours:members.every(m => inPermittedHours(m,at)) ? c.hours : {timezone:'invalid',start:0,end:0}};
   }
-  effectiveConversations(read = this.store.historyRead(this.accountId), outboxes = this.store.outboxes(this.accountId)): Conversation[] {
+  effectiveConversations(read = this.store.historyRead(this.accountId), outboxes = this.store.outboxes(this.accountId), at = this.clock()): Conversation[] {
     const unknown = new Set(outboxes.filter(o=>o.components.some(p=>p.state==='unknown' || p.state==='dispatching')).map(o=>o.conversationId));
     return [...read.conversations.values()].filter(c => this.store.historyGroup(this.accountId,c.id,read).id === c.id)
       .map(c => {
-        const effective = this.effectiveConversation(c.id,read);
+        const effective = this.effectiveConversation(c.id,read,at);
         return this.store.historyGroup(this.accountId,c.id,read).memberIds.some(id=>unknown.has(id))
           ? {...effective,control:'manual' as const} : effective;
       });

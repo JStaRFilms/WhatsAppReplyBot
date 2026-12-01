@@ -1,12 +1,19 @@
 import type { Conversation, Grant } from './contracts.ts';
 
+// Reuse timezone rules, not the current hour or the policy result.
+const hourFormatters = new Map<string, Intl.DateTimeFormat | null>();
 export function inPermittedHours(conversation: Conversation, now: number): boolean {
   if (!conversation.hours) return true;
   const { timezone, start, end } = conversation.hours;
+  let formatter = hourFormatters.get(timezone);
+  if (formatter === undefined) {
+    try { formatter = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: 'numeric', hourCycle: 'h23' }); }
+    catch { formatter = null; }
+    if (hourFormatters.size >= 64) hourFormatters.clear();
+    hourFormatters.set(timezone, formatter);
+  }
   try {
-    const hour = Number(new Intl.DateTimeFormat('en-GB', {
-      timeZone: timezone, hour: 'numeric', hourCycle: 'h23',
-    }).format(new Date(now)));
+    const hour = Number(formatter?.format(now));
     if (!Number.isFinite(hour)) return false;
     return start === end || (start < end ? hour >= start && hour < end : hour >= start || hour < end);
   } catch { return false; }

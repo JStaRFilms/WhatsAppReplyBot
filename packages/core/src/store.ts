@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { HistoryCursor, historyDigest, eventIdentity, partialMessage, automaticTrigger, type RawHistoryEvidence, type HistorySource } from './history.ts';
 import { z } from 'zod';
@@ -11,6 +11,10 @@ const Cached = z.object({ payload_hash: z.string(), result: z.string() });
 const AsrRow = z.object({attemptId:z.string(),state:z.enum(['reserved','complete','unknown','suppressed']),
   transcript:z.string().nullable(),provenance:z.string().nullable()});
 const UnreadRow = z.object({conversation_id:z.string(),count:z.number()});
+// Keep the unread scan on its partial index without re-reading every message payload.
+const unreadEligible = `json_extract(payload,'$.direction')='inbound' AND json_extract(payload,'$.source')='live'
+  AND COALESCE(json_extract(payload,'$.contentState'),'complete')<>'partial' AND COALESCE(json_extract(payload,'$.contentRecovered'),0)=0
+  AND (length(trim(json_extract(payload,'$.text')))>0 OR json_type(payload,'$.media')<>'null' OR json_extract(payload,'$.reaction') IS NOT NULL)`;
 const TransportRow = z.object({transportId:z.string()});
 const FloorRow = z.object({floor:z.number()});
 const PositionRow = z.object({position:z.number()});
@@ -40,6 +44,7 @@ export interface HistoryRead {
   receiptKeys: Set<string>;
   groups: Map<string, HistoryGroup>;
   latest: Map<string, Message | undefined>;
+  statements: Map<string, StatementSync>;
 }
 
 export class SqliteStore {
@@ -104,6 +109,7 @@ export class SqliteStore {
       CREATE INDEX IF NOT EXISTS message_time ON messages(account_id,conversation_id,json_extract(payload,'$.occurredAt') DESC);
       CREATE UNIQUE INDEX IF NOT EXISTS message_transport_id ON messages(
         account_id,conversation_id,json_extract(payload,'$.transportId'));
+      CREATE INDEX IF NOT EXISTS message_unread ON messages(account_id,conversation_id,id) WHERE ${unreadEligible};
       CREATE UNIQUE INDEX IF NOT EXISTS outbox_request_id ON outbox(account_id,json_extract(payload,'$.requestId'));
       CREATE UNIQUE INDEX IF NOT EXISTS active_grant ON delegations(account_id,conversation_id)
         WHERE json_extract(payload,'$.state')='active';
@@ -239,7 +245,15 @@ export class SqliteStore {
     for (const row of this.db.prepare('SELECT conversation_id AS chat,transport_id AS transportId FROM wa_receipts WHERE account_id=?').all(accountId) as Record<string, unknown>[]) {
       receiptKeys.add(expectString(row.chat, 'chat')+'\0'+expectString(row.transportId, 'transportId'));
     }
-    return {accountId,conversations:new Map(conversations.map(c=>[c.id,c])),aliases,aliasesByCanonical,states,versions,populated,receiptKeys,groups:new Map(),latest:new Map()};
+    return {accountId,conversations:new Map(conversations.map(c=>[c.id,c])),aliases,aliasesByCanonical,states,versions,populated,receiptKeys,
+      groups:new Map(),latest:new Map(),statements:new Map()};
+  }
+  private historyStatement(sql: string, read?: HistoryRead): StatementSync {
+    const cached = read?.statements.get(sql);
+    if (cached) return cached;
+    const statement = this.db.prepare(sql);
+    read?.statements.set(sql, statement);
+    return statement;
   }
   historyGroup(accountId: string, conversationId: string, read?: HistoryRead): HistoryGroup {
     if (read && read.accountId !== accountId) throw new DomainError('record_scope_conflict',403);
@@ -296,15 +310,18 @@ export class SqliteStore {
     const params = edge ? [edge.at,edge.at,edge.id] : [];
     const eligibility = filter === 'inbound' ? "AND json_extract(m.payload,'$.direction')='inbound'"
       : filter === 'style' ? "AND json_extract(m.payload,'$.direction')='outbound' AND json_extract(m.payload,'$.authorship')='owner_written' AND length(trim(json_extract(m.payload,'$.text'))) BETWEEN 1 AND 600" : '';
+    // The transport ID index already guarantees uniqueness within one member.
+    const dedupe = memberIds.length > 1 ? `AND m.rowid=(SELECT MIN(d.rowid) FROM messages d WHERE d.account_id=m.account_id
+      AND d.conversation_id IN (SELECT value FROM json_each(?))
+      AND json_extract(d.payload,'$.transportId')=json_extract(m.payload,'$.transportId'))` : '';
     // Keep each member's LIMIT on paging order; the rowid fence otherwise favors a full sort.
-    return this.db.prepare(`SELECT result.payload FROM json_each(?) member JOIN messages result ON result.rowid IN (
+    return this.historyStatement(`SELECT result.payload FROM json_each(?) member JOIN messages result ON result.rowid IN (
       SELECT m.rowid FROM messages m INDEXED BY message_paging WHERE m.account_id=? AND m.conversation_id=member.value AND m.rowid<=?
-      AND m.rowid=(SELECT MIN(d.rowid) FROM messages d WHERE d.account_id=m.account_id
-        AND d.conversation_id IN (SELECT value FROM json_each(?))
-        AND json_extract(d.payload,'$.transportId')=json_extract(m.payload,'$.transportId')) ${where} ${eligibility}
+      ${dedupe} ${where} ${eligibility}
       ORDER BY json_extract(m.payload,'$.occurredAt') ${order},m.id ${order} LIMIT ?)
-      ORDER BY json_extract(result.payload,'$.occurredAt') ${order},result.id ${order} LIMIT ?`)
-      .all(members,accountId,fence,members,...params,limit,limit).map(row => this.projectMessage(Message.parse(JSON.parse(Payload.parse(row).payload)),read));
+      ORDER BY json_extract(result.payload,'$.occurredAt') ${order},result.id ${order} LIMIT ?`,read)
+      .all(members,accountId,fence,...(dedupe ? [members] : []),...params,limit,limit)
+      .map(row => this.projectMessage(Message.parse(JSON.parse(Payload.parse(row).payload)),read));
   }
   eventMessages(accountId: string, conversationId: string, transportId: string, read?: HistoryRead): Message[] {
     const group = this.historyGroup(accountId,conversationId,read);
@@ -325,9 +342,9 @@ export class SqliteStore {
       ? [original] : this.eventMessages(accountId,conversationId,original.transportId,read);
     const first = candidates[0];
     if (!first) return undefined;
-    const evidence = candidates.map(m => this.rawEvidence(this.waMessage(accountId,m.conversationId,m.transportId)));
+    const evidence = candidates.map(m => this.rawEvidence(this.waMessage(accountId,m.conversationId,m.transportId,read)));
     const allEvidence = group.memberIds.length === 1 && candidates.length === 1 && candidates[0]?.conversationId === group.memberIds[0]
-      ? evidence : group.memberIds.map(id => this.rawEvidence(this.waMessage(accountId,id,original.transportId)));
+      ? evidence : group.memberIds.map(id => this.rawEvidence(this.waMessage(accountId,id,original.transportId,read)));
     const expires = [...candidates.map(m => m.media?.expiresAt ?? null),...allEvidence.map(e => e.expiresAt)].filter((n): n is number => n !== null);
     const expiresAt = expires.length ? Math.min(...expires) : null;
     const identity = (m: Message, i: number) => {
@@ -525,12 +542,10 @@ export class SqliteStore {
       AND (json_extract(o.payload,'$.state') IN ('queued','dispatching','unknown','partial')
         OR json_extract(p.value,'$.state') IN ('queued','dispatching','unknown')))` ).run(accountId,before);
   }
-  unreadCounts(accountId:string, read?: HistoryRead): Record<string,number> {
-    const rows=this.db.prepare(`SELECT m.conversation_id,COUNT(*) AS count FROM messages m LEFT JOIN conversation_views v
+  unreadCounts(accountId:string, read = this.historyRead(accountId), now = Date.now()): Record<string,number> {
+    const rows=this.db.prepare(`SELECT m.conversation_id,COUNT(*) AS count FROM messages m INDEXED BY message_unread LEFT JOIN conversation_views v
       ON v.account_id=m.account_id AND v.conversation_id=m.conversation_id WHERE m.account_id=? AND m.rowid>COALESCE(v.last_rowid,0)
-      AND json_extract(m.payload,'$.direction')='inbound' AND json_extract(m.payload,'$.source')='live'
-      AND COALESCE(json_extract(m.payload,'$.contentState'),'complete')<>'partial' AND COALESCE(json_extract(m.payload,'$.contentRecovered'),0)=0
-      AND (length(trim(json_extract(m.payload,'$.text')))>0 OR json_type(m.payload,'$.media')<>'null' OR json_extract(m.payload,'$.reaction') IS NOT NULL)
+      AND ${unreadEligible}
       AND NOT EXISTS (SELECT 1 FROM message_views exact WHERE exact.account_id=m.account_id AND exact.message_id=m.id)
       GROUP BY m.conversation_id`).all(accountId);
     const counts: Record<string,number> = {};
@@ -539,14 +554,17 @@ export class SqliteStore {
       const id = this.historyGroup(accountId,r.conversation_id,read).id;
       counts[id] = (counts[id] ?? 0)+r.count;
     }
-    // Correct only multi-copy events; the ordinary count is an indexed SQL aggregate.
-    const duplicates = this.db.prepare(`SELECT json_extract(payload,'$.transportId') AS transportId,COUNT(*) AS copies
-      FROM messages WHERE account_id=? GROUP BY json_extract(payload,'$.transportId') HAVING COUNT(*)>1`).iterate(accountId);
-    const canonicalConversations = read ? [...read.conversations.values()].filter(c => this.historyGroup(accountId,c.id,read).id === c.id) : undefined;
-    for (const raw of duplicates) {
-      const {transportId} = TransportRow.parse(raw);
-      for (const c of canonicalConversations ?? this.conversations(accountId).filter(c => this.historyGroup(accountId,c.id).id === c.id)) {
-        const copies = this.eventMessages(accountId,c.id,transportId,read);
+    // Only merged groups with multiple populated members can contain duplicate copies.
+    for (const [id, aliases] of read.aliasesByCanonical) {
+      if ([id,...aliases].filter(member => read.populated.has(member)).length < 2) continue;
+      const group = this.historyGroup(accountId,id,read);
+      if (group.id !== id || group.memberIds.length < 2) continue;
+      const duplicates = this.db.prepare(`SELECT json_extract(payload,'$.transportId') AS transportId
+        FROM messages WHERE account_id=? AND conversation_id IN (SELECT value FROM json_each(?))
+        GROUP BY json_extract(payload,'$.transportId') HAVING COUNT(*)>1`).iterate(accountId,JSON.stringify(group.memberIds));
+      for (const raw of duplicates) {
+        const {transportId} = TransportRow.parse(raw);
+        const copies = this.eventMessages(accountId,id,transportId,read);
         if (copies.length < 2) continue;
         const visibility = copies.map(m => {
           const position = this.historyWatermark(accountId,m.conversationId,[m.id]);
@@ -556,9 +574,9 @@ export class SqliteStore {
           return {viewed,unread:m.direction === 'inbound' && m.source === 'live' && automaticTrigger(m) && !viewed};
         });
         const unread = visibility.filter(value=>value.unread).length;
-        const source = this.historySource(accountId,c.id,copies[0]?.id ?? '',Date.now(),read);
+        const source = this.historySource(accountId,id,copies[0]?.id ?? '',now,read);
         const retained = unread > 0 && !visibility.some(value=>value.viewed) && source?.state === 'available' ? 1 : 0;
-        if (unread) counts[c.id] = Math.max(0,(counts[c.id] ?? 0)-unread+retained);
+        if (unread) counts[id] = Math.max(0,(counts[id] ?? 0)-unread+retained);
       }
     }
     return Object.fromEntries(Object.entries(counts).filter(([,count]) => count > 0));
@@ -633,8 +651,9 @@ export class SqliteStore {
     if(evidence.deleted || evidence.viewOnce || evidence.conflict
       || message && this.historySource(accountId,conversationId,message.id)?.state!=='available')this.suppressAsr(accountId,conversationId,transportId);
   }
-  waMessage(accountId: string, conversationId: string, transportId: string): string | undefined {
-    const row = this.db.prepare('SELECT payload FROM wa_messages WHERE account_id=? AND conversation_id=? AND transport_id=?').get(accountId, conversationId, transportId);
+  waMessage(accountId: string, conversationId: string, transportId: string, read?: HistoryRead): string | undefined {
+    const row = this.historyStatement('SELECT payload FROM wa_messages WHERE account_id=? AND conversation_id=? AND transport_id=?',read)
+      .get(accountId, conversationId, transportId);
     return row ? Payload.parse(row).payload : undefined;
   }
   modelConsent(accountId: string): boolean {

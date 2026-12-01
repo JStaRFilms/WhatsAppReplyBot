@@ -172,3 +172,30 @@ test('logout, conflicts and invalid sessions never create an automatic replaceme
     } finally { await f.adapter.stop(); f.dispose(); }
   }
 });
+
+test('adapter passes fetched WA Web version, caches it across reconnects, and invalidates cache on 405', async () => {
+  const f = fixture();
+  const seenVersions: unknown[] = [];
+  const sockets: EventEmitter[] = [];
+  let fetches = 0;
+  Object.defineProperties(f.adapter, {
+    loadAuth: { value: async () => ({ state: { creds: {}, keys: {} }, saveCreds: async () => {} }) },
+    loadVersion: { value: async () => { fetches++; return [2, 3000, 1056776230 + fetches]; } },
+    makeSocket: { value: (cfg: { version?: unknown }) => { seenVersions.push(cfg.version); const ev = new EventEmitter(); sockets.push(ev); return { ev, end: async () => {} }; } },
+  });
+  try {
+    await f.adapter.start();
+    assert.equal(fetches, 1);
+    assert.deepEqual(seenVersions[0], [2, 3000, 1056776231]);
+    await f.adapter.stop();
+    await f.adapter.start();
+    assert.equal(fetches, 1);
+    assert.deepEqual(seenVersions[1], [2, 3000, 1056776231]);
+    disconnect(sockets[1]!, 405);
+    assert.equal(f.adapter.snapshot().state, 'error');
+    assert.match(f.adapter.snapshot().error ?? '', /405/);
+    await f.adapter.start();
+    assert.equal(fetches, 2);
+    assert.deepEqual(seenVersions[2], [2, 3000, 1056776232]);
+  } finally { await f.adapter.stop(); f.dispose(); }
+});

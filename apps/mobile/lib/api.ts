@@ -98,7 +98,8 @@ export class ApiClient {
       abort.signal.addEventListener('abort',rejectAbort,{once:true});
       if(abort.signal.aborted)rejectAbort();
     });
-    const wait = <T,>(work: Promise<T>): Promise<T> => Promise.race([work,aborted]);
+    void aborted.catch(()=>{});
+    const wait = <T,>(work: Promise<T>): Promise<T> => { void work.catch(()=>{}); return Promise.race([work,aborted]); };
     try {
       const response = await wait(fetch(this.baseUrl.replace(/\/$/,'')+path,{...init,signal:abort.signal}));
       check();

@@ -1,4 +1,4 @@
-import makeWASocket, { useMultiFileAuthState, jidNormalizedUser, DisconnectReason, proto, generateMessageIDV2, normalizeMessageContent, type WAMessage, type Contact } from '@whiskeysockets/baileys';
+import makeWASocket, { useMultiFileAuthState, fetchLatestWaWebVersion, fetchLatestBaileysVersion, jidNormalizedUser, DisconnectReason, proto, generateMessageIDV2, normalizeMessageContent, type WAMessage, type Contact, type WAVersion } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -19,9 +19,23 @@ const recoverableDisconnects = new Set<number>([
   DisconnectReason.connectionClosed, DisconnectReason.connectionLost, DisconnectReason.restartRequired, DisconnectReason.unavailableService,
   502, 504, // WebSocket upgrade can report an upstream gateway failure.
 ]);
+async function fetchLatestProtocolVersion(): Promise<WAVersion | undefined> {
+  const opts = () => ({ signal: AbortSignal.timeout(5000) });
+  try {
+    const wa = await fetchLatestWaWebVersion(opts());
+    if (wa.isLatest) return wa.version;
+  } catch {}
+  try {
+    const baileys = await fetchLatestBaileysVersion(opts());
+    if (baileys.isLatest) return baileys.version;
+  } catch {}
+  return undefined;
+}
 export class WhatsAppAdapter {
   private readonly loadAuth = useMultiFileAuthState;
   private readonly makeSocket = makeWASocket;
+  private readonly loadVersion: (() => Promise<WAVersion | undefined>) | undefined = undefined;
+  private cachedVersion: { version: WAVersion; fetchedAt: number } | undefined;
   private socket: ReturnType<typeof makeWASocket> | undefined;
   private verifiedSocket: ReturnType<typeof makeWASocket> | undefined;
   private status: WhatsAppStatus = { state: 'disconnected', qr: null, error: null, historyMessages: 0 };
@@ -85,7 +99,16 @@ export class WhatsAppAdapter {
       return;
     }
     this.status = { ...this.status, state: 'connecting', qr: null, error: null };
+    let version: WAVersion | undefined;
+    if (this.cachedVersion && this.clock() - this.cachedVersion.fetchedAt < 6 * 60 * 60 * 1000) {
+      version = this.cachedVersion.version;
+    } else if (this.loadVersion || this.makeSocket === makeWASocket) {
+      const fetched = await (this.loadVersion ?? fetchLatestProtocolVersion)();
+      if (this.stopped || this.sealed || generation !== this.generation) return;
+      if (fetched) { version = fetched; this.cachedVersion = { version: fetched, fetchedAt: this.clock() }; }
+    }
     const socket = this.makeSocket({ auth: state, logger: pino({ level: 'silent' }),
+      ...(version ? { version } : {}),
       browser: ['Otherme','Chrome','1.0'], markOnlineOnConnect: false, syncFullHistory: false,
       generateHighQualityLinkPreview: false, emitOwnEvents: true, maxMsgRetryCount: 0,
       enableRecentMessageCache: false, enableAutoSessionRecreation: false,
@@ -149,14 +172,17 @@ export class WhatsAppAdapter {
         const disconnect = Disconnect.safeParse(update.lastDisconnect?.error);
         const code = disconnect.data?.output.statusCode;
         const conflict = code === DisconnectReason.connectionReplaced || disconnect.data?.data?.tag === 'conflict';
+        if (code === 405) this.cachedVersion = undefined;
         if (!conflict && (code !== undefined && recoverableDisconnects.has(code) || !update.lastDisconnect?.error)) {
           this.scheduleReconnect(generation);
         } else {
+          console.warn('WhatsApp connection closed.', { code: code ?? null, conflict });
           this.stopped = true; this.generation++; this.reconnectAttempts = 0;
           this.fail(code === DisconnectReason.loggedOut
             ? 'WhatsApp logged out. In Settings, use Repair this number to re-link it, or Use another number for a separate profile.'
             : conflict ? 'Another WhatsApp connection replaced this one. Check linked devices before reconnecting.'
-              : 'WhatsApp rejected the connection. Check linked devices and the saved login before reconnecting.');
+              : code === 405 ? 'WhatsApp rejected this client version (405). Try Link WhatsApp again to refresh the protocol version.'
+                : 'WhatsApp rejected the connection. Check linked devices and the saved login before reconnecting.');
         }
       }
     });

@@ -49,12 +49,15 @@ test('ui58 shared outbox keeps exact actions, uncertainty and per-component stat
   assert.doesNotMatch(copy(tree),/queued|dispatching|accepted|Awaiting WhatsApp/);
 });
 function bubbleFixture() {
-  const h=hooks(),component=load('components/message-bubble.tsx',{react:h.react,
+  const h=hooks(),calls={select:[],quote:[]},component=load('components/message-bubble.tsx',{react:h.react,
     'react-native':{View:'view',Text:'text',Pressable:'pressable',Platform:{OS:'web'},Animated:{Value:class{},View:'animated'},PanResponder:{create:()=>({panHandlers:{}})}},
+    'lucide-react-native':{Reply:'reply-icon',SmilePlus:'react-icon'},
     '../lib/app-state':{useApp:()=>({palette,snapshot:{demo:false}})},'../lib/theme':{fonts:{}},
     './audio-playback':{AudioPlayback:'audio'},'./media-attachment':{MediaAttachment:'media'},'./outgoing-status':{OutgoingStatus:'status'},
     '../lib/message-reactions':{groupMessageReactions:m=>m.reaction?[{emoji:m.reaction,actors:['You']}]:[]}});
-  return m=>h.render(()=>component.MessageBubble({message:{id:'m',direction:'outbound',authorship:'owner_written',occurredAt:10,...m},onSelect(){},onQuote(){}}));
+  const render=m=>h.render(()=>component.MessageBubble({message:{id:'m',direction:'outbound',authorship:'owner_written',occurredAt:10,...m},onSelect:msg=>calls.select.push(msg),onQuote:msg=>calls.quote.push(msg)}));
+  render.calls=calls;
+  return render;
 }
 test('ui58 bubbles put status beside time, suppress only replaced generic placeholders and retain captions/emoji/reactions',()=>{
   const render=bubbleFixture();
@@ -68,6 +71,14 @@ test('ui58 bubbles put status beside time, suppress only replaced generic placeh
   const emoji=render({text:'🔥',reaction:'👍'});assert.match(copy(emoji),/🔥/);assert.match(copy(emoji),/👍/);
   assert.equal(nodes(render({direction:'inbound',text:'Hello'})).some(n=>n.type==='status'),false);
   assert.equal(nodes(tree).filter(n=>n.type==='pressable').some(n=>nodes(n.props.children).some(child=>child.type==='status')),false,'Status stays outside the long-press accessibility group');
+  const webMsg=render({direction:'inbound',text:'Click actions'});
+  const replyBtn=nodes(webMsg).find(n=>n.props?.accessibilityLabel==='Reply to message');
+  const reactBtn=nodes(webMsg).find(n=>n.props?.accessibilityLabel==='React to message');
+  assert.ok(replyBtn,'Web bubble exposes direct Reply action');
+  assert.ok(reactBtn,'Web bubble exposes direct React action');
+  replyBtn.props.onPress(); reactBtn.props.onPress();
+  assert.equal(render.calls.quote.length,1);
+  assert.equal(render.calls.select.length,1);
 });
 test('ui58 draft source warning stays ordinary while editing/revision/approval gates and one outbox body remain intact',async()=>{
   const h=lifecycleHooks(),calls=[],response=deferred(),api=apiFixture(()=>assert.fail('No network'));

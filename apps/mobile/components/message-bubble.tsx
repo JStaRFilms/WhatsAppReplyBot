@@ -1,5 +1,6 @@
-import { memo, useMemo, useRef } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import { Animated, PanResponder, Platform, Pressable, Text, View } from 'react-native';
+import { Reply, SmilePlus } from 'lucide-react-native';
 import type { Message } from '@replybot/core/contracts';
 import { useApp } from '../lib/app-state';
 import { fonts } from '../lib/theme';
@@ -7,20 +8,26 @@ import { AudioPlayback } from './audio-playback';
 import { MediaAttachment } from './media-attachment';
 import { groupMessageReactions } from '../lib/message-reactions';
 import { OutgoingStatus } from './outgoing-status';
-const webSwipeStyle: { touchAction?: 'pan-y' } = Platform.OS === 'web' ? { touchAction: 'pan-y' } : {};
+const web = Platform.OS === 'web';
+const webSwipeStyle: { touchAction?: 'pan-y' } = web ? { touchAction: 'pan-y' } : {};
+const webNoOutline = web ? ({ outlineStyle: 'none', outlineWidth: 0 } as Record<string, unknown>) : undefined;
 const time = new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit'});
 export const MessageBubble = memo(function MessageBubble({ message, quoted, onSelect, onQuote, onQuoteSource, onOpenMedia, visible=false, active=true }: { message: Message; active?:boolean; visible?:boolean; onOpenMedia?:(message:Message)=>void; onQuoteSource?:(id:string)=>void; quoted?: Message; onSelect: (message: Message) => void; onQuote: (message: Message) => void }) {
   const { palette, snapshot } = useApp(); const owner = message.direction === 'outbound';
   const media = message.media;
   const text = media?.kind === 'video' && message.text === '[Unsupported attachment]' ? '' : message.text;
   const reactions=groupMessageReactions(message);
+  const [hovered, setHovered] = useState(false);
+  const [actionFocused, setActionFocused] = useState(false);
+  const [tapped, setTapped] = useState(false);
+  const showWebActions = web && (hovered || actionFocused || tapped);
   const translation = useRef(new Animated.Value(0)).current;
   const swipe = useMemo(() => {
-    const reset = () => Animated.spring(translation, { toValue: 0, useNativeDriver: Platform.OS !== 'web' }).start();
+    const reset = () => Animated.spring(translation, { toValue: 0, useNativeDriver: !web }).start();
     return PanResponder.create({
       onMoveShouldSetPanResponderCapture: (event, gesture) => {
         // Mouse drags must remain text selection. Touch swipes claim only a clear horizontal intent.
-        if (Platform.OS === 'web' && 'type' in event.nativeEvent
+        if (web && 'type' in event.nativeEvent
           && typeof event.nativeEvent.type === 'string' && event.nativeEvent.type.startsWith('mouse')) return false;
         return gesture.numberActiveTouches === 1 && gesture.dx > 18 && gesture.dx > Math.abs(gesture.dy) * 1.8;
       },
@@ -30,12 +37,30 @@ export const MessageBubble = memo(function MessageBubble({ message, quoted, onSe
       onPanResponderTerminationRequest: () => true,
     });
   }, [message, onQuote, translation]);
-  return <View style={{ alignItems: owner ? 'flex-end' : 'flex-start', paddingBottom: 6 }}>
-    <Animated.View {...swipe.panHandlers} style={{ ...webSwipeStyle, maxWidth: '86%', transform: [{ translateX: translation }] }}>
-    <View style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 16,
+  const hasWebSelection = () => {
+    const selected = typeof window !== 'undefined' ? window.getSelection?.()?.toString() : '';
+    return !!selected && selected.trim().length > 0;
+  };
+  const webRowProps = web ? {
+    onPointerEnter: () => setHovered(true),
+    onPointerLeave: () => { setHovered(false); setTapped(false); },
+  } : {};
+  const webBubbleProps = web ? {
+    onContextMenu: (event: { preventDefault?: () => void }) => {
+      if (hasWebSelection()) return;
+      event.preventDefault?.();
+      onSelect(message);
+    },
+  } : {};
+  return <View {...webRowProps} style={{ alignItems: owner ? 'flex-end' : 'flex-start', paddingBottom: 6 }}>
+    <View style={{ flexDirection: owner ? 'row-reverse' : 'row', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
+    <Animated.View {...swipe.panHandlers} style={{ ...webSwipeStyle, maxWidth: web ? '82%' : '86%', flexShrink: 1, transform: [{ translateX: translation }] }}>
+    <View {...webBubbleProps} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 16,
         borderTopRightRadius: owner ? 4 : 16, borderTopLeftRadius: owner ? 16 : 4,
         backgroundColor: owner ? palette.outgoing : palette.surface }}>
     <Pressable accessibilityRole="button" accessibilityLabel={'Message: '+(text || media?.kind || 'attachment')} accessibilityHint="Swipe right to quote. Hold to quote or react."
+      style={webNoOutline}
+      onPress={web ? () => { if (!hasWebSelection()) setTapped(value => !value); } : undefined}
       onLongPress={() => onSelect(message)}>
       {message.quotedMessageId && <Pressable accessibilityRole="button" accessibilityLabel="View original quoted message" onPress={()=>{if(message.quotedMessageId)onQuoteSource?.(message.quotedMessageId);}} style={{ padding: 9, borderLeftWidth: 3, borderColor: palette.accent, backgroundColor: palette.background, borderRadius: 8, marginBottom: 8 }}>
         <Text style={{ fontFamily: fonts.semibold, color: palette.accent, fontSize: 12 }}>{quoted?.direction === 'outbound' ? 'You' : 'Quoted message'}</Text>
@@ -56,10 +81,29 @@ export const MessageBubble = memo(function MessageBubble({ message, quoted, onSe
       </View>
     </View>
     </Animated.View>
-    {reactions.length>0 && <View style={{flexDirection:'row',flexWrap:'wrap',gap:4}}>
-      {reactions.map(({emoji,actors})=><View key={emoji} accessibilityLabel={emoji+' · '+actors.join(', ')} style={{borderRadius:16,backgroundColor:palette.surface,borderWidth:1,borderColor:palette.border,paddingHorizontal:8,paddingVertical:3}}>
+    {web && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, padding: 3, borderRadius: 20,
+      backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border,
+      opacity: showWebActions ? 1 : 0, pointerEvents: showWebActions ? 'auto' : 'none' }}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Reply to message"
+        onFocus={() => setActionFocused(true)} onBlur={() => setActionFocused(false)}
+        onPress={() => { setTapped(false); onQuote(message); }}
+        style={state => ({ width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center',
+          backgroundColor: (state.pressed || ('hovered' in state && Boolean(state.hovered))) ? palette.accentSoft : 'transparent' })}>
+        <Reply size={16} color={palette.muted} strokeWidth={2}/>
+      </Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="React to message"
+        onFocus={() => setActionFocused(true)} onBlur={() => setActionFocused(false)}
+        onPress={() => { setTapped(false); onSelect(message); }}
+        style={state => ({ width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center',
+          backgroundColor: (state.pressed || ('hovered' in state && Boolean(state.hovered))) ? palette.accentSoft : 'transparent' })}>
+        <SmilePlus size={16} color={palette.muted} strokeWidth={2}/>
+      </Pressable>
+    </View>}
+    </View>
+    {reactions.length>0 && <View style={{flexDirection:'row',flexWrap:'wrap',gap:4,marginTop:2}}>
+      {reactions.map(({emoji,actors})=><Pressable key={emoji} accessibilityRole="button" accessibilityLabel={emoji+' · '+actors.join(', ')} onPress={() => onSelect(message)} style={{borderRadius:16,backgroundColor:palette.surface,borderWidth:1,borderColor:palette.border,paddingHorizontal:8,paddingVertical:3}}>
         <Text style={{fontSize:14,color:palette.text}}>{emoji}{actors.length>1 ? ' '+actors.length : ''}</Text>
-      </View>)}
+      </Pressable>)}
     </View>}
   </View>;
 });

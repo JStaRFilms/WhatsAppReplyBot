@@ -616,9 +616,13 @@ export default function ConversationScreen() {
         const revision=quoteFocusRevision.current;quoteFocusRevision.current=null;
         if(revision!==null && revision===composeRevision.current)typing.focus();
       }:undefined}>
-      <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: '#00000088' }}>
-        <Pressable style={{ flex: 1 }} onPress={() => changeSelected(null)}/>
-        <View style={{ padding: 22, gap: 12, backgroundColor: palette.background, borderTopLeftRadius: 22, borderTopRightRadius: 22 }}>
+      <View style={{ flex: 1, justifyContent: process.env.EXPO_OS === 'web' ? 'center' : 'flex-end', alignItems: process.env.EXPO_OS === 'web' ? 'center' : 'stretch', paddingHorizontal: process.env.EXPO_OS === 'web' ? 16 : 0, backgroundColor: '#00000088' }}>
+        <Pressable style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }} onPress={() => changeSelected(null)}/>
+        <View style={{ width: '100%', maxWidth: process.env.EXPO_OS === 'web' ? 440 : undefined, padding: 22, gap: 12, backgroundColor: palette.background, borderRadius: process.env.EXPO_OS === 'web' ? 22 : 0, borderTopLeftRadius: 22, borderTopRightRadius: 22, borderWidth: process.env.EXPO_OS === 'web' ? 1 : 0, borderColor: palette.border }}>
+          {selected && <View style={{ padding: 10, borderLeftWidth: 3, borderColor: palette.accent, backgroundColor: palette.surface, borderRadius: 8 }}>
+            <Text style={{ fontFamily: fonts.semibold, color: palette.accent, fontSize: 12 }}>{selected.direction === 'outbound' ? 'You' : (c?.name ?? 'Contact')}</Text>
+            <Text numberOfLines={2} style={{ fontFamily: fonts.regular, color: palette.muted, fontSize: 13 }}>{selected.text || selected.media?.kind || 'Attachment'}</Text>
+          </View>}
           <Button label="Quote this message" onPress={() => {
             if(process.env.EXPO_OS==='web'){editQuote(selected);quoteFocusRevision.current=composeRevision.current;}
             else quoteMessage(selected);

@@ -20,7 +20,8 @@ test('short build copy includes only build inputs and refuses an existing destin
     for (const file of ['.env', '.git', '.runtime', 'node_modules', 'docs', 'services', 'apps/mobile/android', 'scripts/create-signing-key.mjs']) {
       assert.equal(existsSync(join(destination, file)), false, file);
     }
-    for (const file of ['apps/mobile/app.json', 'packages/core/src/contracts.ts', 'scripts/build-android.mjs', 'scripts/verify-apk.mjs']) {
+    for (const file of ['apps/mobile/app.json', 'packages/core/src/contracts.ts', 'scripts/build-android.mjs', 'scripts/verify-apk.mjs',
+      'patches/@whiskeysockets__baileys@7.0.0-rc14.patch']) {
       assert.deepEqual(readFileSync(join(destination, file)), readFileSync(fileURLToPath(new URL('../../'+file, import.meta.url))));
     }
     writeFileSync(join(destination, 'sentinel'), 'preserve');

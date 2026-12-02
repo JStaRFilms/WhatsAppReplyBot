@@ -19,6 +19,11 @@
     "mobile": "pnpm --filter @replybot/mobile start",
     "mobile:web": "pnpm --filter @replybot/mobile web"
   },
+  "pnpm": {
+    "patchedDependencies": {
+      "@whiskeysockets/baileys@7.0.0-rc14": "patches/@whiskeysockets__baileys@7.0.0-rc14.patch"
+    }
+  },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "playwright": "^1.64.0",

@@ -70,7 +70,7 @@ export const Message = z.object({
   contentState: z.enum(['partial', 'complete']).optional(), contentRecovered: z.boolean().optional(),
   authorship: z.enum(['owner_written', 'assistant_written', 'owner_edited_assistant', 'contact_written', 'unknown']),
   text: z.string().max(100_000), occurredAt: z.number(),
-  editedAt: z.number().nonnegative().optional(), deleted: z.literal(true).optional(),
+  editedAt: z.number().nonnegative().optional(), editedLocally: z.literal(true).optional(), deleted: z.literal(true).optional(),
   source: z.enum(['live', 'backfill', 'replay', 'unknown']),
   quotedMessageId: z.string().nullable(), statusReply: z.boolean(), statusContext: z.string().max(2000).nullable(),
   media: Media.nullable(), reaction: z.string().nullable(), observedReactions: z.array(ReactionObservation).optional(),

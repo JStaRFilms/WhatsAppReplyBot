@@ -14,6 +14,7 @@ mkdirSync(destination);
 writeFileSync(join(destination, '.npmrc'), 'virtual-store-dir-max-length=32\n', { flag: 'wx' });
 const files = [
   'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json',
+  'patches/@whiskeysockets__baileys@7.0.0-rc14.patch',
   'apps/mobile/package.json', 'apps/mobile/app.json', 'apps/mobile/tsconfig.json',
   'packages/core/package.json', 'packages/core/tsconfig.json',
   'scripts/build-android.mjs', 'scripts/verify-apk.mjs', 'scripts/mobile-node.cjs',

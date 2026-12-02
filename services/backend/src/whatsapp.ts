@@ -8,6 +8,7 @@ import { DomainError, historyDigest, automaticDecision, automaticTrigger, partia
 import { directJid, normalizeWhatsApp, isViewOnce, inspectHistoryRaw, decodeStoredMessage, attachmentIdentity, messageId } from './whatsapp-normalize.ts';
 import { downloadAttachment, mediaDeadline } from './whatsapp-media.ts';
 import { baileysLogger, safeWhatsAppError } from './whatsapp-diagnostics.ts';
+import { decryptSecretEdit } from './whatsapp-secret-edit.ts';
 
 export const WhatsAppStatus = z.object({
   state: z.enum(['disconnected','connecting','qr','connected','error']), qr: z.string().nullable(),
@@ -16,6 +17,7 @@ export const WhatsAppStatus = z.object({
 export type WhatsAppStatus = z.infer<typeof WhatsAppStatus>;
 const Disconnect = z.object({ output: z.object({ statusCode: z.number().int().min(100).max(599) }), message: z.string().optional(), data: z.object({ tag: z.string() }).optional().catch(undefined) });
 const protocolType = proto.Message.ProtocolMessage.Type;
+const messageSecret = (raw?: WAMessage) => raw?.message?.messageContextInfo?.messageSecret ?? raw?.messageSecret;
 const encodeMessage = (message: WAMessage) => JSON.stringify({protobuf:Buffer.from(proto.WebMessageInfo.encode(message).finish()).toString('base64')});
 const recoverableDisconnects = new Set<number>([
   DisconnectReason.connectionClosed, DisconnectReason.connectionLost, DisconnectReason.restartRequired, DisconnectReason.unavailableService,
@@ -457,9 +459,59 @@ export class WhatsAppAdapter {
       transportId:reactor.id,emoji:reaction.text || null,occurredAt:at,source,
     },reactor.fromMe === true);
   }
+  private receiveSecretEdit(key: WAMessage['key'], edit: proto.Message.ISecretEncryptedMessage,
+    timestamp: WAMessage['messageTimestamp'], source: Message['source']): void {
+    const {encPayload,encIv,secretEncType} = edit;
+    const target: WAMessage['key'] | null | undefined = edit.targetMessageKey;
+    if (secretEncType !== proto.Message.SecretEncryptedMessage.SecretEncType.MESSAGE_EDIT
+      || !target?.id || !encPayload?.length || !encIv?.length || key.fromMe == null) return;
+    const chat = this.scopedChat(key,target);
+    if (!chat) return;
+    const secret = messageSecret(this.raw(chat,target.id));
+    if (!secret?.length) {
+      console.warn('WhatsApp secret edit skipped.', { reason: 'missing_message_secret' });
+      return;
+    }
+    const candidates = key.fromMe ? [this.socket?.user?.id,this.socket?.user?.lid]
+      : [key.remoteJid,key.remoteJidAlt,target.remoteJid,target.remoteJidAlt,chat,
+        ...this.flow.store.historyGroup(this.flow.accountId,chat).memberIds];
+    const decoded = decryptSecretEdit(encPayload,encIv,secret,target.id,candidates);
+    if (!decoded) {
+      console.warn('WhatsApp secret edit skipped.', { reason: 'decrypt_failed' });
+      return;
+    }
+    const content = normalizeMessageContent(decoded);
+    const protocol = content?.protocolMessage;
+    const edited = protocol ? normalizeMessageContent(protocol.editedMessage) : content;
+    const text = edited?.conversation ?? edited?.extendedTextMessage?.text;
+    if (!text?.trim() || text.length > 100_000 || edited?.imageMessage || edited?.videoMessage || edited?.documentMessage
+      || edited?.stickerMessage || edited?.audioMessage) return;
+    const innerAt = Number(protocol?.timestampMs ?? 0);
+    const precise = Number.isFinite(innerAt) && innerAt > 0;
+    const seconds = Number(timestamp ?? 0);
+    const outerAt = seconds * 1000;
+    const stampedAt = Number.isFinite(outerAt) && outerAt > 0;
+    let editedAt = precise ? innerAt : stampedAt ? outerAt : this.clock();
+    if (!precise && (!stampedAt || source === 'live' && key.fromMe && Number.isInteger(seconds))) {
+      const existing = this.flow.store.historySource(this.flow.accountId,chat,messageId(chat,target.id),this.clock())?.message;
+      if (!stampedAt && existing?.editedAt !== undefined) return;
+      // A live phone edit can share the last local edit's second. Move it to the
+      // end of that second so catch-up events from the same bucket can't replace it.
+      if (existing?.editedLocally && existing.editedAt !== undefined && Math.floor(existing.editedAt/1000) === seconds) {
+        editedAt = Math.max(outerAt+999,existing.editedAt+1);
+      }
+    }
+    this.flow.observeEdit(chat,target.id,text,editedAt,key.fromMe);
+  }
   private receiveMutation(key: WAMessage['key'], message: WAMessageContent | null | undefined,
-    timestamp: WAMessage['messageTimestamp'], upsert?: WAMessage): 'handled' | 'stored' | undefined {
-    const protocol = normalizeMessageContent(message)?.protocolMessage;
+    timestamp: WAMessage['messageTimestamp'], source: Message['source'] = 'unknown', upsert?: WAMessage): 'handled' | 'stored' | undefined {
+    const content = normalizeMessageContent(message);
+    const secretEdit = content?.secretEncryptedMessage ?? message?.secretEncryptedMessage;
+    if (secretEdit) {
+      this.receiveSecretEdit(key,secretEdit,timestamp,source);
+      return 'handled';
+    }
+    const protocol = content?.protocolMessage;
     const wrapped = message?.editedMessage ?? message?.ephemeralMessage?.message?.editedMessage;
     if (!protocol && !wrapped) return;
     const target = protocol ? protocol.key : key;
@@ -495,7 +547,7 @@ export class WhatsAppAdapter {
     if (this.stopped || this.sealed) return false;
     const jid = jidNormalizedUser(raw.key.remoteJid ?? undefined);
     if (!directJid(jid)) return false;
-    const mutation = this.receiveMutation(raw.key,raw.message,raw.messageTimestamp,raw);
+    const mutation = this.receiveMutation(raw.key,raw.message,raw.messageTimestamp,source,raw);
     if (mutation) return mutation === 'stored';
     const reaction = normalizeMessageContent(raw.message)?.reactionMessage;
     if (reaction?.key) {
@@ -529,7 +581,10 @@ export class WhatsAppAdapter {
       const original = decodeStoredMessage(this.flow.store.waMessage(this.flow.accountId,existing.conversationId,existing.transportId));
       if(isViewOnce(raw)){this.flow.restrictSource(chat,message.transportId,'view_once');return false;}
       const expiry=inspectHistoryRaw(encodeMessage(raw)).expiresAt;
-      if(expiry!==null && (sourceRef.expiresAt===null || expiry<sourceRef.expiresAt))this.flow.restrictSource(chat,message.transportId,'expiry',expiry);
+      if (expiry !== null && (sourceRef.expiresAt === null || expiry < sourceRef.expiresAt)) {
+        this.flow.restrictSource(chat,message.transportId,'expiry',expiry);
+        if (expiry <= this.clock()) return false;
+      }
       if(!partialMessage(existing)){
         // A replay of the original cannot displace an edit folded into its upsert.
         if (existing.editedAt !== undefined && original?.message?.editedMessage && existing.direction === message.direction && !message.media) return false;
@@ -544,7 +599,15 @@ export class WhatsAppAdapter {
         if(eventIdentity(comparable({...(baseline ?? existing),authorship:existing.authorship,
           ...(known && raw.key.fromMe ? {occurredAt:existing.occurredAt} : {})}),original?attachmentIdentity(original):null)
           !==eventIdentity(comparable(incoming),original?attachmentIdentity(raw):null))this.flow.restrictSource(chat,message.transportId,'conflict');
-        else if(!original && known)this.flow.store.saveWaMessage(this.flow.accountId,existing.conversationId,message.transportId,encodeMessage(raw));
+        else if (!original && known) this.flow.store.saveWaMessage(this.flow.accountId,existing.conversationId,message.transportId,encodeMessage(raw));
+        else if (original && !messageSecret(original)?.length) {
+          const secret = messageSecret(raw);
+          if (secret?.length) {
+            const upgraded = original.message ? {...original,message:{...original.message,
+              messageContextInfo:{...original.message.messageContextInfo,messageSecret:secret}}} : {...original,messageSecret:secret};
+            this.flow.store.saveWaMessage(this.flow.accountId,existing.conversationId,message.transportId,encodeMessage(upgraded));
+          }
+        }
         return false;
       }
       if(message.direction!==existing.direction || message.occurredAt!==existing.occurredAt

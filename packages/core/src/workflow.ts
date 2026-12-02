@@ -514,14 +514,16 @@ export class Workflow {
   observeEdit(conversationId: string, transportId: string, text: string, editedAt: number, fromMe?: boolean | null): boolean {
     return this.store.transaction(() => this.applyEdit(conversationId,transportId,text,editedAt,fromMe));
   }
-  private applyEdit(conversationId: string, transportId: string, text: string, editedAt: number, fromMe?: boolean | null): boolean {
+  private applyEdit(conversationId: string, transportId: string, text: string, editedAt: number, fromMe?: boolean | null, editedLocally?: true): boolean {
     const copies = this.store.eventMessages(this.accountId,conversationId,transportId);
     const first = copies[0];
+    // The local send's WhatsApp echo can arrive before the send resolves.
     if (!first || this.store.historySource(this.accountId,conversationId,first.id,this.clock())?.state !== 'available'
       || copies.some(m => m.media || m.statusReply || fromMe != null && (m.direction === 'outbound') !== fromMe
-        || m.editedAt !== undefined && editedAt <= m.editedAt)) return false;
+        || m.editedAt !== undefined && editedAt <= m.editedAt
+          && !(editedLocally && !m.editedLocally && editedAt === m.editedAt && m.text === text))) return false;
     for (const m of copies) {
-      this.store.saveMessage({...m,text,editedAt,contentState:'complete',
+      this.store.saveMessage({...m,text,editedAt,editedLocally,contentState:'complete',
         ...(partialMessage(m) ? {contentRecovered:true} : {}),
         authorship:m.authorship === 'assistant_written' ? 'owner_edited_assistant' : m.authorship});
     }
@@ -710,7 +712,7 @@ export class Workflow {
           const current = this.store.historySource(this.accountId,c.id,target.id,this.clock());
           // A phone edit or revoke observed during the send wins over a late local completion.
           if (current?.state === 'available' && (current.message.editedAt === target.editedAt || current.message.text === mutation.text)) {
-            this.applyEdit(c.id,target.transportId,mutation.text,Math.max(at,target.occurredAt,(target.editedAt ?? -1)+1),true);
+            this.applyEdit(c.id,target.transportId,mutation.text,Math.max(at,target.occurredAt,(target.editedAt ?? -1)+1),true,true);
             const chat = this.conversation(c.id);
             const pause = pauseState(chat);
             if (!chat.pause) pause.indefinite = false;

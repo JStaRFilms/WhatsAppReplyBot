@@ -1,17 +1,21 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { createCipheriv, createHmac } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
-import makeWASocket, { DisconnectReason, MessageRetryManager, proto, type WAMessage } from '@whiskeysockets/baileys';
+import makeWASocket, { decryptMessageNode, DisconnectReason, initAuthCreds, MessageRetryManager, proto, type WAMessage } from '@whiskeysockets/baileys';
+import { makeLibSignalRepository } from '@whiskeysockets/baileys/lib/Signal/libsignal.js';
 import pino from 'pino';
 import { SqliteStore, Workflow, type Message } from '@replybot/core';
 import { WhatsAppAdapter } from '../src/whatsapp.ts';
+import { decodeStoredMessage, normalizeWhatsApp } from '../src/whatsapp-normalize.ts';
 
 const chat = '15550000001@s.whatsapp.net';
 const owner = '15550000999@s.whatsapp.net';
+const ownerLid = '999@lid';
 const lid = '123@lid';
 const foreign = '15550000002@s.whatsapp.net';
 const protocol = proto.Message.ProtocolMessage.Type;
@@ -19,6 +23,20 @@ const now = 100_000;
 const raw = (id: string, remoteJid = chat, fromMe = false, seconds = now / 1000): WAMessage => ({
   key:{id,remoteJid,fromMe},messageTimestamp:seconds,message:{conversation:'Original '+id},
 });
+const editSecret = Buffer.alloc(32,42);
+const secretType = proto.Message.SecretEncryptedMessage.SecretEncType;
+function secretEdit(targetMessageKey: WAMessage['key'] & {id: string}, content: proto.IMessage,
+  sender = owner, editor = sender, aad = '', secret = editSecret): proto.Message.ISecretEncryptedMessage {
+  const encIv = Buffer.alloc(12,17);
+  const key0 = createHmac('sha256', Buffer.alloc(32)).update(secret).digest();
+  const key = createHmac('sha256', key0)
+    .update(targetMessageKey.id + sender + editor + 'Message Edit').update(Buffer.from([1])).digest();
+  const cipher = createCipheriv('aes-256-gcm',key,encIv).setAAD(Buffer.from(aad));
+  const encPayload = Buffer.concat([cipher.update(proto.Message.encode(content).finish()),cipher.final(),cipher.getAuthTag()]);
+  return {targetMessageKey,encPayload,encIv,secretEncType:secretType.MESSAGE_EDIT};
+}
+const withSecret = (message: WAMessage): WAMessage => ({...message,message:{...message.message,messageContextInfo:{messageSecret:editSecret}}});
+
 type Config = Parameters<typeof makeWASocket>[0];
 type Send = ReturnType<typeof makeWASocket>['sendMessage'];
 async function fixture(t: TestContext, sendMessage?: Send, open = true) {
@@ -35,7 +53,7 @@ async function fixture(t: TestContext, sendMessage?: Send, open = true) {
       const ev = new EventEmitter();
       const cache = new MessageRetryManager(pino({level:'silent'}),config.maxMsgRetryCount ?? 0);
       sockets.push({ev,config,cache});
-      return {ev,user:{id:owner},messageRetryManager:cache,end:() => cache.clear(),sendMessage};
+      return {ev,user:{id:owner,lid:ownerLid.replace('@',':2@')},messageRetryManager:cache,end:() => cache.clear(),sendMessage};
     }},
   });
   t.after(async () => {await adapter.stop();for (const s of sockets) s.cache.clear();store.close();rmSync(auth,{recursive:true,force:true});});
@@ -309,6 +327,149 @@ test('edit and revoke stay distinct across update/upsert and aliases, and cannot
   await f.upsert([raw('target',lid,true,80),{...raw('late-edit',chat,true),message:edit('Late edit',now+3000)}]);
   assert.equal(version(),deleted);
   assert.deepEqual(f.incoming,[]);
+});
+
+test('Baileys unwraps a device-sent message without losing either context', async t => {
+  const logger = pino({level:'silent'});
+  const repository = makeLibSignalRepository({creds:initAuthCreds(),keys:{get:()=>({}),set:()=>{}}},logger);
+  t.after(() => repository.close?.());
+  const innerSecret = Buffer.alloc(32,7);
+  for (const context of [undefined,{deviceListMetadataVersion:2},{deviceListMetadataVersion:2,messageSecret:innerSecret}]) {
+    const encoded = proto.Message.encode({
+      deviceSentMessage:{destinationJid:chat,message:{conversation:'Phone-sent text',messageContextInfo:context ?? null}},
+      messageContextInfo:{messageSecret:editSecret,deviceListMetadataVersion:1,reportingTokenVersion:3},
+    }).finish();
+    const {fullMessage,decrypt} = decryptMessageNode({tag:'message',attrs:{id:'device-sent',from:ownerLid,recipient:chat,t:'100'},
+      content:[{tag:'plaintext',attrs:{},content:encoded}]},owner,ownerLid,repository,logger);
+    await decrypt();
+    assert.equal(fullMessage.message?.conversation,'Phone-sent text');
+    assert.ok(!fullMessage.message?.deviceSentMessage);
+    const merged = fullMessage.message?.messageContextInfo;
+    assert.deepEqual(merged?.messageSecret,context?.messageSecret ?? editSecret);
+    assert.equal(merged?.deviceListMetadataVersion,context?.deviceListMetadataVersion ?? 1);
+    assert.equal(merged?.reportingTokenVersion,3);
+  }
+});
+
+test('native edits update owner and contact text across PN and LID without inserting envelopes', async t => {
+  const f = await fixture(t);
+  // Start under the LID so target lookup must cross the verified alias.
+  await f.upsert([withSecret(raw('outbound',lid,true,80)),{...raw('inbound',lid,false,81),messageSecret:editSecret}],'append');
+  f.ev.emit('lid-mapping.update',{lid,pn:chat});await f.wait();
+  const outbound = {id:'outbound',remoteJid:lid};
+  const initial = f.store.recentMessages('a',chat).map(m => m.id);
+  assert.equal(initial.length,2);
+  const edits = [
+    secretEdit(outbound,{protocolMessage:{editedMessage:{extendedTextMessage:{text:'PN edit'}},timestampMs:now+27}}),
+    secretEdit(outbound,{editedMessage:{message:{conversation:'LID edit'}}},ownerLid,ownerLid,`outbound\u0000${ownerLid}`),
+    secretEdit(outbound,{conversation:'Cross-address edit'},owner,ownerLid),
+  ];
+  for (const [i,edit] of edits.entries()) {
+    await f.upsert([{...raw('owner-envelope-'+i,chat,true,now/1000+i),message:{secretEncryptedMessage:edit}}]);
+    const updated = f.store.historySource('a',chat,`wa:${lid}:outbound`,now)?.message;
+    assert.equal(updated?.text,['PN edit','LID edit','Cross-address edit'][i]);
+    assert.equal(updated?.editedAt,[now+27,now+1000,now+2000][i]);
+  }
+  const contactEdit = secretEdit({id:'inbound',remoteJid:chat},{conversation:'Contact edit'},lid,chat,`inbound\u0000${chat}`);
+  f.ev.emit('messages.update',[{key:{remoteJid:chat,id:'contact-envelope',fromMe:false},update:{messageTimestamp:103,
+    message:{ephemeralMessage:{message:{secretEncryptedMessage:contactEdit}}}}}]);
+  await f.wait();
+  const contact = f.store.historySource('a',chat,`wa:${lid}:inbound`,now)?.message;
+  assert.equal(contact?.text,'Contact edit');
+  assert.equal(contact?.editedAt,now+3000);
+  assert.deepEqual(f.store.recentMessages('a',chat).map(m => m.id),initial);
+  assert.deepEqual(f.incoming,[]);
+  assert.deepEqual(f.store.unreadCounts('a'),{});
+});
+
+test('a live whole-second phone edit can follow Otherme without admitting stale catch-up edits', async t => {
+  let echoLocalEdit: () => Promise<void>;
+  const localProtocol = {type:protocol.MESSAGE_EDIT,key:{id:'target',remoteJid:chat},
+    timestampMs:now+400,editedMessage:{conversation:'Otherme edit'}};
+  const f = await fixture(t,async (jid,_content,options) => {
+    await echoLocalEdit();
+    return {key:{remoteJid:jid,id:options?.messageId ?? null,fromMe:true},message:{protocolMessage:localProtocol}};
+  });
+  echoLocalEdit = () => f.upsert([{...raw('local-echo',chat,true),message:{protocolMessage:localProtocol}}],'append');
+  await f.upsert([withSecret(raw('target',chat,true,80))],'append');
+  const target = f.store.recentMessages('a',chat)[0];assert.ok(target);
+  const current = () => f.store.message('a',target.id);
+  const accepted = await f.flow.mutateOwnerMessage(chat,target.id,{kind:'edit',text:'Otherme edit'},'local-edit',
+    f.adapter.prepareMutation.bind(f.adapter,chat));
+  assert.equal(accepted.state,'accepted');
+  assert.equal(current()?.editedAt,now+400);
+  const targetKey = {id:'target',remoteJid:chat};
+  const encrypted = (id: string, content: proto.IMessage) => ({...raw(id,chat,true),
+    message:{secretEncryptedMessage:secretEdit(targetKey,content)}});
+  const stale = encrypted('replayed',{conversation:'Old coarse edit'});
+  await f.upsert([stale],'append');
+  await f.upsert([stale],'notify','history-request');
+  assert.equal(current()?.text,'Otherme edit');
+  const native = encrypted('live-edit',{conversation:'Phone edit'});
+  await f.upsert([native]);
+  assert.equal(current()?.text,'Phone edit');
+  assert.equal(current()?.editedAt,now+999);
+  await f.upsert([native,stale]);
+  await f.upsert([encrypted('older-precise',{protocolMessage:{timestampMs:now+700,editedMessage:{conversation:'Older precise edit'}}})],'append');
+  assert.equal(current()?.text,'Phone edit');
+  assert.equal(current()?.editedAt,now+999);
+  await f.upsert([{...encrypted('next-second',{conversation:'Next phone edit'}),messageTimestamp:101}]);
+  assert.equal(current()?.text,'Next phone edit');
+  assert.equal(current()?.editedAt,now+1000);
+  assert.deepEqual(f.store.recentMessages('a',chat).map(m => m.id),[target.id]);
+});
+
+test('unavailable, undecryptable and unsupported secret edits never become content or log private data', async t => {
+  const warn = t.mock.method(console,'warn',() => {});
+  const error = t.mock.method(console,'error',() => {});
+  const f = await fixture(t);
+  await f.upsert([raw('no-secret',chat,true),withSecret(raw('target',chat,true))],'append');
+  const edit = (id = 'target') => secretEdit({id,remoteJid:chat},{conversation:'Never applied'});
+  const cases: proto.Message.ISecretEncryptedMessage[] = [edit('no-secret'),
+    secretEdit({id:'target',remoteJid:chat},{conversation:'Wrong key'},owner,owner,'',Buffer.alloc(32,2)),
+    {...edit(),secretEncType:secretType.EVENT_EDIT},{...edit(),encIv:null}];
+  for (const [i,encrypted] of cases.entries()) {
+    const envelope = {...raw('invalid-envelope-'+i,chat,true),message:{secretEncryptedMessage:encrypted}};
+    assert.equal(normalizeWhatsApp(envelope,'a',chat,'live'),null);
+    await f.upsert([envelope]);
+  }
+  for (const content of [{conversation:'  '},{conversation:'x'.repeat(100_001)},{conversation:'Image',imageMessage:{}}]) {
+    await f.upsert([{...raw('invalid-text',chat,true),message:{secretEncryptedMessage:secretEdit({id:'target',remoteJid:chat},content)}}]);
+  }
+  await f.upsert([{...raw('foreign-chat',foreign,true),message:{secretEncryptedMessage:edit()}}]);
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments),[
+    ['WhatsApp secret edit skipped.',{reason:'missing_message_secret'}],
+    ['WhatsApp secret edit skipped.',{reason:'decrypt_failed'}],
+  ]);
+  assert.equal(error.mock.callCount(),0);
+  assert.deepEqual(f.store.recentMessages('a',chat).map(m => m.text),['Original no-secret','Original target']);
+  assert.equal(f.store.conversation('a',foreign),undefined);
+});
+
+test('matching backfill and echoes restore missing secrets without rewriting an edited message', async t => {
+  const f = await fixture(t);
+  const original = {...raw('backfill-upgrade',chat,true,80),message:{conversation:'Original text',messageContextInfo:{reportingTokenVersion:3}}};
+  const echo = raw('echo-upgrade',chat,true,81);
+  const conflict = raw('conflict',chat,true,82);
+  const expired = raw('expired',chat,true,83);
+  await f.upsert([original,echo,conflict,expired],'append');
+  assert.equal(f.flow.observeEdit(chat,'backfill-upgrade','Already edited',now,true),true);
+  f.ev.emit('messaging-history.set',{contacts:[],messages:[{...original,message:{conversation:'Original text',messageContextInfo:{messageSecret:editSecret}}}]});
+  await f.wait();
+  await f.upsert([{...echo,messageSecret:editSecret},
+    {...conflict,message:{conversation:'Other text',messageContextInfo:{messageSecret:editSecret}}},
+    {...expired,messageSecret:editSecret,message:{extendedTextMessage:{text:'Original expired',contextInfo:{expiration:1}}}}]);
+  const stored = (id: string) => decodeStoredMessage(f.store.waMessage('a',chat,id));
+  assert.deepEqual(stored('backfill-upgrade')?.message?.messageContextInfo?.messageSecret,editSecret);
+  assert.equal(stored('backfill-upgrade')?.message?.messageContextInfo?.reportingTokenVersion,3);
+  assert.equal(stored('backfill-upgrade')?.message?.conversation,'Original text');
+  assert.deepEqual(stored('echo-upgrade')?.message?.messageContextInfo?.messageSecret,editSecret);
+  assert.equal(stored('conflict')?.message?.messageContextInfo?.messageSecret,undefined);
+  assert.equal(stored('expired')?.message?.messageContextInfo?.messageSecret,undefined);
+  assert.equal(f.store.historySource('a',chat,`wa:${chat}:expired`,now)?.state,'expired');
+  const edited = f.store.message('a',`wa:${chat}:backfill-upgrade`);
+  assert.equal(edited?.text,'Already edited');
+  assert.equal(edited?.editedAt,now);
 });
 
 test('buffer-folded edits and reactions restore history without triggering AI or fake unread', async t => {

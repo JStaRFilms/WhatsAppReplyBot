@@ -56,7 +56,7 @@ export function normalizeWhatsApp(raw: WAMessage, accountId: string, chat: strin
   const original = raw.message;
   const viewOnce = isViewOnce(raw);
   const content = normalizeMessageContent(original);
-  if (!content || content.protocolMessage || content.reactionMessage) return null;
+  if (!content || content.protocolMessage || content.reactionMessage || content.secretEncryptedMessage || original.secretEncryptedMessage) return null;
   if (viewOnce && !content.imageMessage && !content.stickerMessage && !content.videoMessage && !content.audioMessage && !content.documentMessage) return null;
   const photo = content.imageMessage;
   const sticker = content.stickerMessage;

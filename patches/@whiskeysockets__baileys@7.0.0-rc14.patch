@@ -1,0 +1,24 @@
+diff --git a/lib/Utils/decode-wa-message.js b/lib/Utils/decode-wa-message.js
+--- a/lib/Utils/decode-wa-message.js
++++ b/lib/Utils/decode-wa-message.js
+@@ -264,7 +264,19 @@
+                                 throw new Error(`Unknown e2e type: ${e2eType}`);
+                         }
+                         let msg = proto.Message.decode(e2eType !== 'plaintext' ? unpadRandomMax16(msgBuffer) : msgBuffer);
+-                        msg = msg.deviceSentMessage?.message || msg;
++                        const deviceMessage = msg.deviceSentMessage?.message;
++                        if (deviceMessage) {
++                            const outerContext = msg.messageContextInfo;
++                            if (outerContext) {
++                                const innerContext = deviceMessage.messageContextInfo;
++                                deviceMessage.messageContextInfo = {
++                                    ...outerContext,
++                                    ...innerContext,
++                                    messageSecret: innerContext?.messageSecret?.length ? innerContext.messageSecret : outerContext.messageSecret
++                                };
++                            }
++                            msg = deviceMessage;
++                        }
+                         if (msg.senderKeyDistributionMessage) {
+                             //eslint-disable-next-line max-depth
+                             try {

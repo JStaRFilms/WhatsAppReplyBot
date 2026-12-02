@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { EventEmitter } from 'node:events';
+import { jidNormalizedUser } from '@whiskeysockets/baileys';
 
 // Install ownership handlers before listen can yield. A stop gates work now,
 // then waits for startup and a verified graceful close without a forced timeout.
@@ -44,6 +45,9 @@ export function hasSavedPairing(authDir: string): boolean {
     const identity: unknown = JSON.parse(readFileSync(join(authDir, 'owner-identity.json'), 'utf8'));
     if (typeof identity !== 'object' || identity === null || !('owner' in identity) || typeof identity.owner !== 'string' || !identity.owner) return false;
     const saved: unknown = JSON.parse(readFileSync(join(authDir, 'creds.json'), 'utf8'));
-    return typeof saved === 'object' && saved !== null && 'registered' in saved && saved.registered === true;
+    if (typeof saved !== 'object' || saved === null) return false;
+    if ('registered' in saved && saved.registered === true) return true;
+    const me = 'me' in saved && typeof saved.me === 'object' && saved.me !== null && 'id' in saved.me && typeof saved.me.id === 'string' ? saved.me.id : '';
+    return me.length > 0 && jidNormalizedUser(me) === identity.owner;
   } catch { return false; }
 }

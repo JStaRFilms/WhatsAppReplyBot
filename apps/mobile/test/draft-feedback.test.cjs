@@ -185,3 +185,44 @@ test('outdated drafts expose Send anyway (not Send reply) for sendable actions a
   assert.equal(nodes(render(silenceStale)).some(node=>node.props?.label==='Send anyway'),false);
   h.unmount();
 });
+
+test('approving or dismissing a locally drafted card clears the card and draft feedback banner immediately, while unconfirmed sends stay visible',async()=>{
+  const f=fixture();f.request();f.response.resolve(draft());await settle();
+  let tree=f.render();
+  assert.equal(nodes(tree).filter(node=>node.type==='draft').length,1);
+  assert.match(copy(tree),/Draft ready/);
+  nodes(tree).find(node=>node.type==='draft').props.onResolved('draft-current');
+  tree=f.render();
+  assert.equal(nodes(tree).filter(node=>node.type==='draft').length,0);
+  assert.doesNotMatch(copy(tree),/Draft ready|Draft approved/);
+  f.h.unmount();
+
+  for(const [state,expectResolved] of [['accepted',true],['unknown',false],['failed',false]]){
+    const h=lifecycleHooks(),resolved=[],api=apiFixture(()=>assert.fail('No network'));
+    const client={};
+    const pendingDraft=draft();
+    const outbox={id:'o1',accountId:'a',conversationId:'chat',requestId:'r1',workflowVersion:1,policyVersion:1,action:pendingDraft.action,origin:'assistant_approved',authoredAs:'assistant_written',state,components:[{id:'c1',kind:'text',text:'A suggested response',reaction:null,state,transportId:state==='accepted'?'t1':null}],quotedMessageId:null,grantId:null,units:1,transportId:state==='accepted'?'t1':null,createdAt:10};
+    const component=load('components/draft-card.tsx',{react:h.react,'react-native':{View:'view',Text:'text',TextInput:'input'},
+      '@replybot/core/contracts':contracts,'../lib/app-state':{useApp:()=>({palette:{},status:'online',client,mutate:async()=>({draft:{...pendingDraft,state:'approved'},outbox,simulated:false})})},
+      '../lib/api':api,'../lib/theme':{fonts:{}},'./ui':{Button:'button'},'./outgoing-status':{OutboxStatus:'outbox'}});
+    const render=()=>h.commit(()=>component.DraftCard({draft:pendingDraft,onResolved:id=>resolved.push(id)}));
+    button(render(),'Send reply').props.onPress();await settle();
+    assert.deepEqual(resolved,expectResolved?['draft-current']:[]);
+    h.unmount();
+  }
+});
+
+test('PermissionSheet defaults auto-reply to limit 20 and Indefinitely duration',()=>{
+  const h=lifecycleHooks(),performs=[];
+  const conversation={...snapshot(scope()).conversations[0],id:'chat',mode:'auto_reply'};
+  const component=load('components/permission-sheet.tsx',{react:h.react,'react-native':{Modal:'modal',Pressable:'pressable',ScrollView:'scroll',Text:'text',TextInput:'input',View:'view'},
+    '@replybot/core/contracts':contracts,'../lib/app-state':{useApp:()=>({palette:{},status:'online',perform:async(...args)=>{performs.push(args);return null;}})},
+    '../lib/theme':{fonts:{}},'./ui':{Button:'button',ErrorNotice:'notice'},'./date-time-field':{DateTimeField:'date'}});
+  const tree=h.commit(()=>component.PermissionSheet({conversation,visible:true,onClose(){}}));
+  assert.equal(button(tree,'20').props.secondary,false);
+  assert.equal(button(tree,'Indefinitely').props.secondary,false);
+  assert.equal(button(tree,'30 min').props.secondary,true);
+  assert.equal(label(tree,'Custom reply limit').props.value,'20');
+  assert.ok(label(tree,'Accept extended automation risk'));
+  h.unmount();
+});

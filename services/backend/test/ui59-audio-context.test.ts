@@ -120,18 +120,38 @@ test('ui59 unavailable required audio hands over without export; uncertain and s
   }
 });
 
-test('ui59 only two recent eligible incoming notes are exported; consent and no-AI remain gates',async()=>{
+test('ui59 outbound voice notes are transcribed and actor-labeled alongside inbound notes, capped at four recent notes',async()=>{
   for(const gate of ['allowed','consent','noAI'] as const){
-    const f=fixture();const incoming=[f.add('old'),f.add('middle'),f.add('latest')];f.add('outgoing',true);
+    const f=fixture();
+    const oldest=f.add('old',false);
+    const second=f.add('second',true);
+    const middle=f.add('middle',false);
+    const latest=f.add('latest',false);
+    const outgoing=f.add('outgoing',true);
     if(gate==='consent')f.store.saveModelConsent(f.flow.accountId,false);
     if(gate==='noAI')f.store.saveConversation({...f.flow.conversation(chat),mode:'never_reply'});
     const audio=f.service();let asr=0,replies=0;
-    const model={transcribe:async()=>{asr++;return {text:'Synthetic words',uncertain:false};},generate:async()=>{replies++;return {kind:'silence' as const,reason:'Synthetic'};}};
+    let received:Array<{id:string;actor:string | undefined}>=[];
+    const model={
+      transcribe:async()=>{asr++;return {text:'Synthetic words',uncertain:false};},
+      generate:async(ctx:import('@replybot/core').ModelContext)=>{
+        replies++;
+        received=ctx.messages.filter(m=>m.audioTranscript).map(m=>({id:m.id,actor:m.audioTranscript?.actor}));
+        return {kind:'silence' as const,reason:'Synthetic'};
+      },
+    };
     try {
       const result=draftGenerator(f.flow,model,undefined,audio,()=>10000)(chat,'draft');
       if(gate==='allowed'){
-        await result;assert.equal(asr,2);assert.equal(replies,1);
-        const oldest=incoming[0];assert.ok(oldest);assert.equal(f.store.asrAttempt(f.identity(oldest),10000),undefined);
+        const draft=await result;assert.equal(asr,4);assert.equal(replies,1);
+        assert.equal(f.store.asrAttempt(f.identity(oldest),10000),undefined);
+        assert.deepEqual(draft.audioSourceIds,[second.id,middle.id,latest.id,outgoing.id]);
+        assert.deepEqual(received,[
+          {id:second.id,actor:'owner_written'},
+          {id:middle.id,actor:'contact_written'},
+          {id:latest.id,actor:'contact_written'},
+          {id:outgoing.id,actor:'owner_written'},
+        ]);
       }else{await assert.rejects(result,/model_consent_required|ai_access_denied/);assert.equal(asr,0);assert.equal(replies,0);assert.equal(f.state.loads,0);}
     }finally{audio.close();f.store.close();}
   }

@@ -7,8 +7,8 @@ import { fonts } from '../lib/theme';
 import { Button } from './ui';
 import { OutboxStatus } from './outgoing-status';
 
-export const DraftCard = memo(function DraftCard({ draft: provided, onEditorFocus, onEditorBlur, onSent, sourceReady=true }: {
-  draft: Draft; sourceReady?:boolean; onEditorFocus?: (target: number | null, closingTarget?: number) => void; onEditorBlur?: (target: number) => void; onSent?: () => void;
+export const DraftCard = memo(function DraftCard({ draft: provided, onEditorFocus, onEditorBlur, onSent, onResolved, sourceReady=true }: {
+  draft: Draft; sourceReady?:boolean; onEditorFocus?: (target: number | null, closingTarget?: number) => void; onEditorBlur?: (target: number) => void; onSent?: () => void; onResolved?: (draftId: string) => void;
 }) {
   const { palette, mutate, status, client } = useApp();
   const [acknowledged,setAcknowledged]=useState<{client:typeof client;id:string;revision:number;draft?:Draft | null;outbox?:Outbox | null;simulated?:boolean} | null>(null);
@@ -47,7 +47,12 @@ export const DraftCard = memo(function DraftCard({ draft: provided, onEditorFocu
       if(!alive.current || scope.current!==source)return;
       setAcknowledged({client,id:provided.id,revision:result.draft?.revision ?? draft.revision,...result});
       setEditing(false);
-      if ((operation === 'approve' || operation === 'send_stale') && result.outbox?.state === 'accepted' && draft.action.kind !== 'reaction') onSent?.();
+      if ((operation === 'approve' || operation === 'send_stale') && result.outbox?.state === 'accepted') {
+        onResolved?.(draft.id);
+        if (draft.action.kind !== 'reaction') onSent?.();
+      } else if (operation === 'dismiss') {
+        onResolved?.(draft.id);
+      }
     } catch(error) {
       if(!alive.current || scope.current!==source)return;
       const uncertain=!(error instanceof ApiError) || error.code==='service_error';

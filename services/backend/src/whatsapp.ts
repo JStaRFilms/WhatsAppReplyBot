@@ -796,7 +796,9 @@ export class WhatsAppAdapter {
           if (!this.flow.store.modelConsent(this.flow.accountId)) throw new DomainError('model_consent_revoked',403);
           for (const id of outbox.audioSourceIds ?? []) {
             const message = this.flow.store.message(this.flow.accountId,id);
-            if (!message || !this.mediaCurrent(message)) throw new DomainError('audio_source_unavailable',410);
+            const uploaded = message && !this.hasTombstone(message.conversationId,message.transportId)
+              && !!this.flow.store.sentAudioIdentity(this.flow.accountId,message.conversationId,message.transportId);
+            if (!message || (!uploaded && !this.mediaCurrent(message))) throw new DomainError('audio_source_unavailable',410);
           }
         }
       }});

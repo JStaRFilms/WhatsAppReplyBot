@@ -118,7 +118,7 @@ export type OwnerAction = z.infer<typeof OwnerAction>;
 export const Draft = z.object({
   id: z.string(), accountId: z.string(), conversationId: z.string(), triggerMessageId: z.string(),
   workflowVersion: z.number(), policyVersion: z.number(), sourceEpoch: z.number().int().nonnegative().optional(), revision: z.number().int().positive(),
-  action: Action, audioSourceIds:z.array(z.string().min(1)).max(2).optional(), state: z.enum(['pending', 'needs_owner', 'approved', 'dismissed', 'stale', 'resolved']),
+  action: Action, audioSourceIds:z.array(z.string().min(1)).max(4).optional(), state: z.enum(['pending', 'needs_owner', 'approved', 'dismissed', 'stale', 'resolved']),
   createdAt: z.number(), handoverAt: z.number().nullable().optional(), edited: z.boolean(),
 });
 export type Draft = z.infer<typeof Draft>;
@@ -139,7 +139,7 @@ export const Component = z.object({
 export type Component = z.infer<typeof Component>;
 export const Outbox = z.object({
   id: z.string(), accountId: z.string(), conversationId: z.string(), requestId: z.string(),
-  workflowVersion: z.number(), policyVersion: z.number(), sourceEpoch: z.number().int().nonnegative().optional(), action: OwnerAction, audioSourceIds:z.array(z.string().min(1)).max(2).optional(),
+  workflowVersion: z.number(), policyVersion: z.number(), sourceEpoch: z.number().int().nonnegative().optional(), action: OwnerAction, audioSourceIds:z.array(z.string().min(1)).max(4).optional(),
   origin: z.enum(['owner_manual', 'assistant_approved', 'assistant_auto']),
   state: z.enum(['queued', 'dispatching', 'accepted', 'cancelled', 'unknown', 'failed', 'partial']),
   components: z.array(Component).min(1).max(5), quotedMessageId: z.string().nullable(),

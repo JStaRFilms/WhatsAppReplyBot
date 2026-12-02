@@ -40,7 +40,13 @@ export function draftGenerator(flow:Workflow,remote?:RemoteModel,media?:{visuals
           guard();
           const transcripts=new Map<string,AudioTranscript>();
           const audioFailures=new Map<string,string>();
-          if(remote?.transcribe && audio)for(const message of context.messages.filter(m=>m.direction==='inbound' && readableAudio(m,now())).slice(-2)) {
+          const initialRequired=requiredContextMessageIds(context.messages);
+          const readableAudios=context.messages.filter(m=>readableAudio(m,now()));
+          const selectedAudioIds=new Set<string>();
+          for(const message of readableAudios)if(initialRequired.has(message.id))selectedAudioIds.add(message.id);
+          for(const message of [...readableAudios].reverse())if(selectedAudioIds.size<4)selectedAudioIds.add(message.id);
+          const audioTargets=readableAudios.filter(m=>selectedAudioIds.has(m.id));
+          if(remote?.transcribe && audio)for(const message of audioTargets) {
             guard();
             try{transcripts.set(message.id,await audio.transcript(message,{transcribe:remote.transcribe,...(remote.asrProvenance ? {asrProvenance:remote.asrProvenance} : {})},guard));}
             catch(error){guard();audioFailures.set(message.id,error instanceof DomainError ? error.code : 'transcription_unknown');}
@@ -51,7 +57,7 @@ export function draftGenerator(flow:Workflow,remote?:RemoteModel,media?:{visuals
           }
           const prepared=flow.context(conversationId,transcripts);
           const required=requiredContextMessageIds(prepared.messages);
-          const missingAudio=prepared.messages.find(m=>required.has(m.id) && m.direction==='inbound' && m.media?.kind==='audio' && !m.audioTranscript);
+          const missingAudio=prepared.messages.find(m=>required.has(m.id) && m.media?.kind==='audio' && !m.audioTranscript);
           if(remote && missingAudio){
             const failure=audioFailures.get(missingAudio.id);
             const reason=failure==='transcription_unknown'

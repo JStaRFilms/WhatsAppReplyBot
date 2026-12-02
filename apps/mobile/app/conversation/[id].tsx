@@ -162,6 +162,7 @@ export default function ConversationScreen() {
   const [drafting, setDrafting] = useState(false);
   const draftRequest = useRef<string | null>(null);
   const [draftFeedback, setDraftFeedback] = useState<{text:string;draft?:Draft} | null>(null);
+  const [resolvedDraftIds, setResolvedDraftIds] = useState<string[]>([]);
   const [draftUnconfirmed,setDraftUnconfirmed]=useState(false);
   const draftUnknownScope=useRef<{id:string;client:typeof client} | null>(null);
   const [focused, setFocused] = useState(false);
@@ -200,7 +201,7 @@ export default function ConversationScreen() {
     setReactionPicker(false);setReactionEmoji('');setSelectedMode('actions');setEditDraftText('');setMutationError(null);setMutating(false);setDismissingAll(false);
     setEmojiOpen(false); setSelection(undefined); setQuote(null); setSelected(null);setPermissions(false);
     setAttachment(null);setPicking(false);setAudioClip(null);setAudioBusy(false);
-    setDraftFeedback(null);setDrafting(false);setDraftUnconfirmed(false);draftUnknownScope.current=null;draftRequest.current=null;turns.current.clear();draftOffsets.current.clear();knownMedia.current.clear();
+    setDraftFeedback(null);setResolvedDraftIds([]);setDrafting(false);setDraftUnconfirmed(false);draftUnknownScope.current=null;draftRequest.current=null;turns.current.clear();draftOffsets.current.clear();knownMedia.current.clear();
     composerState.current=null; seenMessage.current=null;
     return () => { alive.current=false; draftRequest.current=null; cancelViewed();viewerOpen.current=false;mediaCache?.setViewerOpen(false); };
   }, [id,history,client,cancelViewed]);
@@ -460,7 +461,7 @@ export default function ConversationScreen() {
     finally {if(currentScreen() && request===pagingRead.current){pageBusy.current=false;setPaging(false);}}
   };
   const viewDraft=async()=>{if(feedbackDraft)await locateSource(feedbackDraft.triggerMessageId,feedbackDraft.id);};
-  const displayedDraftIds=new Set([...turnDrafts.values()].filter(draft=>['pending','needs_owner','stale'].includes(draft.state) || draft.id===draftId || draft.id===localDraft?.id).map(draft=>draft.id));
+  const displayedDraftIds=new Set([...turnDrafts.values()].filter(draft=>!resolvedDraftIds.includes(draft.id) && (['pending','needs_owner','stale'].includes(draft.state) || draft.id===draftId || (draft.id===localDraft?.id && !['approved','dismissed'].includes(draft.state)))).map(draft=>draft.id));
   const turnIds=[...messages.map(message=>message.id),...[...turnDrafts].filter(([source,draft])=>displayedDraftIds.has(draft.id) && !messages.some(message=>message.id===source)).map(([source])=>source)];
   function finishLocation(source:string,measured=false){
     const target=pendingLocation.current;if(!currentScreen() || target?.source!==source || scrolling.hasCurrentGeometry?.()===false)return;
@@ -601,7 +602,7 @@ export default function ConversationScreen() {
               {reaction.state==='failed' && <Text accessibilityRole="alert" style={{color:palette.danger,fontSize:12}}>{reaction.detail ?? 'Reaction not sent.'}</Text>}
               {reaction.state==='cancelled' && <Text style={{color:palette.muted,fontSize:12}}>Reaction not submitted.</Text>}
             </View>}
-            {draft && displayedDraftIds.has(draft.id) && <View key={'draft-'+draft.id} onLayout={event=>{if(currentScreen() && history.get(id)?.messages===cached?.messages){draftOffsets.current.set(draft.id,event.nativeEvent.layout.y);scrolling.refreshRows?.();finishLocation(source);}}} style={{paddingVertical:8}}><DraftCard draft={draft} sourceReady={!!m && !cached?.stale && !historyError && readyVersion===version && !cached?.unavailableSourceIds?.includes(source) && !readOnly && (!group || draft.conversationId===group.id)} onEditorFocus={scrolling.editorFocus} onEditorBlur={scrolling.editorBlur} onSent={()=>{if(discovery?.capabilities?.historyPaging)void pageHistory('latest');else scrolling.latest();}}/></View>}
+            {draft && displayedDraftIds.has(draft.id) && <View key={'draft-'+draft.id} onLayout={event=>{if(currentScreen() && history.get(id)?.messages===cached?.messages){draftOffsets.current.set(draft.id,event.nativeEvent.layout.y);scrolling.refreshRows?.();finishLocation(source);}}} style={{paddingVertical:8}}><DraftCard draft={draft} sourceReady={!!m && !cached?.stale && !historyError && readyVersion===version && !cached?.unavailableSourceIds?.includes(source) && !readOnly && (!group || draft.conversationId===group.id)} onEditorFocus={scrolling.editorFocus} onEditorBlur={scrolling.editorBlur} onResolved={resolvedId=>{setResolvedDraftIds(prev=>prev.includes(resolvedId)?prev:[...prev,resolvedId]);setDraftFeedback(current=>current?.draft?.id===resolvedId?null:current);}} onSent={()=>{if(discovery?.capabilities?.historyPaging)void pageHistory('latest');else scrolling.latest();}}/></View>}
           </View>;
         })}
         {paging && <ActivityIndicator accessibilityLabel="Loading messages" size="small" color={palette.muted}/>}

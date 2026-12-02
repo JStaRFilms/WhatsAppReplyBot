@@ -11,7 +11,7 @@ export function PermissionSheet({conversation,visible,onClose}:{conversation:Con
   const [proposal,setProposal]=useState<Proposal | null>(null);
   const [mode,setMode]=useState<Mode>(conversation.mode ?? 'draft_only');
   const [limit,setLimit]=useState('20');const [unlimited,setUnlimited]=useState(false);
-  const [minutes,setMinutes]=useState<number | null>(30);const [dated,setDated]=useState(false);
+  const [minutes,setMinutes]=useState<number | null>(null);const [dated,setDated]=useState(false);
   const [end,setEnd]=useState(()=>new Date(Date.now()+86400000));const [riskAccepted,setRiskAccepted]=useState(false);
   const [busy,setBusy]=useState(false);const lock=useRef(false);
   useEffect(()=>{if(visible){setMode(conversation.mode ?? 'draft_only');setProposal(null);setRiskAccepted(false);}},[visible,conversation.id]);

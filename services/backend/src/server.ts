@@ -3,7 +3,7 @@ import cors from '@fastify/cors';
 import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Action, OwnerAction, DomainError, Workflow, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
-import { MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
+import { MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
 import { ProfileRegistry, bounded } from './profiles.ts';
 import { assistantTurn, attention } from './assistant.ts';
 import { draftGenerator, type RemoteModel } from './draft-model.ts';
@@ -395,6 +395,10 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     const {id} = Id.parse(request.params);
     const {requestId} = DismissAllDraftsInput.parse(request.body);
     return flow.dismissAllDrafts(id,requestId);
+  });
+  app.post('/v1/drafts/dismiss-stale', async request => {
+    const {requestId} = DismissStaleDraftsInput.parse(request.body);
+    return flow.dismissStaleDrafts(requestId);
   });
   app.post('/v1/conversations/:id/draft', async request => {
     const { id } = Id.parse(request.params); const body = Request.strict().parse(request.body);

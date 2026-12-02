@@ -227,6 +227,9 @@ export class ApiClient {
   dismissAllDrafts(conversationId:string,requestId:string) {
     return this.request('/v1/conversations/'+encodeURIComponent(conversationId)+'/drafts/dismiss-all',DismissAllDraftsResult,{requestId});
   }
+  dismissStaleDrafts(requestId:string) {
+    return this.request('/v1/drafts/dismiss-stale',DismissAllDraftsResult,{requestId});
+  }
   editMessage(conversationId:string,messageId:string,text:string,requestId:string) {
     return this.request('/v1/conversations/'+encodeURIComponent(conversationId)+'/messages/'+encodeURIComponent(messageId)+'/edit',MessageMutationResult,{requestId,text});
   }

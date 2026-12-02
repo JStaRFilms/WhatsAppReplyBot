@@ -7,7 +7,7 @@ import { buildContext } from './context.ts';
 import { partialMessage, automaticTrigger } from './history.ts';
 import { held, OWNER_COOLDOWN, pauseState } from './pause.ts';
 import { SqliteStore, type HistoryRead } from './store.ts';
-import { OwnerInstructions, OwnerInstructionsInput, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult, DismissAllDraftsResult, EditMessageInput, MessageMutationResult } from './api.ts';
+import { OwnerInstructions, OwnerInstructionsInput, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult, DismissAllDraftsResult, DismissStaleDraftsInput, EditMessageInput, MessageMutationResult } from './api.ts';
 
 export type MessageMutation = { kind: 'edit'; text: string } | { kind: 'delete' };
 const reactionClockSkewMs = 2 * 60 * 1000;
@@ -665,6 +665,18 @@ export class Workflow {
           this.store.saveDraft({...draft,state:'dismissed'});
           draftIds.push(draft.id);
         }
+      }
+      return {dismissedCount:draftIds.length,draftIds};
+    });
+  }
+  dismissStaleDrafts(requestId: string): z.infer<typeof DismissAllDraftsResult> {
+    if (!DismissStaleDraftsInput.shape.requestId.safeParse(requestId).success) throw new DomainError('invalid_request_id',422);
+    return this.request(requestId,{operation:'dismiss-stale-drafts'},DismissAllDraftsResult,() => {
+      const draftIds: string[] = [];
+      for (const draft of this.store.drafts(this.accountId)) {
+        if (draft.state !== 'stale') continue;
+        this.store.saveDraft({...draft,state:'dismissed'});
+        draftIds.push(draft.id);
       }
       return {dismissedCount:draftIds.length,draftIds};
     });

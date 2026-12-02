@@ -49,6 +49,48 @@ test('bulk dismiss is atomic, group-scoped and request-idempotent, and leaves ha
   assert.throws(() => flow.dismissAllDrafts(other,'dismiss'),/request_id_conflict/);
 });
 
+test('dismiss stale is atomic and request-idempotent across chats in the active account only', async t => {
+  const store = new SqliteStore();
+  t.after(() => store.close());
+  for (const id of [chat,lid,other]) store.saveConversation(conversation(id));
+  const foreign = '15550000003@s.whatsapp.net';
+  store.saveConversation(conversation(foreign,'foreign'));
+  const flow = new Workflow(store,'a',() => 10000);
+  flow.verifyAlias(lid,chat);
+  const queued = flow.manualSend(chat,action,'manual');
+  for (const entry of [draft('alias-stale',lid,'stale'),draft('other-stale',other,'stale'),draft('pending',chat,'pending'),
+    draft('handover',chat,'needs_owner'),draft('approved',chat,'approved'),
+    {...draft('foreign-stale',foreign,'stale'),accountId:'foreign'}]) store.saveDraft(entry);
+  const saveDraft = store.saveDraft.bind(store);
+  let firstWrite = false;
+  const fault = t.mock.method(store,'saveDraft',(record: Draft) => {
+    if (record.id === 'other-stale') throw new Error('test write failure');
+    saveDraft(record);
+    if (record.id === 'alias-stale') firstWrite = true;
+  });
+  assert.throws(() => flow.dismissStaleDrafts('dismiss'),/test write failure/);
+  assert.ok(firstWrite);
+  assert.equal(store.draft('a','alias-stale')?.state,'stale');
+  assert.equal(store.request('a','dismiss'),undefined);
+  fault.mock.restore();
+
+  const result = flow.dismissStaleDrafts('dismiss');
+  assert.deepEqual(result,{dismissedCount:2,draftIds:['alias-stale','other-stale']});
+  assert.equal(store.draft('a','alias-stale')?.state,'dismissed');
+  assert.equal(store.draft('a','other-stale')?.state,'dismissed');
+  assert.equal(store.draft('a','pending')?.state,'pending');
+  assert.equal(store.draft('a','handover')?.state,'needs_owner');
+  assert.equal(store.draft('a','approved')?.state,'approved');
+  assert.equal(store.draft('foreign','foreign-stale')?.state,'stale');
+  assert.deepEqual(store.outbox('a',queued.id),queued);
+  store.saveDraft(draft('new-stale',chat,'stale'));
+  assert.deepEqual(flow.dismissStaleDrafts('dismiss'),result);
+  assert.equal(store.draft('a','new-stale')?.state,'stale');
+  assert.throws(() => flow.dismissStaleDrafts('manual'),/request_id_conflict/);
+  assert.deepEqual(flow.dismissStaleDrafts('second'),{dismissedCount:1,draftIds:['new-stale']});
+  assert.deepEqual(flow.dismissStaleDrafts('empty'),{dismissedCount:0,draftIds:[]});
+});
+
 test('owner edit updates equivalent physical copies, preserves provenance, and stales pending drafts', async t => {
   const store = new SqliteStore();
   t.after(() => store.close());

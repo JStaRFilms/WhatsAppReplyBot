@@ -1,5 +1,4 @@
-import makeWASocket, { useMultiFileAuthState, fetchLatestWaWebVersion, fetchLatestBaileysVersion, jidNormalizedUser, DisconnectReason, proto, generateMessageIDV2, normalizeMessageContent, type WAMessage, type WAMessageContent, type Contact, type WAVersion } from '@whiskeysockets/baileys';
-import pino from 'pino';
+import makeWASocket, { useMultiFileAuthState, fetchLatestWaWebVersion, fetchLatestBaileysVersion, jidNormalizedUser, isJidGroup, isJidBroadcast, isJidNewsletter, DisconnectReason, proto, generateMessageIDV2, normalizeMessageContent, type WAMessage, type WAMessageContent, type Contact, type WAVersion } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,13 +7,14 @@ import { z } from 'zod';
 import { DomainError, historyDigest, automaticDecision, automaticTrigger, partialMessage, eventIdentity, aiAccess, inPermittedHours, type Workflow, type MessageMutation, type Message, type Conversation, type OutgoingReceipt } from '@replybot/core';
 import { directJid, normalizeWhatsApp, isViewOnce, inspectHistoryRaw, decodeStoredMessage, attachmentIdentity, messageId } from './whatsapp-normalize.ts';
 import { downloadAttachment, mediaDeadline } from './whatsapp-media.ts';
+import { baileysLogger, safeWhatsAppError } from './whatsapp-diagnostics.ts';
 
 export const WhatsAppStatus = z.object({
   state: z.enum(['disconnected','connecting','qr','connected','error']), qr: z.string().nullable(),
   error: z.string().nullable(), historyMessages: z.number(),
 });
 export type WhatsAppStatus = z.infer<typeof WhatsAppStatus>;
-const Disconnect = z.object({ output: z.object({ statusCode: z.number() }), message: z.string().optional(), data: z.object({ tag: z.string() }).optional().catch(undefined) });
+const Disconnect = z.object({ output: z.object({ statusCode: z.number().int().min(100).max(599) }), message: z.string().optional(), data: z.object({ tag: z.string() }).optional().catch(undefined) });
 const protocolType = proto.Message.ProtocolMessage.Type;
 const encodeMessage = (message: WAMessage) => JSON.stringify({protobuf:Buffer.from(proto.WebMessageInfo.encode(message).finish()).toString('base64')});
 const recoverableDisconnects = new Set<number>([
@@ -51,6 +51,7 @@ export class WhatsAppAdapter {
   private reconnectAttempts = 0;
   private openedAt = 0;
   private events: Promise<void> = Promise.resolve();
+  private preOpenEvents: Array<() => Promise<void>> = [];
   private credentialsSaved: Promise<void> = Promise.resolve();
   private batchItems = 0;
   private batchStartedAt = 0;
@@ -109,12 +110,13 @@ export class WhatsAppAdapter {
       if (this.stopped || this.sealed || generation !== this.generation) return;
       if (fetched) { version = fetched; this.cachedVersion = { version: fetched, fetchedAt: this.clock() }; }
     }
-    const socket = this.makeSocket({ auth: state, logger: pino({ level: 'silent' }),
+    const socket = this.makeSocket({ auth: state, logger: baileysLogger,
       ...(version ? { version } : {}),
       browser: ['Otherme','Chrome','1.0'], markOnlineOnConnect: false, syncFullHistory: false,
       generateHighQualityLinkPreview: false, emitOwnEvents: true, maxMsgRetryCount: 5,
       enableRecentMessageCache: true, enableAutoSessionRecreation: true,
-      shouldIgnoreJid: jid => !directJid(jid),
+      // This also filters notification and receipt stanzas before decryption.
+      shouldIgnoreJid: jid => isJidGroup(jid) || isJidBroadcast(jid) || isJidNewsletter(jid),
       getMessage: async key => {
         if (this.socket !== socket || this.verifiedSocket !== socket || !key.remoteJid || !key.id) return undefined;
         const raw = this.raw(this.canonical(key.remoteJid,key.remoteJidAlt),key.id);
@@ -164,13 +166,13 @@ export class WhatsAppAdapter {
             this.connectionLife.abort(); this.clearPresence(); this.onConnectionLost?.();
           }
           this.stopped = true; this.generation++;
-          this.socket = undefined; this.verifiedSocket = undefined;
+          this.socket = undefined; this.verifiedSocket = undefined; this.preOpenEvents = [];
           this.fail(message);
           this.rejectedSocketClosed = Promise.resolve(socket.end(new Error('owner_identity_unverified')));
           void this.rejectedSocketClosed.catch(() => {});
         };
-        if (!me) { rejectIdentity('WhatsApp did not provide an owner identity.'); return; }
         const owner = jidNormalizedUser(me);
+        if (!directJid(owner)) { rejectIdentity('WhatsApp did not provide a valid owner identity.'); return; }
         const path = join(this.authDir, 'owner-identity.json');
         try {
           if (existsSync(path)) {
@@ -185,12 +187,15 @@ export class WhatsAppAdapter {
         this.connectionLife = new AbortController();
         this.verifiedSocket = socket;
         this.openedAt = this.clock(); this.status = { ...this.status, state: 'connected', qr: null, error: null };
+        for (const operation of this.preOpenEvents) this.enqueue(operation);
+        this.preOpenEvents = [];
       }
       if (update.connection === 'close') {
         this.connectionLife.abort(); this.clearPresence(); this.onConnectionLost?.();
         const wasVerified = this.verifiedSocket === socket;
         if (wasVerified && this.clock() - this.openedAt >= 30000) this.reconnectAttempts = 0;
-        this.socket = undefined; this.verifiedSocket = undefined; this.status = { ...this.status, state: 'disconnected', qr: null, error: null };
+        this.socket = undefined; this.verifiedSocket = undefined; this.preOpenEvents = [];
+        this.status = { ...this.status, state: 'disconnected', qr: null, error: null };
         const disconnect = Disconnect.safeParse(update.lastDisconnect?.error);
         const code = disconnect.data?.output.statusCode;
         const conflict = code === DisconnectReason.connectionReplaced || disconnect.data?.data?.tag === 'conflict';
@@ -235,7 +240,7 @@ export class WhatsAppAdapter {
     socket.ev.on('messaging-history.set', history => {
       this.enqueueData(socket, async current => {
         await this.processBatch(history.contacts,current,contact => { this.contactChat(contact); });
-        await this.processBatch(history.messages,current,raw => this.receive(raw, 'backfill'));
+        await this.receiveBatch(history.messages,current,{event:'history'},() => 'backfill');
         // History messages may establish a chat. Names alone still cannot create one.
         await this.processBatch(history.contacts,current,contact => {
           this.contactNames(this.contactChat(contact),contact);
@@ -243,13 +248,12 @@ export class WhatsAppAdapter {
       });
     });
     socket.ev.on('messages.upsert', event => {
-      this.enqueueData(socket, async current => {
-        await this.processBatch(event.messages,current,raw => {
-          const timestamp = Number(raw.messageTimestamp ?? 0)*1000;
-          const live = event.type === 'notify' && !event.requestId && this.status.state === 'connected' && timestamp >= this.openedAt-5000;
-          return this.receive(raw, live ? 'live' : 'replay');
-        });
-      });
+      // A pre-open notify belongs to catch-up, even if its timestamp is recent.
+      const mayBeLive = event.type === 'notify' && !event.requestId && this.verifiedSocket === socket;
+      const oldestLive = this.openedAt - 5000;
+      const type = event.type === 'notify' || event.type === 'append' ? event.type : 'unknown';
+      this.enqueueData(socket, current => this.receiveBatch(event.messages,current,{event:'upsert',type},raw =>
+        mayBeLive && Number(raw.messageTimestamp ?? 0)*1000 >= oldestLive ? 'live' : 'replay'));
     });
     socket.ev.on('messages.reaction', reactions => {
       this.enqueueData(socket, async () => {
@@ -278,7 +282,7 @@ export class WhatsAppAdapter {
             : update.status === proto.WebMessageInfo.Status.DELIVERY_ACK ? 'delivered'
             : update.status === proto.WebMessageInfo.Status.READ ? 'read' : undefined;
           if (level && !observed[index]) this.receipt(key,{level,source:'wa_status',observedAt:this.clock()});
-          if (this.receiveMutation(key,update.message,update.messageTimestamp)) continue;
+          if (this.receiveMutation(key,update.message,update.messageTimestamp) !== undefined) continue;
           if (update.messageStubType === proto.WebMessageInfo.StubType.REVOKE && key.id) {
             const chat = this.scopedChat(key,update.key);
             if (chat) this.revoke(chat,key.id,update.key?.fromMe ?? key.fromMe);
@@ -287,7 +291,6 @@ export class WhatsAppAdapter {
       });
     });
     socket.ev.on('message-receipt.update', updates => {
-      if(!receiptCurrent())return;
       const observe=({key,receipt}:(typeof updates)[number],immediate:boolean):boolean=>{
         const chat=this.receiptChat(key);
         if(!chat || !receipt.userJid || this.receiptIdentity(receipt.userJid)!==chat)return false;
@@ -296,7 +299,7 @@ export class WhatsAppAdapter {
         const evidence:OutgoingReceipt|undefined=level ? {level,source:'wa_recipient',observedAt:this.clock()} : undefined;
         return evidence ? immediate ? receiptNow(key,evidence) : this.receipt(key,evidence) : false;
       };
-      const observed=updates.map(update=>observe(update,true));
+      const observed=receiptCurrent() ? updates.map(update=>observe(update,true)) : [];
       this.enqueueData(socket, async () => { for(const [index,update] of updates.entries())if(!observed[index])observe(update,false); });
     });
     socket.ev.on('messages.delete', event => {
@@ -313,9 +316,23 @@ export class WhatsAppAdapter {
   }
   private enqueueData(socket: ReturnType<typeof makeWASocket>, operation: (current: () => boolean) => Promise<void>): void {
     const generation = this.generation;
-    const current = () => !this.stopped && !this.sealed && generation === this.generation
-      && this.socket === socket && this.verifiedSocket === socket;
-    this.enqueue(async () => { if (current()) await operation(current); });
+    const active = () => !this.stopped && !this.sealed && generation === this.generation && this.socket === socket;
+    const current = () => active() && this.verifiedSocket === socket;
+    if (!active()) return;
+    const run = async () => { if (current()) await operation(current); };
+    // Do not block QR handling or shutdown while the socket waits for verification.
+    if (current()) this.enqueue(run);
+    else this.preOpenEvents.push(run);
+  }
+  private async receiveBatch(messages: readonly WAMessage[], current: () => boolean,
+    batch: {event:'upsert';type:'notify'|'append'|'unknown'} | {event:'history'}, source: (raw: WAMessage) => Message['source']): Promise<void> {
+    const total = messages.length;
+    let stored = 0;
+    try {
+      await this.processBatch(messages,current,raw => { if (this.receive(raw,source(raw))) stored++; });
+    } finally {
+      if (total > 0) console.info('WhatsApp sync.', { ...batch, total, stored, skipped: total - stored });
+    }
   }
   private async processBatch<T>(items: readonly T[], current: () => boolean, operation: (item: T) => void | Promise<void>): Promise<void> {
     for (const item of items) {
@@ -371,7 +388,10 @@ export class WhatsAppAdapter {
     if (fromMe == null || copies.every(m => (m.direction === 'outbound') === fromMe)) this.erase(chat,transportId);
   }
   private enqueue(operation: () => Promise<void>): void {
-    this.events = this.events.then(operation).catch(() => { this.status = { ...this.status, error: 'A WhatsApp event could not be processed. No automatic retry or send was attempted.' }; });
+    this.events = this.events.then(operation).catch(error => {
+      console.error('WhatsApp event error.', safeWhatsAppError(error));
+      this.status = { ...this.status, error: 'A WhatsApp event could not be processed. No automatic retry or send was attempted.' };
+    });
   }
   private fail(message: string): void { this.status = { ...this.status, state: 'error', error: message, qr: null }; }
   private canonical(jid: string, alternate?: string | null): string {
@@ -438,26 +458,26 @@ export class WhatsAppAdapter {
     },reactor.fromMe === true);
   }
   private receiveMutation(key: WAMessage['key'], message: WAMessageContent | null | undefined,
-    timestamp: WAMessage['messageTimestamp'], upsert?: WAMessage): boolean {
+    timestamp: WAMessage['messageTimestamp'], upsert?: WAMessage): 'handled' | 'stored' | undefined {
     const protocol = normalizeMessageContent(message)?.protocolMessage;
     const wrapped = message?.editedMessage ?? message?.ephemeralMessage?.message?.editedMessage;
-    if (!protocol && !wrapped) return false;
+    if (!protocol && !wrapped) return;
     const target = protocol ? protocol.key : key;
-    if (!target?.id) return true;
+    if (!target?.id) return 'handled';
     const chat = this.scopedChat(key,target);
-    if (!chat) return true;
+    if (!chat) return 'handled';
     if (protocol?.type === protocolType.REVOKE) {
       this.revoke(chat,target.id,key.fromMe);
-      return true;
+      return 'handled';
     }
-    if (protocol && protocol.type !== protocolType.MESSAGE_EDIT) return true;
+    if (protocol && protocol.type !== protocolType.MESSAGE_EDIT) return 'handled';
     const edited = normalizeMessageContent(protocol?.editedMessage ?? wrapped?.message);
     const text = edited?.conversation ?? edited?.extendedTextMessage?.text;
-    if (!text?.trim() || text.length > 100_000 || edited?.imageMessage || edited?.videoMessage || edited?.documentMessage) return true;
+    if (!text?.trim() || text.length > 100_000 || edited?.imageMessage || edited?.videoMessage || edited?.documentMessage) return 'handled';
     const candidateAt = Number(protocol?.timestampMs ?? 0);
     const stampedAt = Number.isFinite(candidateAt) && candidateAt > 0 ? candidateAt : Number(timestamp ?? 0)*1000;
     const editedAt = Number.isFinite(stampedAt) && stampedAt > 0 ? stampedAt : this.clock();
-    if (editedAt !== stampedAt && this.flow.store.eventMessages(this.flow.accountId,chat,target.id).some(m => m.editedAt !== undefined)) return true;
+    if (editedAt !== stampedAt && this.flow.store.eventMessages(this.flow.accountId,chat,target.id).some(m => m.editedAt !== undefined)) return 'handled';
     if (!this.flow.observeEdit(chat,target.id,text,editedAt,key.fromMe) && wrapped && upsert
       && !this.flow.store.eventMessages(this.flow.accountId,chat,target.id).length && !this.hasTombstone(chat,target.id)
       && !isViewOnce(upsert)) {
@@ -466,50 +486,53 @@ export class WhatsAppAdapter {
       const seed = normalizeWhatsApp(upsert,this.flow.accountId,chat,'replay');
       if (seed && !seed.media && !seed.statusReply) {
         this.conversation(chat);
-        this.flow.observe({...seed,editedAt},key.fromMe === true,encodeMessage(upsert));
+        if (this.flow.observe({...seed,editedAt},key.fromMe === true,encodeMessage(upsert))) return 'stored';
       }
     }
-    return true;
+    return 'handled';
   }
-  private async receive(raw: WAMessage, source: Message['source']): Promise<void> {
-    if (this.stopped || this.sealed) return;
-    if (!raw.key.remoteJid || !directJid(raw.key.remoteJid)) return;
-    if (this.receiveMutation(raw.key,raw.message,raw.messageTimestamp,raw)) return;
+  private receive(raw: WAMessage, source: Message['source']): boolean {
+    if (this.stopped || this.sealed) return false;
+    const jid = jidNormalizedUser(raw.key.remoteJid ?? undefined);
+    if (!directJid(jid)) return false;
+    const mutation = this.receiveMutation(raw.key,raw.message,raw.messageTimestamp,raw);
+    if (mutation) return mutation === 'stored';
     const reaction = normalizeMessageContent(raw.message)?.reactionMessage;
     if (reaction?.key) {
       const reactionTs = Number(reaction.senderTimestampMs ?? 0);
       const messageTs = Number(raw.messageTimestamp ?? 0) * 1000;
       const senderTimestampMs = Number.isFinite(reactionTs) && reactionTs > 0 ? reactionTs : (Number.isFinite(messageTs) && messageTs > 0 ? messageTs : this.clock());
       this.receiveReaction(reaction.key,{key:raw.key,text:reaction.text ?? null,senderTimestampMs},source);
-      return;
+      return false;
     }
-    const chat = this.canonical(raw.key.remoteJid, raw.key.remoteJidAlt);
-    this.receiveContent(raw,source,chat);
+    const chat = this.canonical(jid,raw.key.remoteJidAlt);
+    const stored = this.receiveContent(raw,source,chat);
     for (const reaction of raw.reactions ?? []) {
       // The buffer can attach these to the target, and history can include them
       // without an envelope upsert. They are evidence, not fresh activity.
       this.receiveReaction(raw.key,reaction,source === 'live' ? 'unknown' : source);
     }
+    return stored;
   }
-  private receiveContent(raw: WAMessage, source: Message['source'], chat: string): void {
+  private receiveContent(raw: WAMessage, source: Message['source'], chat: string): boolean {
     this.conversation(chat);
     if (!raw.key.fromMe && raw.pushName !== undefined) this.flow.observeContactNames(chat,{wa_notify:raw.pushName},source !== 'live');
     const canonicalQuote = (id: string) => this.flow.store.waCanonical(this.flow.accountId, id);
     const message = normalizeWhatsApp(raw,this.flow.accountId,chat,source,
       id=>this.flow.store.historyGroup(this.flow.accountId,chat).memberIds.includes(id),canonicalQuote);
-    if (!message) return;
+    if (!message) return false;
     const candidates = this.flow.store.eventMessages(this.flow.accountId,chat,message.transportId);
     const existing = candidates[0];
     if (existing) {
       const sourceRef = this.flow.store.historySource(this.flow.accountId,chat,existing.id,this.clock());
-      if (sourceRef?.state !== 'available') return;
+      if (sourceRef?.state !== 'available') return false;
       const original = decodeStoredMessage(this.flow.store.waMessage(this.flow.accountId,existing.conversationId,existing.transportId));
-      if(isViewOnce(raw)){this.flow.restrictSource(chat,message.transportId,'view_once');return;}
+      if(isViewOnce(raw)){this.flow.restrictSource(chat,message.transportId,'view_once');return false;}
       const expiry=inspectHistoryRaw(encodeMessage(raw)).expiresAt;
       if(expiry!==null && (sourceRef.expiresAt===null || expiry<sourceRef.expiresAt))this.flow.restrictSource(chat,message.transportId,'expiry',expiry);
       if(!partialMessage(existing)){
         // A replay of the original cannot displace an edit folded into its upsert.
-        if (existing.editedAt !== undefined && original?.message?.editedMessage && existing.direction === message.direction && !message.media) return;
+        if (existing.editedAt !== undefined && original?.message?.editedMessage && existing.direction === message.direction && !message.media) return false;
         const group=this.flow.store.historyGroup(this.flow.accountId,chat);
         const known=group.memberIds.flatMap(id=>this.flow.store.outboxes(this.flow.accountId,id))
           .find(o=>o.components.some(p=>p.transportId===message.transportId));
@@ -522,23 +545,23 @@ export class WhatsAppAdapter {
           ...(known && raw.key.fromMe ? {occurredAt:existing.occurredAt} : {})}),original?attachmentIdentity(original):null)
           !==eventIdentity(comparable(incoming),original?attachmentIdentity(raw):null))this.flow.restrictSource(chat,message.transportId,'conflict');
         else if(!original && known)this.flow.store.saveWaMessage(this.flow.accountId,existing.conversationId,message.transportId,encodeMessage(raw));
-        return;
+        return false;
       }
       if(message.direction!==existing.direction || message.occurredAt!==existing.occurredAt
         || original && attachmentIdentity(original)!==null && attachmentIdentity(original)!==attachmentIdentity(raw)) {
-        this.flow.restrictSource(chat,message.transportId,'conflict');return;
+        this.flow.restrictSource(chat,message.transportId,'conflict');return false;
       }
       const full: WAMessage = {...(original ?? raw),key:original?.key ?? {...raw.key,remoteJid:existing.conversationId},message:raw.message ?? null};
-      this.flow.recoverMessage(chat,{...message,id:existing.id},encodeMessage(full));
-      return;
+      return this.flow.recoverMessage(chat,{...message,id:existing.id},encodeMessage(full));
     }
-    if (this.hasTombstone(chat,message.transportId)) return;
+    if (this.hasTombstone(chat,message.transportId)) return false;
     const observed = this.flow.observe(message,raw.key.fromMe === true,isViewOnce(raw) ? undefined : encodeMessage(raw));
     if (observed && source === 'backfill') this.status.historyMessages++;
     if (observed && source === 'live' && message.direction === 'inbound' && automaticTrigger(message)) {
       // Do not hold the event lane while a model runs; owner takeover must remain immediate.
       void this.incoming(message).catch(() => { this.status = { ...this.status, error: 'A reply could not be drafted. Review this chat manually.' }; });
     }
+    return observed;
   }
   mediaCurrent(message:Message):boolean {
     const source=this.flow.store.historySource(this.flow.accountId,message.conversationId,message.id,this.clock());
@@ -724,7 +747,7 @@ export class WhatsAppAdapter {
     clearTimeout(this.reconnect); this.reconnect = undefined;
     this.connectionLife.abort(); this.clearPresence();
     if (!alreadyStopped) this.onConnectionLost?.();
-    const socket = this.socket; this.socket = undefined; this.verifiedSocket = undefined;
+    const socket = this.socket; this.socket = undefined; this.verifiedSocket = undefined; this.preOpenEvents = [];
     const work = (async () => {
       await socket?.end(new Error('Owner disconnected'));
       await this.rejectedSocketClosed;

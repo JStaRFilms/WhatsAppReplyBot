@@ -58,6 +58,35 @@ test('authenticated scoped edit/delete and bulk dismiss contracts support demo h
   assert.equal((await post('/manual-send',{requestId:'remove-reaction',action:{kind:'reaction',reason:'Remove reaction',reaction:{targetMessageId:'inbound',emoji:''}}})).json().outbox.state,'accepted');
 });
 
+test('dismiss-stale requires owner scope and replays its account-wide result', async t => {
+  const store = new SqliteStore();
+  const app = createApp({store,token:'test-owner',profileScope,accountId:'test',seed:false});
+  t.after(() => app.close());
+  const second = '15550000002@s.whatsapp.net';
+  store.saveConversation(conversation(chat));
+  store.saveConversation(conversation(second));
+  for (const entry of [draft('first','stale'),{...draft('second','stale'),conversationId:second},
+    draft('pending','pending'),draft('handover','needs_owner')]) store.saveDraft(entry);
+  const post = (payload: object, auth = headers) => app.inject({method:'POST',url:'/v1/drafts/dismiss-stale',headers:auth,payload});
+  assert.equal((await post({requestId:'valid'},{...headers,authorization:''})).statusCode,401);
+  assert.equal((await post({requestId:'valid'},{...headers,'x-otherme-revision':'3'})).statusCode,409);
+  for (const input of [{},{requestId:''},{requestId:'x'.repeat(97)},{requestId:'valid',conversationId:chat}]) {
+    assert.equal((await post(input)).statusCode,422);
+  }
+  assert.equal(store.draft('test','first')?.state,'stale');
+  const input = {requestId:'x'.repeat(96)};
+  const dismissed = await post(input);
+  assert.equal(dismissed.statusCode,200);
+  assert.deepEqual(DismissAllDraftsResult.parse(dismissed.json()),{dismissedCount:2,draftIds:['first','second']});
+  assert.equal(store.draft('test','pending')?.state,'pending');
+  assert.equal(store.draft('test','handover')?.state,'needs_owner');
+  assert.deepEqual((await post(input)).json(),dismissed.json());
+  const conflict = await app.inject({method:'POST',url:path+'/drafts/dismiss-all',headers,payload:input});
+  assert.equal(conflict.statusCode,409);
+  assert.deepEqual(conflict.json(),{error:'request_id_conflict'});
+  assert.deepEqual((await post({requestId:'y'})).json(),{dismissedCount:0,draftIds:[]});
+});
+
 test('live mutation does not reserve a failed offline preflight', async t => {
   const store = new SqliteStore();store.saveConversation(conversation(chat));store.saveMessage(message('sent','outbound'));
   const app = createApp({store,token:'test-owner',profileScope,accountId:'test',whatsapp:{authDir:'unused-test-path'}});

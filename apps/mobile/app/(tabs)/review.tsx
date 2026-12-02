@@ -1,33 +1,172 @@
+import { useState, type ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
+import type { Conversation, Draft } from '@replybot/core/contracts';
 import { Page, EmptyConnection } from '../../components/ui';
 import { Avatar } from '../../components/avatar';
 import { DraftCard } from '../../components/draft-card';
 import { useApp } from '../../lib/app-state';
 import { useLocalDraftIds } from '../../lib/local-drafts';
+import { randomUUID } from '../../lib/uuid';
 import { fonts } from '../../lib/theme';
+
+function SectionHeader({ title, count, subtitle, action }: {
+  title: string; count: number; subtitle: string; action?: ReactNode;
+}) {
+  const { palette } = useApp();
+  return <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, paddingTop: 4 }}>
+    <View style={{ flex: 1, minWidth: 180, gap: 2 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <Text accessibilityRole="header" style={{ fontFamily: fonts.semibold, fontSize: 16, color: palette.text }}>{title}</Text>
+        <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border }}>
+          <Text style={{ fontFamily: fonts.medium, fontSize: 12, color: palette.muted }}>{count}</Text>
+        </View>
+      </View>
+      <Text style={{ fontFamily: fonts.regular, fontSize: 13, color: palette.muted }}>{subtitle}</Text>
+    </View>
+    {action}
+  </View>;
+}
+
 export default function Review() {
-  const { snapshot, palette, history } = useApp(); const router = useRouter();
-  const localDrafts=useLocalDraftIds();
+  const { snapshot, palette, history, client, status, refresh, reportError } = useApp();
+  const router = useRouter();
+  const localDraftIds = useLocalDraftIds();
+  const [clearingStale, setClearingStale] = useState(false);
+
   if (!snapshot) return <Page title="Review"><EmptyConnection/></Page>;
-  const drafts = snapshot.drafts.filter(d => ['pending','needs_owner','stale'].includes(d.state));
+
+  const resolveConversation = (conversationId: string): Conversation | undefined => {
+    const direct = snapshot.conversations.find(c => c.id === conversationId);
+    if (direct) return direct;
+    const group = snapshot.historyGroups?.find(g => g.id === conversationId || g.memberIds.includes(conversationId));
+    if (!group) return undefined;
+    return snapshot.conversations.find(c => c.id === group.id || group.memberIds.includes(c.id));
+  };
+
+  const seenLocal = new Set<string>();
+  const localItems = localDraftIds
+    .map(id => resolveConversation(id))
+    .filter((c): c is Conversation => {
+      if (!c || seenLocal.has(c.id)) return false;
+      seenLocal.add(c.id);
+      return true;
+    });
+
+  const attachConversation = (draft: Draft) => {
+    const conversation = resolveConversation(draft.conversationId);
+    return conversation ? { draft, conversation } : null;
+  };
+
+  const sortNewest = (a: { draft: Draft }, b: { draft: Draft }) => b.draft.createdAt - a.draft.createdAt;
+  const needsOwner = snapshot.drafts.filter(d => d.state === 'needs_owner').map(attachConversation).filter((item): item is { draft: Draft; conversation: Conversation } => Boolean(item)).sort(sortNewest);
+  const pending = snapshot.drafts.filter(d => d.state === 'pending').map(attachConversation).filter((item): item is { draft: Draft; conversation: Conversation } => Boolean(item)).sort(sortNewest);
+  const stale = snapshot.drafts.filter(d => d.state === 'stale').map(attachConversation).filter((item): item is { draft: Draft; conversation: Conversation } => Boolean(item)).sort(sortNewest);
+
+  const hasAny = needsOwner.length > 0 || pending.length > 0 || localItems.length > 0 || stale.length > 0;
+
+  const openChat = (id: string, draftId?: string) => {
+    void history.load(id).catch(() => {});
+    router.push({ pathname: '/conversation/[id]', params: draftId ? { id, draftId } : { id } });
+  };
+
+  const clearAllStale = async () => {
+    if (clearingStale || status !== 'online' || !stale.length) return;
+    setClearingStale(true);
+    try {
+      await client.dismissStaleDrafts(randomUUID());
+      await refresh();
+    } catch (error) {
+      reportError(error instanceof Error ? error.message : 'Could not clear outdated drafts.');
+    } finally {
+      setClearingStale(false);
+    }
+  };
+
+  const renderDraftRow = ({ draft, conversation }: { draft: Draft; conversation: Conversation }) => (
+    <View key={draft.id} style={{ gap: 10, paddingBottom: 16, borderBottomWidth: 1, borderColor: palette.border }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={'Open ' + conversation.name}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48 }}
+        onPress={() => openChat(conversation.id, draft.id)}
+      >
+        <Avatar name={conversation.name} size={38}/>
+        <Text numberOfLines={1} style={{ flex: 1, fontFamily: fonts.semibold, fontSize: 16, color: palette.text }}>
+          {conversation.name}
+        </Text>
+      </Pressable>
+      <DraftCard draft={draft}/>
+    </View>
+  );
+
   return <Page title="Review">
-    {!drafts.length && !localDrafts.length && <Text style={{ fontFamily: fonts.regular, color: palette.muted }}>No drafts need review.</Text>}
-    {localDrafts.map(id=>{
-      const c=snapshot.conversations.find(c=>c.id===id);if(!c)return null;
-      return <Pressable key={'local-'+id} accessibilityRole="button" onPress={()=>{void history.load(id).catch(()=>{});router.push({pathname:'/conversation/[id]',params:{id}});}} style={{paddingVertical:12,gap:12,flexDirection:'row',alignItems:'center',minHeight:76,borderBottomWidth:1,borderColor:palette.border}}>
-        <Avatar name={c.name}/><View style={{flex:1,gap:5}}><Text style={{fontFamily:fonts.semibold,color:palette.text,fontSize:16}}>{c.name}</Text>
-        <Text style={{fontFamily:fonts.medium,color:palette.accent,fontSize:13}}>Your draft</Text></View>
-      </Pressable>;
-    })}
-    {drafts.map(d => {
-      const c = snapshot.conversations.find(c => c.id === d.conversationId); if (!c) return null;
-      return <View key={d.id} style={{ gap: 12, paddingBottom: 16, borderBottomWidth: 1, borderColor: palette.border }}>
-        <Pressable accessibilityRole="button" accessibilityLabel={'Open '+c.name} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56 }} onPress={() => { void history.load(c.id).catch(() => {}); router.push({ pathname: '/conversation/[id]', params: { id: c.id, draftId:d.id } }); }}>
-          <Avatar name={c.name} size={40}/><Text style={{ flex: 1, fontFamily: fonts.semibold, fontSize: 17, color: palette.text }}>{c.name}</Text>
+    {!hasAny && <View style={{ paddingVertical: 24, gap: 6 }}>
+      <Text style={{ fontFamily: fonts.semibold, fontSize: 16, color: palette.text }}>All caught up</Text>
+      <Text style={{ fontFamily: fonts.regular, fontSize: 14, color: palette.muted }}>No drafts need review right now.</Text>
+    </View>}
+
+    {needsOwner.length > 0 && <View style={{ gap: 12 }}>
+      <SectionHeader
+        title="Needs you"
+        count={needsOwner.length}
+        subtitle="Conversations waiting for your input."
+      />
+      {needsOwner.map(renderDraftRow)}
+    </View>}
+
+    {(pending.length > 0 || localItems.length > 0) && <View style={{ gap: 12 }}>
+      <SectionHeader
+        title="Ready to send"
+        count={pending.length + localItems.length}
+        subtitle="AI suggestions and your unsent drafts."
+      />
+      {localItems.map(c => (
+        <Pressable
+          key={'local-' + c.id}
+          accessibilityRole="button"
+          accessibilityLabel={'Open draft for ' + c.name}
+          onPress={() => openChat(c.id)}
+          style={{ paddingVertical: 12, gap: 12, flexDirection: 'row', alignItems: 'center', minHeight: 68, borderBottomWidth: 1, borderColor: palette.border }}
+        >
+          <Avatar name={c.name} size={38}/>
+          <View style={{ flex: 1, gap: 3 }}>
+            <Text numberOfLines={1} style={{ fontFamily: fonts.semibold, color: palette.text, fontSize: 16 }}>{c.name}</Text>
+            <Text style={{ fontFamily: fonts.medium, color: palette.accent, fontSize: 13 }}>Your unsent draft</Text>
+          </View>
         </Pressable>
-        <DraftCard draft={d}/>
-      </View>;
-    })}
+      ))}
+      {pending.map(renderDraftRow)}
+    </View>}
+
+    {stale.length > 0 && <View style={{ gap: 12 }}>
+      <SectionHeader
+        title="Outdated drafts"
+        count={stale.length}
+        subtitle="The conversation moved on before these drafts were sent."
+        action={
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={'Clear all outdated drafts (' + stale.length + ')'}
+            disabled={clearingStale || status !== 'online'}
+            onPress={() => { void clearAllStale(); }}
+            style={state => ({
+              paddingHorizontal: 14,
+              paddingVertical: 8,
+              borderRadius: 999,
+              borderWidth: 1,
+              borderColor: palette.border,
+              backgroundColor: 'hovered' in state && Boolean(state.hovered) ? palette.border : palette.surface,
+              opacity: clearingStale || status !== 'online' ? 0.5 : 1,
+            })}
+          >
+            <Text style={{ fontFamily: fonts.semibold, fontSize: 13, color: palette.text }}>
+              {clearingStale ? 'Clearing…' : `Clear all outdated (${stale.length})`}
+            </Text>
+          </Pressable>
+        }
+      />
+      {stale.map(renderDraftRow)}
+    </View>}
   </Page>;
 }

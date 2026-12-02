@@ -33,6 +33,7 @@ const Revision = z.number().int().nonnegative();
 const RequestId = z.object({ requestId: z.string().min(1).max(96) }).strict();
 const ReleaseRequest = RequestId.extend({expectedRevision:Revision});
 export const DismissAllDraftsInput = RequestId;
+export const DismissStaleDraftsInput = RequestId;
 export const DismissAllDraftsResult = z.object({ dismissedCount: Revision, draftIds: z.array(z.string()) }).strict();
 export const DeleteMessageInput = RequestId;
 export const EditMessageInput = DeleteMessageInput.extend({ text: z.string().trim().min(1).max(4000) }).strict();

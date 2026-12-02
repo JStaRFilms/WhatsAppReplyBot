@@ -21,7 +21,7 @@ const raw = (id: string, remoteJid = chat, fromMe = false, seconds = now / 1000)
 });
 type Config = Parameters<typeof makeWASocket>[0];
 type Send = ReturnType<typeof makeWASocket>['sendMessage'];
-async function fixture(t: TestContext, sendMessage?: Send) {
+async function fixture(t: TestContext, sendMessage?: Send, open = true) {
   const auth = mkdtempSync(join(tmpdir(),'otherme-sync-'));
   writeFileSync(join(auth,'owner-identity.json'),JSON.stringify({owner}));
   const store = new SqliteStore();
@@ -45,9 +45,149 @@ async function fixture(t: TestContext, sendMessage?: Send) {
   const upsert = async (messages: WAMessage[], type = 'notify', requestId?: string) => {
     first.ev.emit('messages.upsert',{messages,type,requestId});await wait();
   };
-  first.ev.emit('connection.update',{connection:'open'});
+  if (open) first.ev.emit('connection.update',{connection:'open'});
   return {store,flow,adapter,incoming,sockets,upsert,wait,...first};
 }
+
+test('allows device and server stanzas while ingesting only normalized direct chats', async t => {
+  const f = await fixture(t);
+  const phoneDevice = chat.replace('@',':12@');
+  const lidDevice = lid.replace('@',':1@');
+  const group = '100-200@g.us', broadcast = '100@broadcast', newsletter = '100@newsletter';
+  for (const jid of [chat,phoneDevice,chat.replace('@',':0@'),lidDevice,'s.whatsapp.net','@s.whatsapp.net','0@s.whatsapp.net','server@c.us']) {
+    assert.equal(f.config.shouldIgnoreJid?.(jid),false,jid);
+  }
+  for (const jid of [group,broadcast,'status@broadcast',newsletter]) assert.equal(f.config.shouldIgnoreJid?.(jid),true,jid);
+  await f.upsert([raw('linked-contact',phoneDevice),raw('phone-echo',phoneDevice,true),raw('linked-lid',lidDevice),
+    raw('group',group),raw('broadcast',broadcast),raw('newsletter',newsletter),raw('system','s.whatsapp.net')]);
+  assert.deepEqual(f.store.conversations('a').map(c=>c.id).sort(),[chat,lid].sort());
+  assert.deepEqual(f.store.recentMessages('a',chat).map(m=>[m.transportId,m.authorship]),[
+    ['linked-contact','contact_written'],['phone-echo','owner_written'],
+  ]);
+  assert.equal(f.store.recentMessages('a',lid)[0]?.transportId,'linked-lid');
+  assert.deepEqual(f.incoming.map(m=>m.transportId),['linked-contact','linked-lid']);
+});
+
+test('pre-open events wait for verification and drain in arrival order as catch-up', async t => {
+  const f = await fixture(t,undefined,false);
+  f.flow.setContactNames({requestId:'names',expectedRevision:0,enabled:true});
+  const phoneDevice = chat.replace('@',':4@');
+  const lidDevice = lid.replace('@',':2@');
+  const historyPhone = foreign.replace('@',':3@');
+  const historyLid = '124:5@lid';
+  f.ev.emit('lid-mapping.update',{lid:lidDevice,pn:phoneDevice});
+  await f.upsert([raw('offline',lidDevice)],'append');
+  await f.upsert([raw('pre-open-notify',phoneDevice)]);
+  f.ev.emit('contacts.upsert',[{id:lidDevice,name:'Address book'}]);
+  f.ev.emit('messaging-history.set',{contacts:[{id:historyLid,phoneNumber:historyPhone,name:'History contact'}],messages:[raw('backfill',historyLid)]});
+  f.ev.emit('contacts.update',[{id:phoneDevice,name:'Updated address book'}]);
+  f.ev.emit('connection.update',{qr:'synthetic test QR'});
+  await f.wait();
+  assert.equal(f.adapter.snapshot().state,'qr');
+  assert.equal(f.store.waCanonical('a',lid),lid);
+  assert.deepEqual(f.store.conversations('a'),[]);
+  assert.deepEqual(f.store.contactNames('a',chat),[]);
+  f.ev.emit('connection.update',{connection:'open'});
+  await f.wait();
+  assert.equal(f.adapter.snapshot().state,'connected');
+  assert.equal(f.store.waCanonical('a',lid),chat);
+  assert.deepEqual(f.store.messages('a',lid),[]);
+  assert.deepEqual(f.store.recentMessages('a',chat).map(m=>[m.transportId,m.source]),[
+    ['offline','replay'],['pre-open-notify','replay'],
+  ]);
+  assert.equal(f.flow.conversation(chat).name,'Updated address book');
+  assert.equal(f.store.recentMessages('a',foreign)[0]?.source,'backfill');
+  assert.equal(f.flow.conversation(foreign).name,'History contact');
+  assert.deepEqual(f.store.unreadCounts('a'),{});
+  assert.equal(f.incoming.length,0);
+  await f.upsert([raw('live',phoneDevice)]);
+  assert.deepEqual(f.incoming.map(m=>m.transportId),['live']);
+});
+
+test('closed pre-open sockets cannot flush their data into a verified reconnect', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const f = await fixture(t,undefined,false);
+  await f.upsert([raw('closed-socket')],'append');
+  f.ev.emit('lid-mapping.update',{lid,pn:foreign});
+  f.ev.emit('connection.update',{connection:'close'});
+  t.mock.timers.tick(1000);await setImmediate();
+  const next = f.sockets.at(-1);assert.ok(next && next.ev !== f.ev);
+  next.ev.emit('messages.upsert',{messages:[raw('reconnect-append')],type:'append'});
+  f.ev.emit('connection.update',{connection:'open'});
+  await f.upsert([raw('late-old-event')]);
+  assert.deepEqual(f.store.conversations('a'),[]);
+  next.ev.emit('connection.update',{connection:'open'});
+  await f.wait();
+  assert.equal(f.store.waCanonical('a',lid),lid);
+  assert.deepEqual(f.store.recentMessages('a',chat).map(m=>[m.transportId,m.source]),[['reconnect-append','replay']]);
+  assert.deepEqual(f.incoming,[]);
+});
+
+test('pre-open data is discarded on missing or mismatched owner identity or local stop', async t => {
+  for (const cause of ['missing','mismatch','stop'] as const) await t.test(cause,async t => {
+    const f = await fixture(t,undefined,false);
+    f.ev.emit('lid-mapping.update',{lid,pn:chat});
+    f.ev.emit('contacts.upsert',[{id:chat,name:'Never stored'}]);
+    await f.upsert([raw('never-stored')],'append');
+    assert.deepEqual(f.store.conversations('a'),[]);
+    if (cause === 'stop') await f.adapter.stop();
+    else if (cause === 'mismatch') f.config.auth.creds.me = {id:foreign};
+    else delete f.config.auth.creds.me;
+    f.ev.emit('connection.update',{connection:'open'});
+    await f.wait();
+    assert.equal(f.adapter.snapshot().state,cause === 'stop' ? 'disconnected' : 'error');
+    assert.equal(f.store.waCanonical('a',lid),lid);
+    assert.deepEqual(f.store.contactNames('a',chat),[]);
+    assert.deepEqual(f.store.conversations('a'),[]);
+    assert.deepEqual(f.incoming,[]);
+  });
+});
+
+test('sync diagnostics emit only fixed labels, safe error metadata and batch counts', async t => {
+  const f = await fixture(t);
+  const warn = t.mock.method(console,'warn',() => {});
+  const error = t.mock.method(console,'error',() => {});
+  const info = t.mock.method(console,'info',() => {});
+  const privateValues = [chat,'123:7@lid','123-456@g.us','15556667777','+1 (555) 123-4567','Synthetic Contact',
+    'synthetic message body','https://example.test/secret','test-auth-token','test-signal-key'];
+  const privateText = privateValues.join(' ');
+  const secretError = Object.assign(new Error('Bad MAC: '+privateText),{name:privateText,code:privateText,output:{statusCode:500}});
+  const logger = f.config.logger?.child({jid:chat,key:Buffer.from(privateText)});
+  assert.ok(logger);
+  logger.debug(secretError,'failed to decrypt message');
+  logger.info(privateText);
+  logger.warn(privateText);
+  logger.error({err:secretError,key:Buffer.from(privateText),body:privateText},'failed to decrypt message');
+  logger.warn({contact:privateText},'unexpected error in \'processing offline message '+privateText+'\'');
+  assert.deepEqual(warn.mock.calls.map(call=>call.arguments),[
+    ['WhatsApp protocol.',{message:'[redacted]'}],['WhatsApp protocol.',{message:'Offline processing error'}],
+  ]);
+  assert.deepEqual(error.mock.calls[0]?.arguments,['WhatsApp protocol.',{
+    message:'failed to decrypt message',error:{name:'Error',code:500,message:'Bad MAC'},
+  }]);
+  assert.equal(info.mock.calls.length,0);
+
+  await f.upsert([{...raw('batch'),message:{conversation:privateText},pushName:'Synthetic Contact'},raw('group','123-456@g.us')],'append');
+  f.ev.emit('messaging-history.set',{contacts:[],messages:[raw('batch'),raw('history')]});
+  await f.wait();
+  await f.upsert([]);
+  assert.deepEqual(info.mock.calls.map(call=>call.arguments),[
+    ['WhatsApp sync.',{event:'upsert',type:'append',total:2,stored:1,skipped:1}],
+    ['WhatsApp sync.',{event:'history',total:2,stored:1,skipped:1}],
+  ]);
+
+  const failure = t.mock.method(f.flow,'observe',() => {
+    throw Object.assign(new TypeError(privateText),{code:'ERR_SQLITE_ERROR'});
+  });
+  await f.upsert([raw('throw')],privateText);
+  assert.deepEqual(error.mock.calls[1]?.arguments,['WhatsApp event error.',{name:'TypeError',code:'ERR_SQLITE_ERROR',message:'[redacted]'}]);
+  assert.deepEqual(info.mock.calls[2]?.arguments,['WhatsApp sync.',{event:'upsert',type:'unknown',total:1,stored:0,skipped:1}]);
+  failure.mock.restore();
+  await f.upsert([raw('after-error')],'append');
+  assert.ok(f.store.eventMessages('a',chat,'after-error').length);
+  const output = JSON.stringify([warn,error,info].flatMap(mock => mock.mock.calls.map(call=>call.arguments)));
+  for (const value of privateValues) assert.ok(!output.includes(value),value);
+});
 
 test('enables bounded Baileys recovery and ingests append, history and placeholder recovery without new unread or replies', async t => {
   const f = await fixture(t);

@@ -21,7 +21,7 @@ export function partialMessage(message: Message): boolean {
     && !message.media && !message.reaction && !message.observedReactions?.length && !message.statusReply;
 }
 export function automaticTrigger(message: Message): boolean {
-  return !partialMessage(message) && !message.contentRecovered && (!!message.text.trim() || message.media !== null);
+  return !message.deleted && !partialMessage(message) && !message.contentRecovered && (!!message.text.trim() || message.media !== null);
 }
 export function eventIdentity(message: Message, mediaIdentity: string|null): string {
   // Known arrival classes can differ for the same event; actor and unknown provenance cannot.

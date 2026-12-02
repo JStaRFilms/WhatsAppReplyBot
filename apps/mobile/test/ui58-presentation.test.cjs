@@ -49,13 +49,13 @@ test('ui58 shared outbox keeps exact actions, uncertainty and per-component stat
   assert.doesNotMatch(copy(tree),/queued|dispatching|accepted|Awaiting WhatsApp/);
 });
 function bubbleFixture() {
-  const h=hooks(),calls={select:[],quote:[]},component=load('components/message-bubble.tsx',{react:h.react,
+  const h=hooks(),calls={select:[],quote:[],edit:[],remove:[]},component=load('components/message-bubble.tsx',{react:h.react,
     'react-native':{View:'view',Text:'text',Pressable:'pressable',Platform:{OS:'web'},Animated:{Value:class{},View:'animated'},PanResponder:{create:()=>({panHandlers:{}})}},
-    'lucide-react-native':{Reply:'reply-icon',SmilePlus:'react-icon'},
+    'lucide-react-native':{Pencil:'edit-icon',Reply:'reply-icon',SmilePlus:'react-icon',Trash2:'delete-icon'},
     '../lib/app-state':{useApp:()=>({palette,snapshot:{demo:false}})},'../lib/theme':{fonts:{}},
     './audio-playback':{AudioPlayback:'audio'},'./media-attachment':{MediaAttachment:'media'},'./outgoing-status':{OutgoingStatus:'status'},
     '../lib/message-reactions':{groupMessageReactions:m=>m.reaction?[{emoji:m.reaction,actors:['You']}]:[]}});
-  const render=m=>h.render(()=>component.MessageBubble({message:{id:'m',direction:'outbound',authorship:'owner_written',occurredAt:10,...m},onSelect:msg=>calls.select.push(msg),onQuote:msg=>calls.quote.push(msg)}));
+  const render=m=>h.render(()=>component.MessageBubble({message:{id:'m',direction:'outbound',authorship:'owner_written',occurredAt:10,...m},onSelect:msg=>calls.select.push(msg),onQuote:msg=>calls.quote.push(msg),onEdit:msg=>calls.edit.push(msg),onDelete:msg=>calls.remove.push(msg)}));
   render.calls=calls;
   return render;
 }
@@ -79,6 +79,16 @@ test('ui58 bubbles put status beside time, suppress only replaced generic placeh
   replyBtn.props.onPress(); reactBtn.props.onPress();
   assert.equal(render.calls.quote.length,1);
   assert.equal(render.calls.select.length,1);
+  assert.equal(nodes(webMsg).some(n=>n.props?.accessibilityLabel==='Edit message'),false,'Inbound messages cannot be edited');
+  const ownMsg=render({direction:'outbound',text:'Editable text',editedAt:20});
+  assert.match(copy(ownMsg),/Edited ·/);
+  nodes(ownMsg).find(n=>n.props?.accessibilityLabel==='Edit message').props.onPress();
+  nodes(ownMsg).find(n=>n.props?.accessibilityLabel==='Delete message').props.onPress();
+  assert.equal(render.calls.edit.length,1);
+  assert.equal(render.calls.remove.length,1);
+  const deletedMsg=render({direction:'outbound',text:'',deleted:true});
+  assert.match(copy(deletedMsg),/This message was deleted/);
+  assert.equal(nodes(deletedMsg).some(n=>n.props?.accessibilityLabel==='Reply to message'),false);
 });
 test('ui58 draft source warning stays ordinary while editing/revision/approval gates and one outbox body remain intact',async()=>{
   const h=lifecycleHooks(),calls=[],response=deferred(),api=apiFixture(()=>assert.fail('No network'));

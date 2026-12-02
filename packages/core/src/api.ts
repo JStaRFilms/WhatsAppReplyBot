@@ -30,7 +30,14 @@ export type ProfileTransitionInput = z.infer<typeof ProfileTransitionInput>;
 export const ProfileTransitionResult = z.object({ operation: ProfileOperation }).strict();
 export type ProfileTransitionResult = z.infer<typeof ProfileTransitionResult>;
 const Revision = z.number().int().nonnegative();
-const ReleaseRequest = z.object({ requestId: z.string().min(1).max(96), expectedRevision: Revision });
+const RequestId = z.object({ requestId: z.string().min(1).max(96) }).strict();
+const ReleaseRequest = RequestId.extend({expectedRevision:Revision});
+export const DismissAllDraftsInput = RequestId;
+export const DismissAllDraftsResult = z.object({ dismissedCount: Revision, draftIds: z.array(z.string()) }).strict();
+export const DeleteMessageInput = RequestId;
+export const EditMessageInput = DeleteMessageInput.extend({ text: z.string().trim().min(1).max(4000) }).strict();
+export const MessageMutationResult = z.object({ state: z.enum(['accepted','unknown']), simulated: z.boolean(), messageId: z.string() }).strict();
+export type MessageMutationResult = z.infer<typeof MessageMutationResult>;
 const plainText = (points: number, bytes: number) => z.string().refine(text =>
   [...text].length <= points && new TextEncoder().encode(text).length <= bytes
   && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ud800-\udfff]/u.test(text), 'Invalid plain text');

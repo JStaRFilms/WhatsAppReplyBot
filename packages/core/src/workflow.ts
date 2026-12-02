@@ -7,7 +7,10 @@ import { buildContext } from './context.ts';
 import { partialMessage, automaticTrigger } from './history.ts';
 import { held, OWNER_COOLDOWN, pauseState } from './pause.ts';
 import { SqliteStore, type HistoryRead } from './store.ts';
-import { OwnerInstructions, OwnerInstructionsInput, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult } from './api.ts';
+import { OwnerInstructions, OwnerInstructionsInput, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult, DismissAllDraftsResult, EditMessageInput, MessageMutationResult } from './api.ts';
+
+export type MessageMutation = { kind: 'edit'; text: string } | { kind: 'delete' };
+const reactionClockSkewMs = 2 * 60 * 1000;
 
 export type TransportResult = { state: 'accepted'; transportId: string } | { state: 'failed' | 'unknown' };
 export interface DispatchOptions {
@@ -31,8 +34,9 @@ function outboxState(components: Component[]): Outbox['state'] {
 export class Workflow {
   private suspended = false;
   private readonly lanes = new Map<string, Promise<void>>();
+  private activeMutations = 0;
   hasActiveHandoff(): boolean {
-    return this.store.outboxes(this.accountId).some(o => o.components.some(p => p.state === 'dispatching'));
+    return this.activeMutations > 0 || this.store.outboxes(this.accountId).some(o => o.components.some(p => p.state === 'dispatching'));
   }
   async drain(): Promise<void> { await Promise.allSettled(this.lanes.values()); }
   suspendAccount(freeze = true): void {
@@ -209,15 +213,30 @@ export class Workflow {
       const source = this.store.historySource(this.accountId,c.id,targetMessageId,this.clock());
       const target = source?.message;
       if (!target || source.state !== 'available') throw new DomainError('invalid_reaction_target',422);
-      const known = this.store.outboxes(this.accountId,c.id).find(o => o.components.some(p => p.kind === 'reaction' && p.transportId === observation.transportId && p.reaction?.targetMessageId === target.id));
+      const group = this.store.historyGroup(this.accountId,c.id);
+      const accountReactions = verifiedOwner ? group.memberIds.flatMap(id => this.store.outboxes(this.accountId,id))
+        .flatMap(o => o.components.filter(p => p.kind === 'reaction' && p.reaction && source.candidateIds.includes(p.reaction.targetMessageId))
+          .map(part => ({part,origin:o.origin}))) : [];
+      const known = accountReactions.find(r => r.part.transportId === observation.transportId);
       observation.actor = known ? known.origin === 'owner_manual' ? 'owner' : 'assistant'
         : verifiedOwner ? 'owner' : observation.actor === 'contact' ? 'contact' : 'unknown';
-      if (observation.actor === 'owner' || observation.actor === 'assistant') observation.actorId = 'account';
+      if (verifiedOwner) observation.actorId = 'account';
       const observations = target.observedReactions ?? [];
-      const sameActor=(r:ReactionObservation)=>observation.actorId==='account' ? r.actor==='owner' || r.actor==='assistant' : r.actorId===observation.actorId;
-      const previous=observations.filter(sameActor).sort((a,b)=>a.occurredAt-b.occurredAt).at(-1);
-      if (previous && (previous.occurredAt > observation.occurredAt || previous.transportId === observation.transportId
-        && previous.emoji === observation.emoji && (previous.source === 'live' || observation.source !== 'live'))) return false;
+      const sameActor = (r: ReactionObservation) => verifiedOwner ? r.actor === 'owner' || r.actor === 'assistant'
+        : r.actor === observation.actor && (r.actorId === observation.actorId
+          || r.actor === 'contact' && this.store.waCanonical(this.accountId,r.actorId) === observation.actorId);
+      const previous = observations.filter(sameActor).sort((a,b) => a.occurredAt-b.occurredAt).at(-1);
+      if (previous) {
+        const sameEvent = previous.transportId === observation.transportId;
+        if (sameEvent && (previous.emoji !== observation.emoji || !previous.localTimestamp
+          && (previous.source === 'live' || observation.source !== 'live'))) return false;
+        // A delayed echo of an already accepted local send cannot replace a newer phone action.
+        if (!sameEvent && known?.part.state === 'accepted') return false;
+        const localClock = previous.localTimestamp || accountReactions.some(r => r.part.state === 'accepted' && r.part.transportId === previous.transportId);
+        const tolerateSkew = localClock && (observation.source === 'live' || observation.source === 'unknown')
+          && previous.occurredAt - observation.occurredAt <= reactionClockSkewMs;
+        if (!sameEvent && previous.occurredAt > observation.occurredAt && !tolerateSkew) return false;
+      }
       this.store.saveMessage({...target,reaction:observation.emoji,
         observedReactions:[...observations.filter(r => !sameActor(r)),observation]});
       if (observation.source === 'live' && observation.actor !== 'assistant' && !known) {
@@ -313,13 +332,16 @@ export class Workflow {
       return {settings};
     });
   }
-  observeContactNames(conversationId: string, names: Partial<Record<'wa_saved'|'wa_notify'|'wa_verified', string|null>>): void {
+  observeContactNames(conversationId: string, names: Partial<Record<'wa_saved'|'wa_notify'|'wa_verified', string|null>>, fallbackOnly = false): void {
     this.store.transaction(() => {
       const c = this.store.conversation(this.accountId,conversationId);
-      if (!c || c.kind !== 'direct' || !/^\d+@s\.whatsapp\.net$/.test(c.id) || this.store.waCanonical(this.accountId,c.id) !== c.id) return;
+      if (!c || this.store.waCanonical(this.accountId,c.id) !== c.id
+        || !(c.kind === 'direct' && /^\d+@s\.whatsapp\.net$/.test(c.id) || c.kind === 'unknown' && /^\d+@lid$/.test(c.id))) return;
+      const enabled = this.store.contactNameSettings(this.accountId).enabled;
+      const existing = fallbackOnly ? this.store.contactNames(this.accountId,c.id) : [];
       for (const source of ['wa_saved','wa_notify','wa_verified'] as const) {
         const name = names[source];
-        if (name === undefined || source === 'wa_saved' && !this.store.contactNameSettings(this.accountId).enabled) continue;
+        if (name === undefined || source === 'wa_saved' && !enabled || fallbackOnly && (!name || existing.some(row => row.source === source))) continue;
         if (name && !ContactNamesImportInput.shape.entries.element.shape.name.safeParse(name).success) continue;
         this.store.saveContactName(this.accountId,c.id,source,name ?? '',this.clock());
       }
@@ -443,7 +465,7 @@ export class Workflow {
     const messages = this.store.recentMessages(this.accountId,c.id,100,this.clock());
     const last = messages.at(-1);
     const pause = pauseState(c);
-    pause.catchUpMessageId = last?.direction === 'inbound' && last.source === 'live' && automaticTrigger(last) && !this.store.drafts(this.accountId,c.id).some(d => d.triggerMessageId === last.id && d.state === 'pending') ? last.id : null;
+    pause.catchUpMessageId = last?.direction === 'inbound' && last.source === 'live' && last.editedAt === undefined && automaticTrigger(last) && !this.store.drafts(this.accountId,c.id).some(d => d.triggerMessageId === last.id && d.state === 'pending') ? last.id : null;
     this.store.saveConversation({ ...c,pause });
   }
   expirePauses(): { conversationId: string; messageId: string; workflowVersion:number }[] {
@@ -489,24 +511,57 @@ export class Workflow {
       return true;
     });
   }
+  observeEdit(conversationId: string, transportId: string, text: string, editedAt: number, fromMe?: boolean | null): boolean {
+    return this.store.transaction(() => this.applyEdit(conversationId,transportId,text,editedAt,fromMe));
+  }
+  private applyEdit(conversationId: string, transportId: string, text: string, editedAt: number, fromMe?: boolean | null): boolean {
+    const copies = this.store.eventMessages(this.accountId,conversationId,transportId);
+    const first = copies[0];
+    if (!first || this.store.historySource(this.accountId,conversationId,first.id,this.clock())?.state !== 'available'
+      || copies.some(m => m.media || m.statusReply || fromMe != null && (m.direction === 'outbound') !== fromMe
+        || m.editedAt !== undefined && editedAt <= m.editedAt)) return false;
+    for (const m of copies) {
+      this.store.saveMessage({...m,text,editedAt,contentState:'complete',
+        ...(partialMessage(m) ? {contentRecovered:true} : {}),
+        authorship:m.authorship === 'assistant_written' ? 'owner_edited_assistant' : m.authorship});
+    }
+    for (const id of this.store.historyGroup(this.accountId,conversationId).memberIds) {
+      const c = this.conversation(id);
+      const pause = pauseState(c);
+      if (copies.some(m => m.id === pause.catchUpMessageId)) pause.catchUpMessageId = null;
+      this.invalidatePhysical({...c,pause},false,true);
+    }
+    return true;
+  }
   restrictSource(conversationId:string,transportId:string,restriction:'deleted'|'conflict'|'view_once'|'expiry',expiresAt?:number):void {
-    this.store.transaction(()=>{
-      const group=this.store.historyGroup(this.accountId,conversationId);
-      for(const id of group.memberIds){
-        const payload=this.store.waMessage(this.accountId,id,transportId);
-        if(restriction==='deleted')this.store.saveWaMessage(this.accountId,id,transportId,JSON.stringify({deleted:true}));
-        else {
-          const value=payload ? z.record(z.string(),z.unknown()).parse(JSON.parse(payload)) : {};
-          const marker=restriction==='conflict' ? {historyConflict:true} : restriction==='view_once' ? {historyViewOnce:true}
-            : {historyExpiresAt:Math.min(typeof value.historyExpiresAt==='number'?value.historyExpiresAt:Infinity,expiresAt ?? 0)};
-          this.store.saveWaMessage(this.accountId,id,transportId,JSON.stringify({...value,...marker}));
-        }
-      }
-      if(restriction==='deleted')for(const m of this.store.eventMessages(this.accountId,conversationId,transportId))
-        this.store.saveMessage({...m,text:'[Message deleted]',media:null,reaction:null,observedReactions:[]});
-      this.store.bumpHistory(this.accountId,conversationId,true);
-      for(const id of group.memberIds)this.invalidatePhysical(this.conversation(id),false,true);
-    });
+    this.store.transaction(() => this.applyRestriction(conversationId,transportId,restriction,expiresAt));
+  }
+  private applyRestriction(conversationId:string,transportId:string,restriction:'deleted'|'conflict'|'view_once'|'expiry',expiresAt?:number):void {
+    const group=this.store.historyGroup(this.accountId,conversationId);
+    const copies = this.store.eventMessages(this.accountId,conversationId,transportId);
+    const tombstone = JSON.stringify({deleted:true});
+    let changed = false;
+    for(const id of group.memberIds){
+      const payload=this.store.waMessage(this.accountId,id,transportId);
+      const value=payload ? z.record(z.string(),z.unknown()).parse(JSON.parse(payload)) : {};
+      if (value.deleted === true) continue;
+      const next = restriction==='deleted' ? tombstone : JSON.stringify({...value,
+        ...(restriction==='conflict' ? {historyConflict:true} : restriction==='view_once' ? {historyViewOnce:true}
+          : {historyExpiresAt:Math.min(typeof value.historyExpiresAt==='number'?value.historyExpiresAt:Infinity,expiresAt ?? 0)})});
+      if (next === payload) continue;
+      this.store.saveWaMessage(this.accountId,id,transportId,next); changed = true;
+    }
+    if (restriction === 'deleted') for (const m of copies) {
+      if (m.deleted) continue;
+      this.store.saveMessage({...m,deleted:true,text:'[Message deleted]',media:null,reaction:null,observedReactions:[],quotedMessageId:null});
+      changed = true;
+    }
+    if (!changed) return;
+    this.store.bumpHistory(this.accountId,conversationId,true);
+    for(const id of group.memberIds){
+      const c = this.store.conversation(this.accountId,id);
+      if (c) this.invalidatePhysical(c,false,true);
+    }
   }
   recoverMessage(conversationId: string, input: Message, rawPayload?: string): boolean {
     return this.store.transaction(() => {
@@ -598,6 +653,80 @@ export class Workflow {
       const draft = this.store.draft(this.accountId, id);
       if (!draft) throw new DomainError('draft_not_found', 404);
       const next: Draft = { ...draft, state: 'dismissed' }; this.store.saveDraft(next); return next;
+    });
+  }
+  dismissAllDrafts(conversationId: string, requestId: string): z.infer<typeof DismissAllDraftsResult> {
+    return this.request(requestId,{operation:'dismiss-all-drafts',conversationId},DismissAllDraftsResult,() => {
+      this.conversation(conversationId);
+      const draftIds: string[] = [];
+      for (const id of this.store.historyGroup(this.accountId,conversationId).memberIds) {
+        for (const draft of this.store.drafts(this.accountId,id)) {
+          if (draft.state !== 'pending' && draft.state !== 'stale') continue;
+          this.store.saveDraft({...draft,state:'dismissed'});
+          draftIds.push(draft.id);
+        }
+      }
+      return {dismissedCount:draftIds.length,draftIds};
+    });
+  }
+  async mutateOwnerMessage(conversationId: string, messageId: string, input: MessageMutation, requestId: string,
+    prepare?: (target: Message, mutation: MessageMutation) => () => Promise<number | null>): Promise<MessageMutationResult> {
+    const mutation = input.kind === 'edit' ? {kind:input.kind,text:EditMessageInput.shape.text.parse(input.text)} : input;
+    if (!requestId || requestId.length > 128) throw new DomainError('invalid_request_id',422);
+    const payloadHash = hash({operation:'message-mutation',conversationId,messageId,mutation});
+    return this.inLane(conversationId, async () => {
+      if (this.suspended) throw new DomainError('profile_transition_in_progress');
+      const saved = this.store.request(this.accountId,requestId);
+      if (saved) {
+        if (saved.hash !== payloadHash) throw new DomainError('request_id_conflict');
+        return MessageMutationResult.parse(saved.result);
+      }
+      const c = this.conversation(conversationId);
+      this.assertFreshAction(c.id);
+      if (c.kind !== 'direct') throw new DomainError('unverified_chat_identity',403);
+      const source = this.store.historySource(this.accountId,c.id,messageId,this.clock());
+      if (!source) throw new DomainError('message_not_found',404);
+      const target = source.message;
+      if (source.state !== 'available' || target.direction !== 'outbound' || target.authorship === 'unknown'
+        || mutation.kind === 'edit' && (target.media || target.statusReply || !target.text.trim() || partialMessage(target)))
+        throw new DomainError('invalid_message_target',422);
+      const handoff = prepare?.(target,mutation);
+      const result: MessageMutationResult = {state:'unknown',simulated:!prepare,messageId:target.id};
+      const accept = (at: number) => {
+        if (mutation.kind === 'delete') this.applyRestriction(c.id,target.transportId,'deleted');
+        else {
+          const current = this.store.historySource(this.accountId,c.id,target.id,this.clock());
+          // A phone edit or revoke observed during the send wins over a late local completion.
+          if (current?.state === 'available' && (current.message.editedAt === target.editedAt || current.message.text === mutation.text)) {
+            this.applyEdit(c.id,target.transportId,mutation.text,Math.max(at,target.occurredAt,(target.editedAt ?? -1)+1),true);
+            const chat = this.conversation(c.id);
+            const pause = pauseState(chat);
+            if (!chat.pause) pause.indefinite = false;
+            pause.until = Math.max(pause.until ?? 0,this.clock()+OWNER_COOLDOWN);
+            pause.catchUpMessageId = null;
+            this.store.saveConversation({...chat,control:'manual',pause});
+          }
+        }
+        result.state = 'accepted';
+      };
+      if (!handoff) return this.store.transaction(() => {
+        accept(this.clock());
+        this.store.saveRequest(this.accountId,requestId,payloadHash,result);
+        return result;
+      });
+      // Persist the uncertainty before calling WhatsApp. A crash or retry of the
+      // same request cannot turn an unknown outcome into another send.
+      this.store.saveRequest(this.accountId,requestId,payloadHash,result);
+      this.activeMutations++;
+      try {
+        let at: number | null;
+        try { at = await handoff(); } catch { at = null; }
+        if (at !== null) this.store.transaction(() => {
+          accept(at);
+          this.store.updateRequestResult(this.accountId,requestId,result);
+        });
+        return result;
+      } finally { this.activeMutations--; }
     });
   }
   propose(conversationId: string, input: ProposalInput, requestId: string): Proposal {
@@ -775,9 +904,12 @@ export class Workflow {
   async dispatch(id: string, handoff: (component: Component) => Promise<TransportResult>, options: DispatchOptions = {}): Promise<Outbox> {
     const outbox = this.store.outbox(this.accountId, id);
     if (!outbox) throw new DomainError('outbox_not_found', 404);
-    const key = this.store.historyGroup(this.accountId,outbox.conversationId).id;
+    return this.inLane(outbox.conversationId,() => this.dispatchInLane(id, handoff, options));
+  }
+  private async inLane<T>(conversationId: string, work: () => Promise<T>): Promise<T> {
+    const key = this.store.historyGroup(this.accountId,conversationId).id;
     const previous = this.lanes.get(key) ?? Promise.resolve();
-    const run = previous.then(() => this.dispatchInLane(id, handoff, options));
+    const run = previous.then(work);
     const settled = run.then(() => {}, () => {}); this.lanes.set(key, settled);
     try { return await run; } finally { if (this.lanes.get(key) === settled) this.lanes.delete(key); }
   }
@@ -846,17 +978,19 @@ export class Workflow {
               const messageId=randomUUID();
               this.store.saveMessage({ id: messageId, accountId: this.accountId, conversationId: outbox.conversationId,
                 transportId: result.transportId, direction: 'outbound', authorship: outbox.authoredAs, text: deleted ? '[Message deleted]' : component.text ?? '',
+                ...(deleted ? {deleted:true} : {}),
                 occurredAt: this.clock(), source: 'live', quotedMessageId: component.quotedMessageId !== undefined ? component.quotedMessageId : outbox.quotedMessageId,
                 statusReply: false, statusContext: null, media: !deleted && audio ? {kind:'audio',access:'available',fixture:null,description:'Owner voice note',viewOnce:false,expiresAt:null,mime:audio.mime,duration:audio.duration} : !deleted && upload ? {kind:'image',access:'available',fixture:null,
                   description:'Owner image',viewOnce:false,expiresAt:null,mime:upload.mime,width:upload.width,height:upload.height} : null, reaction: null });
             } else if (component.reaction) {
               const target = this.store.historySource(this.accountId,outbox.conversationId,component.reaction.targetMessageId,this.clock())?.message;
               const currentReaction=target?.observedReactions?.filter(r=>r.actor==='owner' || r.actor==='assistant').at(-1);
-              if(target && (!currentReaction || currentReaction.transportId===reactionBefore || currentReaction.transportId===result.transportId)) {
+              if(target && currentReaction?.transportId !== result.transportId && (!currentReaction || currentReaction.transportId===reactionBefore)) {
                 const actor = outbox.origin === 'owner_manual' ? 'owner' : 'assistant';
-                this.store.saveMessage({ ...target, reaction:component.reaction.emoji,
+                const emoji = component.reaction.emoji || null;
+                this.store.saveMessage({ ...target, reaction:emoji,
                   observedReactions:[...(target.observedReactions ?? []).filter(r => r.actor!=='owner' && r.actor!=='assistant'),
-                    {actor,actorId:'account',transportId:result.transportId,emoji:component.reaction.emoji,occurredAt:handoffAt,source:'live'}] });
+                    {actor,actorId:'account',transportId:result.transportId,emoji,occurredAt:handoffAt,source:'live',localTimestamp:true}] });
               }
             }
           } else for (const pending of outbox.components) if (pending.state === 'queued') this.release(outbox, pending, 'cancelled');

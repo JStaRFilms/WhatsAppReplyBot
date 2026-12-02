@@ -40,6 +40,7 @@ export const ReactionObservation = z.object({
   actor: z.enum(['owner', 'assistant', 'contact', 'unknown']), actorId: z.string().min(1),
   transportId: z.string().min(1), emoji: z.string().max(64).nullable(),
   occurredAt: z.number().nonnegative(), source: z.enum(['live', 'backfill', 'replay', 'unknown']),
+  localTimestamp: z.literal(true).optional(),
 });
 export type ReactionObservation = z.infer<typeof ReactionObservation>;
 export const ImageUpload = z.object({
@@ -69,6 +70,7 @@ export const Message = z.object({
   contentState: z.enum(['partial', 'complete']).optional(), contentRecovered: z.boolean().optional(),
   authorship: z.enum(['owner_written', 'assistant_written', 'owner_edited_assistant', 'contact_written', 'unknown']),
   text: z.string().max(100_000), occurredAt: z.number(),
+  editedAt: z.number().nonnegative().optional(), deleted: z.literal(true).optional(),
   source: z.enum(['live', 'backfill', 'replay', 'unknown']),
   quotedMessageId: z.string().nullable(), statusReply: z.boolean(), statusContext: z.string().max(2000).nullable(),
   media: Media.nullable(), reaction: z.string().nullable(), observedReactions: z.array(ReactionObservation).optional(),
@@ -108,7 +110,10 @@ export const OwnerAudioAction = z.object({
   kind:z.literal('audio'),uploadId:z.string().uuid(),reason:Reason,
 }).strict();
 export type OwnerAudioAction = z.infer<typeof OwnerAudioAction>;
-export const OwnerAction = z.union([Action, OwnerImageAction, OwnerAudioAction]);
+const OwnerReactionRemoval = z.object({ kind: z.literal('reaction'), reason: Reason,
+  reaction: Reaction.extend({ emoji: z.literal('') }),
+}).strict();
+export const OwnerAction = z.union([Action, OwnerImageAction, OwnerAudioAction, OwnerReactionRemoval]);
 export type OwnerAction = z.infer<typeof OwnerAction>;
 export const Draft = z.object({
   id: z.string(), accountId: z.string(), conversationId: z.string(), triggerMessageId: z.string(),
@@ -125,7 +130,7 @@ export const Grant = z.object({
 export type Grant = z.infer<typeof Grant>;
 export const Component = z.object({
   id: z.string(), kind: z.enum(['text', 'reaction', 'image', 'audio']), text: z.string().nullable(), uploadId: z.string().uuid().optional(),
-  reaction: Reaction.nullable(),
+  reaction: Reaction.extend({ emoji: z.union([SingleEmoji, z.literal('')]) }).nullable(),
   quotedMessageId: z.string().min(1).nullable().optional(),
   delayAfterPreviousMs: z.number().int().nonnegative().optional(), dueAt: z.number().nonnegative().nullable().optional(),
   state: z.enum(['queued', 'dispatching', 'accepted', 'cancelled', 'unknown', 'failed']),

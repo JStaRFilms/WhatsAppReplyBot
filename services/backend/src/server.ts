@@ -3,7 +3,7 @@ import cors from '@fastify/cors';
 import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Action, OwnerAction, DomainError, Workflow, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
-import { MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContactNamesInput, ContactNamesImportInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
+import { MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
 import { ProfileRegistry, bounded } from './profiles.ts';
 import { assistantTurn, attention } from './assistant.ts';
 import { draftGenerator, type RemoteModel } from './draft-model.ts';
@@ -21,6 +21,7 @@ import { PcQrDisplay, type PcDisplayIntent } from './pc-display.ts';
 
 const Request = z.object({ requestId: z.string().min(1).max(96) });
 const Id = z.object({ id: z.string().min(1).max(128) });
+const MessageParams = Id.extend({ messageId: z.string().min(1).max(256) });
 const localOrigin = (origin: string) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
 export function createApp(options: { store: SqliteStore; token: string; accountId?: string; profileScope?: ProfileScope;
   profiles?: { registry: ProfileRegistry; onQuiesced?: (operation: ProfileOperation) => Promise<void>; activation?: boolean; drainTimeoutMs?: number };
@@ -377,6 +378,23 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     if(!retired)ready();
     const queued = flow.manualSend(id, body.action, body.requestId, body.quotedMessageId);
     return { simulated: !whatsapp, outbox: retired ? queued : await dispatch(queued.id) };
+  });
+  app.post('/v1/conversations/:id/messages/:messageId/edit', async request => {
+    const {id,messageId} = MessageParams.parse(request.params);
+    const {requestId,text} = EditMessageInput.parse(request.body);
+    return flow.mutateOwnerMessage(id,messageId,{kind:'edit',text},requestId,whatsapp
+      ? (target,mutation) => whatsapp.prepareMutation(id,target,mutation) : undefined);
+  });
+  app.post('/v1/conversations/:id/messages/:messageId/delete', async request => {
+    const {id,messageId} = MessageParams.parse(request.params);
+    const {requestId} = DeleteMessageInput.parse(request.body);
+    return flow.mutateOwnerMessage(id,messageId,{kind:'delete'},requestId,whatsapp
+      ? (target,mutation) => whatsapp.prepareMutation(id,target,mutation) : undefined);
+  });
+  app.post('/v1/conversations/:id/drafts/dismiss-all', async request => {
+    const {id} = Id.parse(request.params);
+    const {requestId} = DismissAllDraftsInput.parse(request.body);
+    return flow.dismissAllDrafts(id,requestId);
   });
   app.post('/v1/conversations/:id/draft', async request => {
     const { id } = Id.parse(request.params); const body = Request.strict().parse(request.body);

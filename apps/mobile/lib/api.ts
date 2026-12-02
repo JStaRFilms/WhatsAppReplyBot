@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { randomUUID } from './uuid';
 import { Conversation, Draft, Outbox, Message, ImageUpload, AudioUpload } from '@replybot/core/contracts';
-import { ProfileScope, ProfileOperation, SessionDiscovery, MediaSource, type MediaVariant } from '@replybot/core/api';
+import { ProfileScope, ProfileOperation, SessionDiscovery, MediaSource, DismissAllDraftsResult, MessageMutationResult, type MediaVariant } from '@replybot/core/api';
 export const PauseResult = z.object({ acknowledged: z.literal(true), conversation: Conversation });
 export const DecisionResult = z.object({ draft: Draft.nullable().optional(), outbox: Outbox.nullable().optional(), simulated: z.boolean().optional() });
 export const SendResult = z.object({ simulated: z.boolean(), outbox: Outbox });
@@ -37,6 +37,10 @@ const labels: Record<string, string> = {
   profile_transition_in_progress: 'An account change is still in progress. No action was retried.',
   launcher_restart_required: 'Start the service with the Otherme launcher before changing accounts.',
   profile_busy: 'A send is still in progress. Wait for its outcome before changing accounts.',
+  message_not_found: 'That message is no longer available.',
+  invalid_message_target: 'Only your own non-deleted text messages can be edited, and only your own messages can be deleted.',
+  whatsapp_message_key_unavailable: 'This message does not have a stored WhatsApp key for editing or deleting.',
+  request_id_conflict: 'That request conflicted with an earlier action. Refresh and try again.',
 };
 export class ApiError extends Error {
   constructor(readonly code: string) { super(labels[code] ?? code.replaceAll('_',' ')); }
@@ -219,6 +223,15 @@ export class ApiClient {
   }
   async mediaSource(conversationId:string,messageId:string,variant:MediaVariant,signal?:AbortSignal):Promise<MediaSource> {
     return this.request('/v1/conversations/'+encodeURIComponent(conversationId)+'/media/'+encodeURIComponent(messageId)+'/source?variant='+variant,MediaSource,undefined,signal);
+  }
+  dismissAllDrafts(conversationId:string,requestId:string) {
+    return this.request('/v1/conversations/'+encodeURIComponent(conversationId)+'/drafts/dismiss-all',DismissAllDraftsResult,{requestId});
+  }
+  editMessage(conversationId:string,messageId:string,text:string,requestId:string) {
+    return this.request('/v1/conversations/'+encodeURIComponent(conversationId)+'/messages/'+encodeURIComponent(messageId)+'/edit',MessageMutationResult,{requestId,text});
+  }
+  deleteMessage(conversationId:string,messageId:string,requestId:string) {
+    return this.request('/v1/conversations/'+encodeURIComponent(conversationId)+'/messages/'+encodeURIComponent(messageId)+'/delete',MessageMutationResult,{requestId});
   }
   async mediaContent(source:MediaSource,signal:AbortSignal):Promise<{mime:string;bytes:Uint8Array<ArrayBuffer>}> {
     this.requireScope();

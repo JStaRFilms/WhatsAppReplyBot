@@ -72,9 +72,10 @@ function projectReaction(message: Message, feedback: ReactionFeedback | undefine
     || ['failed','cancelled'].includes(feedback.state)) return message;
   const observations = message.observedReactions ?? [];
   if (observations.some(observation => observation.transportId === feedback.transportId
-    || feedback.state === 'accepted' && (observation.actor === 'owner' || observation.actor === 'assistant') && observation.occurredAt >= feedback.createdAt)) return message;
+    || feedback.state === 'accepted' && (observation.actor === 'owner' || observation.actor === 'assistant')
+      && (observation.occurredAt >= feedback.createdAt || observation.source === 'live' && observation.transportId !== feedback.transportId))) return message;
   return { ...message, observedReactions: [...observations.filter(observation => observation.actor !== 'owner' && observation.actor !== 'assistant'), {
-    actor: feedback.actor, actorId: message.accountId, transportId: 'local-reaction:'+feedback.id, emoji: feedback.emoji,
+    actor: feedback.actor, actorId: message.accountId, transportId: 'local-reaction:'+feedback.id, emoji: feedback.emoji || null,
     occurredAt: feedback.createdAt, source: 'unknown',
   }] };
 }
@@ -137,9 +138,16 @@ export default function ConversationScreen() {
   const composerState=useRef<{id:string;hasText:boolean} | null>(null);
   const [composerRetry,setComposerRetry]=useState(0);
   const [quote, setQuote] = useState<Message | null>(null); const [selected, setSelected] = useState<Message | null>(null);
+  const [selectedMode, setSelectedMode] = useState<'actions' | 'edit' | 'delete'>('actions');
+  const [editDraftText, setEditDraftText] = useState('');
+  const [mutating, setMutating] = useState(false);
+  const [mutationError, setMutationError] = useState<string | null>(null);
+  const [dismissingAll, setDismissingAll] = useState(false);
   const selectedGesture=useRef(0);
   const quoteFocusRevision=useRef<number | null>(null);
-  const selectMessage=(message:Message)=>{selectedGesture.current++;changeSelected(message);};
+  const selectMessage=(message:Message)=>{selectedGesture.current++;setSelectedMode('actions');setMutationError(null);setReactionPicker(false);changeSelected(message);};
+  const openEditMessage=(message:Message)=>{selectedGesture.current++;setSelectedMode('edit');setEditDraftText(message.text);setMutationError(null);setReactionPicker(false);changeSelected(message);};
+  const openDeleteMessage=(message:Message)=>{selectedGesture.current++;setSelectedMode('delete');setMutationError(null);setReactionPicker(false);changeSelected(message);};
   const composeRevision=useRef(0);
   const composeScope=useRef({id,client});
   if(composeScope.current.id!==id || composeScope.current.client!==client){composeScope.current={id,client};composeRevision.current++;}
@@ -175,7 +183,7 @@ export default function ConversationScreen() {
     dialogScope[kind]=open;dialogScope.revision++;cancelViewed();setDialogChange(value=>value+1);
   },[dialogScope,cancelViewed]);
   const pauseDialogVisibility=useCallback((open:boolean)=>setDialogVisible('pause',open),[setDialogVisible]);
-  const changeSelected=(message:Message | null)=>{setDialogVisible('reaction',message!==null);setSelected(message);};
+  const changeSelected=(message:Message | null)=>{setDialogVisible('reaction',message!==null);setSelected(message);if(message===null){setSelectedMode('actions');setMutationError(null);setEditDraftText('');setReactionPicker(false);setReactionEmoji('');}};
   const changePermissions=(open:boolean)=>{setDialogVisible('permissions',open);setPermissions(open);};
   // Closing a dialog starts a new measured, uncovered settling interval.
   useLayoutEffect(()=>{scrolling.refreshRows?.();},[dialogScope,dialogChange]);
@@ -189,7 +197,7 @@ export default function ConversationScreen() {
     setPauseState('idle'); setHistoryError(null);setPaging(false);pageBusy.current=false;autoNewer.current=null;pendingLocation.current=null;pagingRead.current++;jumpRequests.current.clear();selectedNavigation.current=null;
     setViewer(null);viewerOpen.current=false;pickerBusy.current=false;mediaCache?.setViewerOpen(false);
     quoteFocusRevision.current=null;
-    setReactionPicker(false);setReactionEmoji('');
+    setReactionPicker(false);setReactionEmoji('');setSelectedMode('actions');setEditDraftText('');setMutationError(null);setMutating(false);setDismissingAll(false);
     setEmojiOpen(false); setSelection(undefined); setQuote(null); setSelected(null);setPermissions(false);
     setAttachment(null);setPicking(false);setAudioClip(null);setAudioBusy(false);
     setDraftFeedback(null);setDrafting(false);setDraftUnconfirmed(false);draftUnknownScope.current=null;draftRequest.current=null;turns.current.clear();draftOffsets.current.clear();knownMedia.current.clear();
@@ -347,12 +355,54 @@ export default function ConversationScreen() {
   };
   const chooseReaction=(emoji:string)=>{
     if(!selected || readOnly || status!=='online' || busy || !currentScreen())return;
-    const action=OwnerAction.safeParse({kind:'reaction',reaction:{targetMessageId:selected.id,emoji},reason:'Owner manual reaction.'});
+    const action=OwnerAction.safeParse({kind:'reaction',reaction:{targetMessageId:selected.id,emoji},reason:emoji ? 'Owner manual reaction.' : 'Owner removed reaction.'});
     if(!action.success){reportError('Choose one emoji for a reaction.');return;}
     const revision=selectedGesture.current;
     void intents.enqueue({conversationId:id,composerIdentity:composerIdentity+':reaction',revision,text:'',quotedMessageId:null,action:action.data},()=>{})
       .catch(error=>{if(currentScreen())reportError(error instanceof Error?error.message:'Reaction could not be saved.');});
     changeSelected(null);setReactionPicker(false);setReactionEmoji('');
+  };
+  const submitEdit=async()=>{
+    if(!selected || readOnly || status!=='online' || mutating || !editDraftText.trim() || !currentScreen())return;
+    const target=selected, nextText=editDraftText.trim();
+    setMutating(true);setMutationError(null);
+    try {
+      const result=await client.editMessage(id,target.id,nextText,randomUUID());
+      if(!currentScreen())return;
+      if(result.state==='unknown'){setMutationError('Edit outcome unconfirmed. Refresh to check; do not resend.');return;}
+      changeSelected(null);
+      void refresh();
+      void pageHistory('refresh');
+    } catch(error) {
+      if(currentScreen())setMutationError(error instanceof Error ? error.message : 'Message could not be edited.');
+    } finally { if(currentScreen())setMutating(false); }
+  };
+  const submitDelete=async()=>{
+    if(!selected || readOnly || status!=='online' || mutating || !currentScreen())return;
+    const target=selected;
+    setMutating(true);setMutationError(null);
+    try {
+      const result=await client.deleteMessage(id,target.id,randomUUID());
+      if(!currentScreen())return;
+      if(result.state==='unknown'){setMutationError('Delete outcome unconfirmed. Refresh to check; do not resend.');return;}
+      changeSelected(null);
+      void refresh();
+      void pageHistory('refresh');
+    } catch(error) {
+      if(currentScreen())setMutationError(error instanceof Error ? error.message : 'Message could not be deleted.');
+    } finally { if(currentScreen())setMutating(false); }
+  };
+  const dismissAllDrafts=async()=>{
+    if(!id || readOnly || status!=='online' || dismissingAll || !currentScreen())return;
+    setDismissingAll(true);
+    try {
+      await client.dismissAllDrafts(id,randomUUID());
+      if(!currentScreen())return;
+      setDraftFeedback(null);
+      void refresh();
+    } catch(error) {
+      if(currentScreen())reportError(error instanceof Error ? error.message : 'Could not dismiss drafts.');
+    } finally { if(currentScreen())setDismissingAll(false); }
   };
   const busy=picking || audioBusy;
   const turnDrafts=new Map<string,Draft>();
@@ -460,10 +510,19 @@ export default function ConversationScreen() {
     window.addEventListener('resize', sync);
     return () => window.removeEventListener('resize', sync);
   }, []);
+  const dismissableDrafts = (snapshot?.drafts ?? []).filter(d => memberIds.includes(d.conversationId) && (d.state === 'pending' || d.state === 'stale'));
+  const showDismissAll = !readOnly && (dismissableDrafts.length >= 2 || (dismissableDrafts.length === 1 && dismissableDrafts[0]?.state === 'stale'));
   const showControls = !readOnly && !!c && c.kind === 'direct' && c.mode !== 'never_reply' && !c.excluded;
-  const controlActions = showControls ? <>
-    <PauseControls conversation={c} onDialogVisibilityChange={pauseDialogVisibility}/>
-    {c.control !== 'manual' && <Pressable accessibilityRole="button" accessibilityState={{ busy: drafting, disabled: drafting || draftUnconfirmed || status !== 'online' }}
+  const controlActions = (showControls || showDismissAll) ? <>
+    {showDismissAll && <Pressable accessibilityRole="button" accessibilityLabel={'Dismiss all drafts'} disabled={dismissingAll || status !== 'online'}
+      onPress={() => { void dismissAllDrafts(); }}
+      style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, minHeight: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, opacity: dismissingAll || status !== 'online' ? 0.5 : 1 }}>
+      <Text style={{ color: palette.muted, fontFamily: fonts.semibold, fontSize: 12, lineHeight: 16 }} numberOfLines={1}>
+        {dismissingAll ? 'Dismissing…' : dismissableDrafts.length === 1 ? 'Dismiss stale draft' : 'Dismiss '+dismissableDrafts.length+' drafts'}
+      </Text>
+    </Pressable>}
+    {showControls && <PauseControls conversation={c} onDialogVisibilityChange={pauseDialogVisibility}/>}
+    {showControls && c.control !== 'manual' && <Pressable accessibilityRole="button" accessibilityState={{ busy: drafting, disabled: drafting || draftUnconfirmed || status !== 'online' }}
       disabled={drafting || draftUnconfirmed || status !== 'online'} onPress={() => { void requestDraft(); }}
       style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, minHeight: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: palette.accentSoft, borderWidth: 1, borderColor: palette.border, opacity: drafting || draftUnconfirmed || status !== 'online' ? 0.5 : 1 }}>
       {drafting && <ActivityIndicator size="small" color={palette.accent}/>}
@@ -534,7 +593,7 @@ export default function ConversationScreen() {
               const {y,height}=event.nativeEvent.layout;scrolling.refreshRows?.();
               // The card follows this measured sibling with no intervening margin. Keep its editor mounted when the source first arrives.
               if(draft)draftOffsets.current.set(draft.id,y+height);finishLocation(source);
-            }}>{m ? cached?.unavailableSourceIds?.includes(source) ? <Text style={{color:palette.muted,padding:8}}>Original source unavailable. Its verified copies conflict.</Text> : <MessageBubble message={projectReaction(m,projected)} active={focused && foreground && !viewer} visible={scrolling.visibleIds?.includes(m.id) ?? false} onOpenMedia={openViewer} quoted={messages.find(q=>q.id===m.quotedMessageId)} onSelect={selectMessage} onQuote={quoteMessage} onQuoteSource={source=>{void locateSource(source);}}/>
+            }}>{m ? cached?.unavailableSourceIds?.includes(source) ? <Text style={{color:palette.muted,padding:8}}>Original source unavailable. Its verified copies conflict.</Text> : <MessageBubble message={projectReaction(m,projected)} active={focused && foreground && !viewer} visible={scrolling.visibleIds?.includes(m.id) ?? false} onOpenMedia={openViewer} quoted={messages.find(q=>q.id===m.quotedMessageId)} onSelect={selectMessage} onQuote={quoteMessage} onEdit={readOnly ? undefined : openEditMessage} onDelete={readOnly ? undefined : openDeleteMessage} onQuoteSource={source=>{void locateSource(source);}}/>
               : <View style={{padding:8,gap:4}}><Text style={{color:palette.muted,fontSize:12}}>Original message not loaded.</Text><Button label="View original source" secondary disabled={paging || status!=='online'} onPress={()=>{void locateSource(source,draft?.id);}}/></View>}</View>
             {m && reaction && (reaction.state!=='accepted' || reactionUnknown) && !cached?.unavailableSourceIds?.includes(source) && <View accessibilityLabel="Reaction status" style={{alignSelf:'flex-end',paddingHorizontal:8,gap:4}}>
               <OutgoingStatus deliveryState={reactionUnknown?'unknown':reaction.state==='accepted'?undefined:reaction.state} simulated={reaction.simulated ?? snapshot?.demo}/>
@@ -638,19 +697,42 @@ export default function ConversationScreen() {
             <Text style={{ fontFamily: fonts.semibold, color: palette.accent, fontSize: 12 }}>{selected.direction === 'outbound' ? 'You' : (c?.name ?? 'Contact')}</Text>
             <Text numberOfLines={2} style={{ fontFamily: fonts.regular, color: palette.muted, fontSize: 13 }}>{selected.text || selected.media?.kind || 'Attachment'}</Text>
           </View>}
-          <Button label="Quote this message" onPress={() => {
-            if(process.env.EXPO_OS==='web'){editQuote(selected);quoteFocusRevision.current=composeRevision.current;}
-            else quoteMessage(selected);
-            changeSelected(null);
-          }}/>
-          <View style={{ flexDirection: 'row', flexWrap:'wrap', gap:4 }}>{(reactionPicker ? emojis : ['👍','😂','❤️','🙏','🎉','😮','😢','🔥']).map(emoji =>
-            <Pressable key={emoji} accessibilityRole="button" accessibilityLabel={'React '+emoji} disabled={readOnly || busy || status!=='online'} onPress={()=>chooseReaction(emoji)} style={{minWidth:48,minHeight:48,alignItems:'center',justifyContent:'center'}}><Text style={{fontSize:24}}>{emoji}</Text></Pressable>)}</View>
-          {!reactionPicker ? <Button label="More emoji" secondary onPress={()=>setReactionPicker(true)}/> : <View style={{flexDirection:'row',alignItems:'center',gap:8}}>
-            <TextInput accessibilityLabel="Another reaction emoji" placeholder="Paste or type one emoji" placeholderTextColor={palette.muted} value={reactionEmoji} onChangeText={setReactionEmoji} maxLength={64}
-              style={{flex:1,color:palette.text,fontFamily:fonts.regular,fontSize:16}}/>
-            <Button label="React" disabled={!reactionEmoji || busy || status!=='online'} onPress={()=>chooseReaction(reactionEmoji)}/>
-          </View>}
-          <Button label="Cancel" secondary onPress={() => changeSelected(null)}/>
+          {!!mutationError && <Text accessibilityRole="alert" style={{ color: palette.danger, fontFamily: fonts.regular, fontSize: 13 }}>{mutationError}</Text>}
+          {selectedMode === 'edit' && selected ? <>
+            <TextInput accessibilityLabel="Edit message text" value={editDraftText} onChangeText={setEditDraftText} multiline maxLength={4000} autoFocus
+              placeholder="Edit message" placeholderTextColor={palette.muted}
+              style={{ color: palette.text, fontFamily: fonts.regular, fontSize: 16, minHeight: 88, maxHeight: 180, textAlignVertical: 'top', padding: 12, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, borderRadius: 12 }}/>
+            <Button label={mutating ? 'Saving edit…' : 'Save edit'} disabled={mutating || !editDraftText.trim() || editDraftText.trim() === selected.text.trim() || status !== 'online'} onPress={() => { void submitEdit(); }}/>
+            <Button label="Cancel" secondary disabled={mutating} onPress={() => changeSelected(null)}/>
+          </> : selectedMode === 'delete' && selected ? <>
+            <Text style={{ color: palette.text, fontFamily: fonts.semibold, fontSize: 16 }}>Delete this message for everyone?</Text>
+            <Text style={{ color: palette.muted, fontFamily: fonts.regular, fontSize: 13, lineHeight: 20 }}>This requests WhatsApp to delete the message for everyone in the chat and removes it from Otherme history.</Text>
+            <Button label={mutating ? 'Deleting…' : 'Delete for everyone'} disabled={mutating || status !== 'online'} onPress={() => { void submitDelete(); }}/>
+            <Button label="Cancel" secondary disabled={mutating} onPress={() => changeSelected(null)}/>
+          </> : <>
+            <Button label="Quote this message" onPress={() => {
+              if(process.env.EXPO_OS==='web'){editQuote(selected);quoteFocusRevision.current=composeRevision.current;}
+              else quoteMessage(selected);
+              changeSelected(null);
+            }}/>
+            <View style={{ flexDirection: 'row', flexWrap:'wrap', gap:4 }}>{(reactionPicker ? emojis : ['👍','😂','❤️','🙏','🎉','😮','😢','🔥']).map(emoji =>
+              <Pressable key={emoji} accessibilityRole="button" accessibilityLabel={'React '+emoji} disabled={readOnly || busy || status!=='online'} onPress={()=>chooseReaction(emoji)} style={{minWidth:48,minHeight:48,alignItems:'center',justifyContent:'center'}}><Text style={{fontSize:24}}>{emoji}</Text></Pressable>)}</View>
+            {!reactionPicker ? <Button label="More emoji" secondary onPress={()=>setReactionPicker(true)}/> : <View style={{flexDirection:'row',alignItems:'center',gap:8}}>
+              <TextInput accessibilityLabel="Another reaction emoji" placeholder="Paste or type one emoji" placeholderTextColor={palette.muted} value={reactionEmoji} onChangeText={setReactionEmoji} maxLength={64}
+                style={{flex:1,color:palette.text,fontFamily:fonts.regular,fontSize:16}}/>
+              <Button label="React" disabled={!reactionEmoji || busy || status!=='online'} onPress={()=>chooseReaction(reactionEmoji)}/>
+            </View>}
+            {selected && (selected.observedReactions ? selected.observedReactions.some(r => (r.actor === 'owner' || r.actor === 'assistant') && !!r.emoji) : !!selected.reaction) && (
+              <Button label="Remove my reaction" secondary disabled={readOnly || busy || status !== 'online'} onPress={() => chooseReaction('')}/>
+            )}
+            {selected && !readOnly && selected.direction === 'outbound' && !selected.deleted && !selected.media && !!selected.text.trim() && (
+              <Button label="Edit message" secondary disabled={status !== 'online'} onPress={() => { setEditDraftText(selected.text); setMutationError(null); setSelectedMode('edit'); }}/>
+            )}
+            {selected && !readOnly && selected.direction === 'outbound' && !selected.deleted && (
+              <Button label="Delete for everyone" secondary disabled={status !== 'online'} onPress={() => { setMutationError(null); setSelectedMode('delete'); }}/>
+            )}
+            <Button label="Cancel" secondary onPress={() => changeSelected(null)}/>
+          </>}
         </View>
       </View>
     </Modal>

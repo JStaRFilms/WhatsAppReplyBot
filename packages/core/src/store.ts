@@ -13,6 +13,7 @@ const AsrRow = z.object({attemptId:z.string(),state:z.enum(['reserved','complete
 const UnreadRow = z.object({conversation_id:z.string(),count:z.number()});
 // Keep the unread scan on its partial index without re-reading every message payload.
 const unreadEligible = `json_extract(payload,'$.direction')='inbound' AND json_extract(payload,'$.source')='live'
+  AND COALESCE(json_extract(payload,'$.deleted'),0)=0
   AND COALESCE(json_extract(payload,'$.contentState'),'complete')<>'partial' AND COALESCE(json_extract(payload,'$.contentRecovered'),0)=0
   AND (length(trim(json_extract(payload,'$.text')))>0 OR json_type(payload,'$.media')<>'null' OR json_extract(payload,'$.reaction') IS NOT NULL)`;
 const TransportRow = z.object({transportId:z.string()});
@@ -364,14 +365,14 @@ export class SqliteStore {
       return mapped!==m.conversationId && (!/^\d+@lid$/.test(m.conversationId) || mapped!==group.id
         || kind!=='direct' && kind!=='unknown');
     });
-    const state = allEvidence.some(e => e.deleted) ? 'deleted'
+    const state = candidates.some(m => m.deleted) || allEvidence.some(e => e.deleted) ? 'deleted'
       : candidates.some(m => m.media?.viewOnce) || allEvidence.some(e => e.viewOnce) ? 'view_once'
       : candidates.some(m => m.media?.access === 'expired') || expiresAt !== null && expiresAt <= now ? 'expired'
       : invalidSource || allEvidence.some(e => e.conflict) || candidates.some((m,i) => !recoveredPartial(m,i) && identity(m,i) !== identity(first,0)) ? 'conflict' : 'available';
     let message = first;
     if (state !== 'available') {
       const {outgoingReceipt:_receipt,...unavailable}=first;
-      message = {...unavailable,text:state === 'deleted' ? '[Message deleted]' : '[Source unavailable]',
+      message = {...unavailable,...(state === 'deleted' ? {deleted:true as const} : {}),text:state === 'deleted' ? '[Message deleted]' : '[Source unavailable]',
         media:null,reaction:null,observedReactions:[],quotedMessageId:null};
     }
     else if (first.media) message = {...first,media:{...first.media,expiresAt}};
@@ -642,11 +643,12 @@ export class SqliteStore {
           ...(old.viewOnce ? {historyViewOnce:true} : {}),...(old.expiresAt !== null ? {historyExpiresAt:Math.min(old.expiresAt,this.rawEvidence(payload).expiresAt ?? Infinity)} : {})});
       }
     }
+    if (previous === payload) return;
     this.db.prepare('INSERT INTO wa_messages VALUES(?,?,?,?) ON CONFLICT(account_id,conversation_id,transport_id) DO UPDATE SET payload=excluded.payload').run(accountId, conversationId, transportId, payload);
-    if (previous !== undefined && historyDigest(this.rawEvidence(previous)) !== historyDigest(this.rawEvidence(payload))) {
-      this.bumpHistory(accountId,conversationId,true);this.suppressAsr(accountId,conversationId,transportId);
-    }
     const evidence=this.rawEvidence(payload);
+    const sourceChanged = previous !== undefined && historyDigest(this.rawEvidence(previous)) !== historyDigest(evidence);
+    this.bumpHistory(accountId,conversationId,sourceChanged);
+    if (sourceChanged) this.suppressAsr(accountId,conversationId,transportId);
     const message=this.eventMessages(accountId,conversationId,transportId)[0];
     if(evidence.deleted || evidence.viewOnce || evidence.conflict
       || message && this.historySource(accountId,conversationId,message.id)?.state!=='available')this.suppressAsr(accountId,conversationId,transportId);
@@ -846,7 +848,7 @@ export class SqliteStore {
     const previous = this.message(record.accountId,record.id);
     const {outgoingReceipt: _receipt,...message}=Message.parse(record);this.put('messages',message);
     this.db.prepare('INSERT INTO history_versions VALUES(?,?,1) ON CONFLICT(account_id,conversation_id) DO UPDATE SET revision=revision+1').run(message.accountId,message.conversationId);
-    const content = (m: Message) => [m.text,m.direction,m.authorship,m.occurredAt,m.quotedMessageId,m.media,m.contentState,m.contentRecovered];
+    const content = (m: Message) => [m.text,m.direction,m.authorship,m.occurredAt,m.quotedMessageId,m.media,m.contentState,m.contentRecovered,m.editedAt,m.deleted];
     const changed=!!previous && JSON.stringify(content(previous)) !== JSON.stringify(content(message));
     this.bumpHistory(message.accountId,message.conversationId,changed);
     if(changed || message.media?.viewOnce || message.media?.access==='expired')this.suppressAsr(message.accountId,message.conversationId,message.transportId);
@@ -866,6 +868,9 @@ export class SqliteStore {
     if (!row) return undefined;
     const saved = Cached.parse(row);
     return { hash: saved.payload_hash, result: JSON.parse(saved.result) };
+  }
+  updateRequestResult(accountId: string, id: string, result: unknown): void {
+    this.db.prepare('UPDATE api_requests SET result=? WHERE account_id=? AND request_id=?').run(JSON.stringify(result),accountId,id);
   }
   saveRequest(accountId: string, id: string, hash: string, result: unknown): void {
     this.db.prepare('INSERT INTO api_requests(account_id,request_id,payload_hash,result) VALUES(?,?,?,?)')

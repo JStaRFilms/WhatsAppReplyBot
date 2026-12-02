@@ -87,6 +87,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const monitorEpoch = useRef(0);
   const [polling,setPolling] = useState(false);
   const dark = themeChoice === 'dark' || (themeChoice === 'system' && system === 'dark');
+  useEffect(() => {
+    if (process.env.EXPO_OS !== 'web' || typeof document === 'undefined' || !document.head) return;
+    const background = (dark ? palettes.dark : palettes.light).background;
+    if (document.documentElement?.style) document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+    const id = 'otherme-web-ui';
+    let style = document.getElementById?.(id) as HTMLStyleElement | null;
+    if (!style && document.createElement) {
+      style = document.createElement('style');
+      style.id = id;
+      document.head.appendChild(style);
+    }
+    if (!style) return;
+    const thumb = dark ? 'rgba(162, 170, 180, 0.28)' : 'rgba(97, 112, 129, 0.28)';
+    const thumbHover = dark ? 'rgba(162, 170, 180, 0.48)' : 'rgba(97, 112, 129, 0.48)';
+    style.textContent = [
+      `html, body { background-color: ${background}; color-scheme: ${dark ? 'dark' : 'light'}; }`,
+      `* { scrollbar-width: thin; scrollbar-color: ${thumb} transparent; }`,
+      `*::-webkit-scrollbar { width: 6px; height: 6px; }`,
+      `*::-webkit-scrollbar-track { background: transparent; }`,
+      `*::-webkit-scrollbar-thumb { background: ${thumb}; border-radius: 999px; }`,
+      `*::-webkit-scrollbar-thumb:hover { background: ${thumbHover}; }`,
+      `input:focus, textarea:focus, [role="textbox"]:focus { outline: none !important; box-shadow: none !important; }`,
+    ].join('\n');
+  }, [dark]);
 
   // Revoke synchronously, before React commits the new subtree. Old handlers cannot
   // submit work in the gap between discovering a revision and unmounting screens.

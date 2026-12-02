@@ -453,30 +453,45 @@ export default function ConversationScreen() {
       <OutgoingStatus receipt={part.receipt} deliveryState={part.state} simulated={part.simulated ?? snapshot?.demo}/>
     </View>
   </View>;
-  const header = <View style={{ minHeight: 64, flexDirection: 'row', alignItems: 'center', paddingRight: 4, gap: 8 }}>
-    <Pressable accessibilityRole="button" accessibilityLabel="Back to Chats" onPress={() => router.dismissTo('/(tabs)')}
-      style={{ width: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' }}>
+  const [isDesktopWeb, setIsDesktopWeb] = useState(() => process.env.EXPO_OS === 'web' && typeof window !== 'undefined' && window.innerWidth >= 900);
+  useEffect(() => {
+    if (process.env.EXPO_OS !== 'web' || typeof window === 'undefined') return;
+    const sync = () => setIsDesktopWeb(window.innerWidth >= 900);
+    window.addEventListener('resize', sync);
+    return () => window.removeEventListener('resize', sync);
+  }, []);
+  const showControls = !readOnly && !!c && c.kind === 'direct' && c.mode !== 'never_reply' && !c.excluded;
+  const controlActions = showControls ? <>
+    <PauseControls conversation={c} onDialogVisibilityChange={pauseDialogVisibility}/>
+    {c.control !== 'manual' && <Pressable accessibilityRole="button" accessibilityState={{ busy: drafting, disabled: drafting || draftUnconfirmed || status !== 'online' }}
+      disabled={drafting || draftUnconfirmed || status !== 'online'} onPress={() => { void requestDraft(); }}
+      style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, minHeight: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: palette.accentSoft, borderWidth: 1, borderColor: palette.border, opacity: drafting || draftUnconfirmed || status !== 'online' ? 0.5 : 1 }}>
+      {drafting && <ActivityIndicator size="small" color={palette.accent}/>}
+      <Text style={{ color: palette.accent, fontFamily: fonts.semibold, fontSize: 12, lineHeight: 16 }} numberOfLines={1}>{drafting ? 'Drafting…' : 'Draft reply'}</Text>
+    </Pressable>}
+  </> : null;
+  const header = <View style={{ minHeight: 60, flexDirection: 'row', alignItems: 'center', paddingLeft: isDesktopWeb ? 16 : 4, paddingRight: 8, gap: 10, borderBottomWidth: 1, borderColor: palette.border, backgroundColor: palette.background }}>
+    {!isDesktopWeb && <Pressable accessibilityRole="button" accessibilityLabel="Back to Chats" onPress={() => router.dismissTo('/(tabs)')}
+      style={{ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' }}>
       <ChevronLeft color={palette.text} size={24}/>
-    </Pressable>
-    {c && <Avatar name={c.name} size={40}/>}
-    <View style={{ flex: 1, minWidth: 0, paddingVertical: 8, gap: 3 }}>
-      <Text accessibilityRole="header" style={{ color: palette.text, fontFamily: fonts.semibold, fontSize: 18 }}>{c?.name ?? 'Conversation'}</Text>
-      {c && <View style={{ alignSelf: 'flex-start' }}><ChatBadge conversation={c} pending={[...turnDrafts.values()].some(d => d.state === 'pending')}/></View>}
+    </Pressable>}
+    {c && <Avatar name={c.name} size={38}/>}
+    <View style={{ flex: 1, minWidth: 0, paddingVertical: 8, gap: 2 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'nowrap' }}>
+        <Text accessibilityRole="header" numberOfLines={1} style={{ color: palette.text, fontFamily: fonts.semibold, fontSize: 16, flexShrink: 1 }}>{c?.name ?? 'Conversation'}</Text>
+        {c && <ChatBadge conversation={c} pending={[...turnDrafts.values()].some(d => d.state === 'pending')}/>}
+      </View>
     </View>
-    {c && <Pressable accessibilityRole="button" accessibilityLabel="Contact permissions" onPress={() => changePermissions(true)}
-      style={{ width: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' }}><SlidersHorizontal color={palette.text} size={22}/></Pressable>}
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+      {isDesktopWeb && controlActions}
+      {c && <Pressable accessibilityRole="button" accessibilityLabel="Contact permissions" onPress={() => changePermissions(true)}
+        style={{ width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' }}><SlidersHorizontal color={palette.muted} size={20}/></Pressable>}
+    </View>
   </View>;
   if (!c) return <Page header={header} bottomInset><Text style={{ color: palette.muted, fontFamily: fonts.regular }}>Conversation unavailable. Connect to the service first.</Text></Page>;
-  return <Page scroll={false} header={header} bottomInset>
+  return <Page scroll={false} header={header} bottomInset hideServiceStrip={isDesktopWeb && status === 'online'}>
     {readOnly && <View style={{padding:12,gap:8}}><Text style={{color:palette.muted}}>This is a retired identity. History and original pending work are read-only. Your local draft stays here.</Text><Button label="Open current conversation" secondary onPress={()=>router.push({pathname:'/conversation/[id]',params:{id:group.id}})}/></View>}
-    {!readOnly && c.kind === 'direct' && c.mode !== 'never_reply' && !c.excluded && <View style={{ paddingHorizontal: 12, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, borderBottomWidth: 1, borderColor: palette.border }}>
-      <PauseControls conversation={c} onDialogVisibilityChange={pauseDialogVisibility}/>
-      {c.control !== 'manual' && <Pressable accessibilityRole="button" accessibilityState={{ busy: drafting, disabled: drafting || draftUnconfirmed || status !== 'online' }}
-        disabled={drafting || draftUnconfirmed || status !== 'online'} onPress={() => { void requestDraft(); }} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, minHeight: 48, paddingHorizontal: 8 }}>
-        {drafting && <ActivityIndicator size="small" color={palette.accent}/>}
-        <Text style={{ color: palette.accent, fontFamily: fonts.semibold, fontSize: 12, lineHeight:18 }} numberOfLines={1}>{drafting ? 'Drafting…' : 'Draft reply'}</Text>
-      </Pressable>}
-    </View>}
+    {!isDesktopWeb && controlActions && <View style={{ paddingHorizontal: 12, paddingVertical: 6, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, borderBottomWidth: 1, borderColor: palette.border }}>{controlActions}</View>}
     {(snapshot?.conversations ?? []).filter(member=>member.id!==id && memberIds.includes(member.id) && (member.control==='manual' || member.pause?.composing || member.pause?.sending || member.pause?.handover || member.pause?.indefinite)).map(member=><View key={member.id} style={{paddingHorizontal:12,paddingVertical:6}}><Text style={{color:palette.muted,fontSize:12}}>Linked original identity: {member.name}. {member.pause?.sending?'Send in progress. ':''}{member.pause?.composing?'Composer hold. ':''}{member.pause?.handover?'Owner handover. ':''}{member.control==='manual'?'Manual control.':''} No request or local draft is moved.</Text><Button label="View original identity" secondary onPress={()=>router.push({pathname:'/conversation/[id]',params:{id:member.id}})}/></View>)}
     {localDraftIds.filter(original=>original!==id && memberIds.includes(original)).map(original=><View key={'local-'+original} style={{paddingHorizontal:12,paddingVertical:6}}><Text style={{color:palette.muted,fontSize:12}}>A local draft remains on the original identity. It is not moved into this composer.</Text><Button label="Open original local draft" secondary onPress={()=>router.push({pathname:'/conversation/[id]',params:{id:original}})}/></View>)}
     {draftFeedback && <View accessibilityLiveRegion="polite" style={{paddingHorizontal:16,paddingVertical:8,gap:4,borderBottomWidth:1,borderColor:palette.border}}>
@@ -584,11 +599,11 @@ export default function ConversationScreen() {
           if(!alive.current || activeId.current!==id || activeClient.current!==client){clip?.release();return;}
           composeRevision.current++;setAudioClip(clip);
         }} onBusyChange={setAudioBusy} beforePick={holdComposer}>
-        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 0, minWidth: 0, minHeight: 48, backgroundColor: palette.surface, borderRadius: 24, paddingHorizontal: 0, paddingVertical: 0 }}>
+        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 0, minWidth: 0, minHeight: 48, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, borderRadius: 24, paddingHorizontal: 0, paddingVertical: 0 }}>
           <Pressable accessibilityRole="button" accessibilityLabel="Choose emoji" accessibilityState={{expanded:emojiOpen}} style={{ width: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' }} onPress={() => setEmojiOpen(open=>!open)}><Smile size={21} color={palette.muted}/></Pressable>
           <TextInput ref={input} accessibilityLabel="Message" value={text} multiline maxLength={4000} placeholder={attachment ? 'Caption' : 'Message'} placeholderTextColor={palette.muted}
             editable={!readOnly && draftReady && !picking && !audioBusy && !audioClip} onChangeText={editText} onFocus={typing.onFocus} onBlur={typing.onBlur} selection={selection} onSelectionChange={event => setSelection(event.nativeEvent.selection)}
-            style={{ flex: 1, color: palette.text, fontFamily: fonts.regular, fontSize: 16, minWidth: 0, maxHeight: 132, paddingVertical: 12, paddingHorizontal: 0 }}/>
+            style={[{ flex: 1, color: palette.text, fontFamily: fonts.regular, fontSize: 16, minWidth: 0, maxHeight: 132, paddingVertical: 12, paddingHorizontal: 0 }, process.env.EXPO_OS === 'web' ? ({ outlineStyle: 'none', outlineWidth: 0 } as Record<string, unknown>) : null]}/>
           <AttachmentPicker key={'attachments:'+id} audioDisabled={!!text.trim() || !!attachment} onPickAudio={()=>voice.current?.pickAudio()} disabled={!!viewer || readOnly || busy || !!audioClip || !draftReady || status!=='online'} onPick={image=>{
               if(!alive.current || activeId.current!==id || activeClient.current!==client){if(process.env.EXPO_OS==='web' && image.uri.startsWith('blob:'))URL.revokeObjectURL(image.uri);return;}
               composeRevision.current++;setAttachment(image);

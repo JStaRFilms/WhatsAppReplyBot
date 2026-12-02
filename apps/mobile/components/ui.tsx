@@ -3,8 +3,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApp } from '../lib/app-state';
 import { fonts } from '../lib/theme';
-export function Page({ children, scroll = true, title, header, bottomInset = false }: {
-  children: ReactNode; scroll?: boolean; title?: string; header?: ReactNode; bottomInset?: boolean;
+export function Page({ children, scroll = true, title, header, bottomInset = false, hideServiceStrip = false }: {
+  children: ReactNode; scroll?: boolean; title?: string; header?: ReactNode; bottomInset?: boolean; hideServiceStrip?: boolean;
 }) {
   const { palette } = useApp();
   const insets = useSafeAreaInsets();
@@ -30,7 +30,7 @@ export function Page({ children, scroll = true, title, header, bottomInset = fal
         {header ?? (title ? <View style={{ minHeight: 56, paddingHorizontal: 16, paddingVertical: 10, justifyContent: 'center' }}>
           <Text accessibilityRole="header" style={{ color: palette.text, fontFamily: fonts.bold, fontSize: 26 }}>{title}</Text>
         </View> : null)}
-        <ServiceStrip/><ErrorNotice/>
+        {hideServiceStrip ? null : <ServiceStrip/>}<ErrorNotice/>
         {scroll ? <ScrollView ref={content} keyboardShouldPersistTaps="handled" contentInsetAdjustmentBehavior="automatic"
           style={{ flex: 1 }} contentContainerStyle={{ width: '100%', maxWidth: 760, alignSelf: 'center', padding: 16, paddingBottom: 24, gap: 16 }}>{children}</ScrollView> : children}
       </View>

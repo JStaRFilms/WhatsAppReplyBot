@@ -152,3 +152,29 @@ test('ui57 unrelated history reads do not freeze composition/send, while real co
   f.app.status='offline';tree=f.render();assert.ok(allText(tree).some(t=>/Connect to the service to send/.test(t)));
   f.app.status='online';assert.equal(nodes(f.render()).find(n=>n.type==='voice').props.disabled,false);
 });
+test('live-tail refresh calls latest without preserve when following, and out-of-window accepted outboxes stay hidden',async()=>{
+  const f=fixture([message('m1',{occurredAt:1000}),message('m2',{occurredAt:2000})]);
+  f.scrolling.position.following=true;
+  f.render();f.h.flush();f.read.resolve();await settle();
+  f.calls.length=0;
+  f.app.snapshot.historyVersions.chat=2;
+  f.app.snapshot.lastMessages=[message('m3',{occurredAt:3000})];
+  f.render();f.h.flush();await settle();
+  assert.equal(f.calls.some(c=>c.path==='latest'),true);
+  assert.equal(f.calls.some(c=>c.path==='preserve'),false);
+
+  const oldAccepted=outbox('old-sent','accepted');oldAccepted.createdAt=500;oldAccepted.components[0]={...oldAccepted.components[0],text:'Old sent message'};
+  const unknownOld=outbox('old-unknown','unknown');unknownOld.createdAt=500;unknownOld.components[0]={...unknownOld.components[0],text:'Still unconfirmed',state:'unknown',transportId:null};
+  const freshAccepted=outbox('fresh-sent','accepted');freshAccepted.createdAt=2500;freshAccepted.components[0]={...freshAccepted.components[0],text:'Just sent now'};
+  f.app.snapshot.outbox=[oldAccepted,unknownOld,freshAccepted];
+  f.cache({messages:[message('m1',{occurredAt:1000}),message('m2',{occurredAt:2000})],hasOlder:true,hasNewer:false});
+  let tree=f.render();
+  assert.equal(allText(tree).includes('Old sent message'),false,'accepted outbox older than loaded window must not appear at bottom');
+  assert.equal(allText(tree).includes('Still unconfirmed'),true,'unknown outbox warning must remain visible');
+  assert.equal(allText(tree).includes('Just sent now'),true,'fresh accepted outbox awaiting echo at tail remains visible');
+
+  f.cache({messages:[message('m1',{occurredAt:1000}),message('m2',{occurredAt:2000})],hasOlder:true,hasNewer:true});
+  tree=f.render();
+  assert.equal(allText(tree).includes('Just sent now'),false,'accepted outbox must not appear below an older history window');
+  assert.equal(allText(tree).includes('Still unconfirmed'),true);
+});

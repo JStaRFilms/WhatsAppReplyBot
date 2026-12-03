@@ -40,8 +40,15 @@ type PendingPart = { id: string; kind: 'text' | 'image' | 'audio'; text: string 
 const messageTime = new Intl.DateTimeFormat(undefined, {hour:'2-digit',minute:'2-digit'});
 const deliveryState = (state: string): DeliveryState => state === 'unknown' || state === 'partial' || state === 'uncertain' ? 'unknown'
   : state === 'failed' ? 'failed' : state === 'cancelled' || state === 'stopped' ? 'cancelled' : 'pending';
-const echoed = (box: Outbox, transportId: string | null, messages: readonly Message[]) => !!transportId && messages.some(message =>
-  message.accountId === box.accountId && message.conversationId === box.conversationId && message.direction === 'outbound' && message.transportId === transportId);
+type HistoryBounds = { hasOlder?: boolean | undefined; hasNewer?: boolean | undefined };
+const echoed = (box: Outbox, transportId: string | null, messages: readonly Message[], window?: HistoryBounds) => {
+  if (!transportId) return false;
+  if (messages.some(message => message.accountId === box.accountId && message.conversationId === box.conversationId && message.direction === 'outbound' && message.transportId === transportId)) return true;
+  if (window?.hasNewer) return true;
+  const oldest = messages[0];
+  if (window?.hasOlder && oldest && box.createdAt < oldest.occurredAt) return true;
+  return false;
+};
 
 // Only immutable outbox component identity identifies a reaction event row.
 // A normal emoji text, or Message.reaction (target badge metadata), is not one.
@@ -79,13 +86,13 @@ function projectReaction(message: Message, feedback: ReactionFeedback | undefine
     occurredAt: feedback.createdAt, source: 'unknown',
   }] };
 }
-function pendingParts(row: PendingIntent, messages: readonly Message[]): PendingPart[] {
-  if (row.outbox) return outboxParts(row.outbox, messages, row.simulated, row.phase);
+function pendingParts(row: PendingIntent, messages: readonly Message[], window?: HistoryBounds): PendingPart[] {
+  if (row.outbox) return outboxParts(row.outbox, messages, row.simulated, row.phase, window);
   if (row.action?.kind === 'reaction') return [];
   return [{ id: row.requestId, kind: row.mediaKind ?? 'text', text: row.text, createdAt: row.createdAt, state: deliveryState(row.phase), simulated: row.simulated }];
 }
-function outboxParts(box: Outbox, messages: readonly Message[], simulated?: boolean, phase?: PendingIntent['phase']): PendingPart[] {
-  return box.components.flatMap(component => component.kind === 'reaction' || component.state === 'accepted' && echoed(box, component.transportId, messages) ? [] : [{
+function outboxParts(box: Outbox, messages: readonly Message[], simulated?: boolean, phase?: PendingIntent['phase'], window?: HistoryBounds): PendingPart[] {
+  return box.components.flatMap(component => component.kind === 'reaction' || component.state === 'accepted' && echoed(box, component.transportId, messages, window) ? [] : [{
     id: component.id, kind: component.kind, text: component.text, createdAt: box.createdAt, receipt: component.outgoingReceipt,
     state: deliveryState(phase && ['queued','dispatching'].includes(component.state) ? phase : component.state), simulated,
   }]);
@@ -224,11 +231,15 @@ export default function ConversationScreen() {
       // A new version must not adopt the response from an older in-flight fetch.
       if (previous?.history === history && previous.version !== version) await previous.request.catch(() => {});
       if (!active) return;
-      scrolling.preserve?.();
       const openingDraft=selectedDraft && selectedNavigation.current!==selectedDraft.id;
       if(openingDraft){selectedNavigation.current=selectedDraft.id;pendingLocation.current={source:selectedDraft.triggerMessageId,draftId:selectedDraft.id};finishLocation(selectedDraft.triggerMessageId);}
-      const request = selectedDraft && pendingLocation.current?.source===selectedDraft.triggerMessageId && !history.get(id)?.messages.some(message=>message.id===selectedDraft.triggerMessageId)
-        && discovery?.capabilities?.historyPaging ? history.around(id,selectedDraft.triggerMessageId) : history.load(id, loadedVersion.current !== version);
+      const currentPage=history.get(id);
+      const followTail=!openingDraft && !pendingLocation.current && !currentPage?.hasNewer && scrolling.position.following && scrolling.position.editor===null;
+      if(!followTail)scrolling.preserve?.();
+      const request = selectedDraft && pendingLocation.current?.source===selectedDraft.triggerMessageId && !currentPage?.messages.some(message=>message.id===selectedDraft.triggerMessageId)
+        && discovery?.capabilities?.historyPaging ? history.around(id,selectedDraft.triggerMessageId)
+        : followTail && currentPage && discovery?.capabilities?.historyPaging && typeof history.latest==='function' ? history.latest(id)
+        : history.load(id, loadedVersion.current !== version);
       pendingHistory.current = { history, version, request };
       await request;
       if (active) { loadedVersion.current = version; setReadyVersion(version); setHistoryError(null); }
@@ -438,7 +449,7 @@ export default function ConversationScreen() {
   useEffect(()=>{
     if(!focused || !foreground || viewer || status!=='online' || historyError || paging || pageBusy.current || !cached?.hasNewer
       || !scrolling.settled || !scrolling.atBottom || pendingLocation.current || position.editor!==null)return;
-    const edge=JSON.stringify([id,cached.sourceEpoch,cached.afterCursor]);
+    const edge=JSON.stringify([id,cached.sourceEpoch,cached.revision,cached.afterCursor]);
     if(!cached.afterCursor || autoNewer.current===edge)return;
     autoNewer.current=edge;void pageHistory('newer');
   },[id,cached,focused,foreground,viewer,status,historyError,paging,scrolling.settled,scrolling.atBottom]);
@@ -607,7 +618,7 @@ export default function ConversationScreen() {
         })}
         {paging && <ActivityIndicator accessibilityLabel="Loading messages" size="small" color={palette.muted}/>}
         {pending.filter(row=>memberIds.includes(row.conversationId) && intentVisible(row,messages)).map(row=>{
-          const parts=pendingParts(row,messages);if(!parts.length)return null;
+          const parts=pendingParts(row,messages,cached);if(!parts.length)return null;
           return <View key={row.requestId} accessibilityLabel="Pending outgoing message" accessibilityLiveRegion="polite"
             style={{alignSelf:'flex-end',maxWidth:'86%',padding:12,gap:5,borderRadius:12,backgroundColor:palette.outgoing}}>
             {parts.map(renderPart)}
@@ -618,7 +629,7 @@ export default function ConversationScreen() {
           </View>;
         })}
         {scopedOutboxes.filter(box=>memberIds.includes(box.conversationId) && !pending.some(row=>row.scope.accountId===box.accountId && row.conversationId===box.conversationId && row.requestId===box.requestId)).map(box=>{
-          const parts=outboxParts(box,messages,snapshot?.demo);if(!parts.length)return null;
+          const parts=outboxParts(box,messages,snapshot?.demo,undefined,cached);if(!parts.length)return null;
           return <View key={box.id} accessibilityLabel="Pending outgoing message" style={{alignSelf:'flex-end',maxWidth:'86%',padding:12,gap:5,borderRadius:12,backgroundColor:palette.outgoing}}>
             {parts.map(renderPart)}
             {['unknown','partial'].includes(box.state) && <Text accessibilityRole="alert" style={{color:palette.danger,fontSize:12}}>Send outcome unconfirmed. Do not resend. Later messages are waiting.</Text>}

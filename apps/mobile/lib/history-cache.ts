@@ -81,8 +81,12 @@ export class HistoryCache {
       const first=entry.pages[0] ?? page, last=entry.pages.at(-1) ?? page;
       const messages=entry.pages.flatMap(saved=>saved.messages);
       const missing=direction==='around' && !!edge && !messages.some(message=>message.id===edge);
+      const tailHasNewer=direction==='after' && !epochChanged ? page.hasNewer : last.hasNewer;
+      if(direction==='after' && !epochChanged && entry.pages.length>0 && page.messages.length===0){
+        entry.pages[entry.pages.length-1]={...last,hasNewer:page.hasNewer};
+      }
       entry.value={...page,messages,watermark:0,beforeCursor:first.beforeCursor,afterCursor:last.afterCursor,
-        hasOlder:first.hasOlder,hasNewer:last.hasNewer || !!page.latestMessageId && !messages.some(message=>message.id===page.latestMessageId),
+        hasOlder:first.hasOlder,hasNewer:tailHasNewer || !!page.latestMessageId && !messages.some(message=>message.id===page.latestMessageId),
         unavailableSourceIds:[...new Set(entry.pages.flatMap(saved=>saved.unavailableSourceIds))],stale:false,
         ...(missing ? {notice:'The source is unavailable. Showing the closest stored messages.'} : {})};
       entry.loaded=true;this.entries.delete(id);this.entries.set(id,entry);

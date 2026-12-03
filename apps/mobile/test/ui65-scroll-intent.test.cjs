@@ -88,3 +88,22 @@ test('ui65 explicit Latest still overrides preservation and follows the known or
     assert.equal(f.offset(),9404);assert.equal(f.render().position.following,true);
   }finally{f.close();}
 });
+
+test('ui65 re-entering a chat that was at the latest tail stays following despite a previously pinned anchor',()=>{
+  const h=lifecycleHooks(),frames=new Map(),moves=[];
+  let serial=0,offset=0,contentHeight=1200,page={hasNewer:false},anchor={id:'top-row',offset:0};
+  const history={get:()=>page,pin:(_id,value)=>{anchor=value;},anchor:()=>anchor};
+  const module=load('lib/conversation-scroll.ts',{react:h.react,'react-native':{}},{
+    requestAnimationFrame:fn=>{frames.set(++serial,fn);return serial;},cancelAnimationFrame:key=>frames.delete(key),
+    setTimeout,clearTimeout,
+  });
+  const render=()=>h.commit(()=>module.useConversationScroll(history,'chat',true,()=>{},page));
+  render().scroll.current={scrollTo:({y})=>{moves.push(y);offset=y;}};
+  render().onLayout({nativeEvent:{layout:{width:390,height:600}}});
+  render().onContentSizeChange(390,contentHeight);
+  const flush=()=>{const pending=[...frames.values()];frames.clear();pending.forEach(fn=>fn());};
+  flush();
+  assert.equal(render().position.following,true);
+  assert.equal(moves.at(-1),600);
+  h.unmount();
+});

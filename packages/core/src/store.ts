@@ -410,15 +410,21 @@ export class SqliteStore {
       const anchor = this.historySource(accountId,conversationId,key,now);
       if (!anchor || anchor.messageId !== key || anchor.message.occurredAt !== at
         || this.historyWatermark(accountId,anchor.conversationId,[key]) > bound) throw new DomainError('invalid_history_cursor',422);
-      fence = bound; edge = {at,id:key,direction:input.after !== undefined ? 'after' : 'before'};
+      if (input.before !== undefined) fence = bound;
+      edge = {at,id:key,direction:input.after !== undefined ? 'after' : 'before'};
     }
     let rows: Message[];
     if (input.around !== undefined) {
       const source = this.historySource(accountId,conversationId,input.around,now);
       if (!source) throw new DomainError('history_source_unavailable',404);
       const anchor = {at:source.message.occurredAt,id:source.messageId};
-      const before = this.historyRows(accountId,group.memberIds,fence,Math.floor((limit-1)/2),{...anchor,direction:'before'}).reverse();
-      const after = this.historyRows(accountId,group.memberIds,fence,limit-before.length-1,{...anchor,direction:'after'});
+      const beforeLimit = Math.floor((limit-1)/2);
+      const afterLimit = limit-beforeLimit-1;
+      let after = this.historyRows(accountId,group.memberIds,fence,afterLimit,{...anchor,direction:'after'});
+      const before = this.historyRows(accountId,group.memberIds,fence,limit-after.length-1,{...anchor,direction:'before'}).reverse();
+      if (before.length < beforeLimit && after.length === afterLimit) {
+        after = this.historyRows(accountId,group.memberIds,fence,limit-before.length-1,{...anchor,direction:'after'});
+      }
       rows = [...before,source.message,...after];
     } else {
       rows = this.historyRows(accountId,group.memberIds,fence,limit+1,edge).slice(0,limit);

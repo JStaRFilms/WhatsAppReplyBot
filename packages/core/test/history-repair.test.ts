@@ -220,3 +220,21 @@ test('new mapping cancels retired-alias queued manual intent, not unrelated cano
     assert.deepEqual(flow.manualSend(lid,action,'retired'),retired);let sends=0;await flow.dispatch(retired.id,async()=>{sends++;return {state:'accepted',transportId:'never'};});assert.equal(sends,0);
   }finally{store.close();}
 });
+
+test('after cursor reads newly arrived messages past the original fence and around(latest) returns a full window',()=>{
+  const store=new SqliteStore();pair(store);
+  try{
+    for(let i=0;i<60;i++)store.saveMessage({...row('m'+String(i).padStart(3,'0')),occurredAt:1000+i});
+    const tail=store.historyPage('a',phone);
+    assert.equal(tail.messages.length,50);assert.equal(tail.hasNewer,false);assert.ok(tail.afterCursor);
+    const incoming={...row('m060'),occurredAt:2000,text:'Brand new message'};
+    store.saveMessage(incoming);
+    const newer=store.historyPage('a',phone,{after:tail.afterCursor});
+    assert.deepEqual(newer.messages.map(m=>m.id),[incoming.id]);
+    assert.equal(newer.hasNewer,false);
+    const aroundLatest=store.historyPage('a',phone,{around:incoming.id});
+    assert.equal(aroundLatest.messages.length,50);
+    assert.equal(aroundLatest.messages.at(-1)?.id,incoming.id);
+    assert.equal(aroundLatest.hasNewer,false);
+  }finally{store.close();}
+});

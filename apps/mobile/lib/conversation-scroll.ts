@@ -30,7 +30,8 @@ export function useConversationScroll(history: HistoryCache, id: string, loaded:
   const content = useRef<View>(null);
   const position = useMemo<Position>(() => {
     const saved = savedPositions.get(history)?.get(id);
-    return { offset: 0, scrollOffset: 0, initialOffset: saved?.offset ?? 0, following: saved?.atBottom ?? true,
+    const following = !history.get?.(id)?.hasNewer && (saved?.atBottom ?? true);
+    return { offset: 0, scrollOffset: 0, initialOffset: saved?.offset ?? 0, following,
       atBottom: false, width: 0, height: 0, contentHeight: 0, measured: false, positioned: false, dragging: false,
       target: null, editor: null, editorFocused: false };
   }, [history, id, scope]);
@@ -252,7 +253,7 @@ export function useConversationScroll(history: HistoryCache, id: string, loaded:
   useLayoutEffect(() => {
     current.current = position;
     setPositioned(false); setAtBottom(false); setShowLatest(false);setVisibleIds([]);setEditorSpace(0);
-    restoring.current=history.anchor?.(id);
+    restoring.current = position.following ? undefined : history.anchor?.(id);
     return () => { if (current.current === position) current.current = null; cancelFrames(); };
   }, [position, cancelFrames]);
   useLayoutEffect(()=>{

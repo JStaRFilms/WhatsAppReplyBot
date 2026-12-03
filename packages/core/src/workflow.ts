@@ -171,7 +171,7 @@ export class Workflow {
     for (const member of group.memberIds) {
       if (member === id) continue;
       const c = this.conversation(member); const pause = pauseState(c);
-      pause.indefinite = false; pause.handover = false; pause.until = null; pause.typingUntil = null; pause.catchUpMessageId = null;
+      pause.indefinite = false; delete pause.manualPause; pause.handover = false; pause.until = null; pause.typingUntil = null; pause.catchUpMessageId = null;
       this.store.saveConversation({...c,control:'assistant_allowed',pause});
     }
   }
@@ -415,20 +415,45 @@ export class Workflow {
     pause.catchUpMessageId = null;
     return this.invalidate({ ...c, control: 'manual', pause }, false);
   }
-  private ownerSent(c: Conversation, at: number, text: boolean): void {
+  private canGraduateFromApp(c: Conversation): boolean {
+    const group = this.store.historyGroup(this.accountId, c.id);
+    if (group.id !== c.id || group.aiBlocked || c.kind !== 'direct' || c.excluded || c.mode !== null) return false;
+    if (this.groupUnknown(c.id)) return false;
+    return group.memberIds.every(id => {
+      const m = this.conversation(id);
+      const mp = pauseState(m);
+      return !m.excluded && m.mode !== 'never_reply' && mp.manualPause !== true
+        && (m.kind === 'direct' || m.kind === 'unknown' && m.id !== group.id && /^\d+@lid$/.test(m.id));
+    });
+  }
+  private ownerSent(c: Conversation, at: number, text: boolean, fromApp = false): void {
     const pause = pauseState(c);
     if (!c.pause) pause.indefinite = false;
+    let mode = c.mode;
+    if (fromApp && text && this.canGraduateFromApp(c)) {
+      mode = 'draft_only';
+      pause.indefinite = false;
+      delete pause.manualPause;
+      const group = this.store.historyGroup(this.accountId, c.id);
+      for (const memberId of group.memberIds) {
+        if (memberId === c.id) continue;
+        const member = this.conversation(memberId);
+        const mp = pauseState(member);
+        mp.indefinite = false; delete mp.manualPause; mp.handover = false; mp.until = null; mp.typingUntil = null; mp.catchUpMessageId = null;
+        this.store.saveConversation({ ...member, control: held(mp, at) ? 'manual' : 'assistant_allowed', pause: mp });
+      }
+    }
     pause.sending = false;
     pause.until = Math.max(pause.until ?? 0,at+OWNER_COOLDOWN);
     pause.catchUpMessageId = null;
     if (text) { pause.handover = false; this.resolveHandovers(c.id,at); }
-    this.store.saveConversation({ ...c, control: 'manual', pause });
+    this.store.saveConversation({ ...c, mode, control: 'manual', pause });
   }
   pause(conversationId: string, requestId: string): Conversation {
     return this.request(requestId, { operation: 'pause', conversationId }, Conversation,
       () => {
         const c = this.conversation(conversationId); const pause = pauseState(c);
-        pause.indefinite = true; pause.catchUpMessageId = null;
+        pause.indefinite = true; pause.manualPause = true; pause.catchUpMessageId = null;
         return this.invalidate({ ...c, control: 'manual', pause },true);
       });
   }
@@ -452,10 +477,10 @@ export class Workflow {
         if (!aiAccess(this.effectiveConversation(c.id),this.accountId)) throw new DomainError('ai_access_denied',403);
         if (pause.composing) throw new DomainError('composer_has_text',409);
         if (pause.sending || this.store.outboxes(this.accountId,c.id).some(o => o.components.some(p => p.state === 'unknown' || p.state === 'dispatching'))) throw new DomainError('delivery_unknown');
-        pause.indefinite = false; pause.handover = false; pause.until = null; pause.typingUntil = null;
+        pause.indefinite = false; delete pause.manualPause; pause.handover = false; pause.until = null; pause.typingUntil = null;
         this.resolveHandovers(c.id);
       } else if (action === 'extend') pause.until = Math.max(pause.until ?? 0,this.clock())+OWNER_COOLDOWN;
-      else pause.indefinite = true;
+      else { pause.indefinite = true; pause.manualPause = true; }
       const next = this.invalidate({ ...c,control:held(pause,this.clock())?'manual':'assistant_allowed',pause },false);
       if (next.control === 'assistant_allowed') this.queueCatchUp(next);
       return this.conversation(c.id);
@@ -781,7 +806,7 @@ export class Workflow {
       if (p.kind === 'resume') {
         this.resumeMembers(c.id);
         const pause = pauseState(c);
-        pause.indefinite = false; pause.handover = false; pause.until = null; pause.typingUntil = null;
+        pause.indefinite = false; delete pause.manualPause; pause.handover = false; pause.until = null; pause.typingUntil = null;
         c = this.invalidate({ ...c, pause, control: held(pause,this.clock()) ? 'manual' : 'assistant_allowed' },true);
       }
       if((p.kind==='delegate' || p.kind==='configure' && p.mode==='auto_reply')
@@ -805,7 +830,7 @@ export class Workflow {
           if (this.groupUnknown(c.id)) throw new DomainError('delivery_unknown');
         }
         const pause = pauseState(c);
-        pause.indefinite = p.mode === 'never_reply'; pause.handover = false; pause.until = null; pause.typingUntil = null; pause.catchUpMessageId = null;
+        pause.indefinite = p.mode === 'never_reply'; delete pause.manualPause; pause.handover = false; pause.until = null; pause.typingUntil = null; pause.catchUpMessageId = null;
         c = this.invalidate({ ...c, pause, mode: p.mode, control: held(pause,this.clock()) ? 'manual' : 'assistant_allowed', policyVersion: c.policyVersion+1 },true);
         if (p.mode === 'auto_reply') this.store.saveGrant({ id: randomUUID(), accountId: this.accountId, conversationId: c.id,
           expiresAt: p.expiresAt, maxUnits: p.maxUnits, successfulUnits: 0, reservedUnits: 0, state: 'active' });
@@ -1009,7 +1034,7 @@ export class Workflow {
             }
           } else for (const pending of outbox.components) if (pending.state === 'queued') this.release(outbox, pending, 'cancelled');
           outbox.state = outboxState(outbox.components); this.store.saveOutbox(outbox);
-          if(result.state === 'accepted' && outbox.origin === 'owner_manual')this.ownerSent(this.conversation(outbox.conversationId),this.clock(),component.kind === 'text' || component.kind === 'image' || component.kind === 'audio');
+          if(result.state === 'accepted' && outbox.origin === 'owner_manual')this.ownerSent(this.conversation(outbox.conversationId),this.clock(),component.kind === 'text' || component.kind === 'image' || component.kind === 'audio',true);
         });
       }
       return this.store.transaction(() => {

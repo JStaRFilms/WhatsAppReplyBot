@@ -11,6 +11,7 @@ export const PauseState = z.object({
   until: z.number().nullable(), indefinite: z.boolean(), handover: z.boolean(),
   composing: z.boolean(), typingUntil: z.number().nullable(), sending: z.boolean(),
   catchUpMessageId: z.string().nullable(),
+  manualPause: z.boolean().optional(),
 });
 export type PauseState = z.infer<typeof PauseState>;
 export const NameSource = z.enum(['wa_saved', 'phone_matched', 'wa_notify', 'wa_verified', 'number', 'unknown', 'legacy']);

@@ -36,3 +36,31 @@ test('provider schema uses an object envelope with anyOf and validates the retur
   };
   assert.deepEqual(await new OpenRouterClient({ apiKey: 'synthetic-test-key', allowRemote: true, ownerConsent: true, fetcher }).generate(context), action);
 });
+
+test('serialized transcript embeds multi-hop replyTo chains and omits internal database fields', async () => {
+  const base = { accountId: 'a', conversationId: 'c', source: 'live' as const, statusReply: false, statusContext: null, media: null, reaction: null };
+  const context: ModelContext = {
+    instructions: 'Propose only',
+    messages: [
+      { ...base, id: 'm1', transportId: 't1', direction: 'inbound', authorship: 'contact_written', text: 'Root topic', occurredAt: 1, quotedMessageId: null },
+      { ...base, id: 'm2', transportId: 't2', direction: 'outbound', authorship: 'owner_written', text: 'That?', occurredAt: 2, quotedMessageId: 'm1' },
+      { ...base, id: 'm3', transportId: 't3', direction: 'inbound', authorship: 'contact_written', text: 'Yes classes ended', occurredAt: 3, quotedMessageId: 'm2' },
+    ],
+    memories: [], styleExamples: [], limitations: [], worstCaseTextTokens: 400,
+  };
+  let serialized: { messages: Array<Record<string, unknown>> } | undefined;
+  const fetcher: typeof fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    serialized = JSON.parse(body.messages[1].content);
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ action: { kind: 'text', text: 'Got it', reason: 'Synthetic.' } }) } }] }));
+  };
+  await new OpenRouterClient({ apiKey: 'synthetic-test-key', allowRemote: true, ownerConsent: true, fetcher }).generate(context);
+  const last = serialized?.messages.find(m => m.id === 'm3');
+  assert.ok(last);
+  assert.equal('accountId' in last, false);
+  assert.equal('transportId' in last, false);
+  assert.deepEqual(last.replyTo, {
+    id: 'm2', speaker: 'you', text: 'That?',
+    replyTo: { id: 'm1', speaker: 'contact', text: 'Root topic' },
+  });
+});

@@ -415,8 +415,9 @@ export class WhatsAppAdapter {
     const unresolved = jid.endsWith('@lid');
     const c: Conversation = { id: jid, accountId: this.flow.accountId, contactId: jid,
       name: unresolved ? 'Unknown contact' : jid.split('@')[0] || 'Unknown contact', nameSource: unresolved ? 'unknown' : 'number', nameRevision: 0, kind: unresolved ? 'unknown' : 'direct',
-      mode: null, excluded: false, control: 'assistant_allowed', workflowVersion: 1, policyVersion: 1,
-      lastHumanActivityAt: 0, hours: null };
+      mode: null, excluded: false, control: 'manual', workflowVersion: 1, policyVersion: 1,
+      lastHumanActivityAt: 0, hours: null,
+      pause: { until: null, indefinite: true, handover: false, composing: false, typingUntil: null, sending: false, catchUpMessageId: null } };
     this.flow.store.saveConversation(c); return c;
   }
   private scopedChat(envelope: WAMessage['key'], target?: WAMessage['key'] | null): string | undefined {

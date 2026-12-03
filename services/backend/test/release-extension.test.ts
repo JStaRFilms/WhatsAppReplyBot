@@ -183,7 +183,9 @@ for (const enabled of [false,true]) {
         assert.equal(f.store.messages('a',phone)[0]?.transportId,'later');
         assert.equal(f.store.messages('a',lid).length,0);
         assert.equal(f.incoming.length,1); assert.equal(f.incoming[0]?.conversationId,phone);
-        assert.equal(f.flow.conversation(phone).control,'assistant_allowed');
+        assert.equal(f.flow.conversation(phone).control,'manual');
+        assert.equal(f.flow.conversation(phone).pause?.indefinite,true);
+        assert.equal(f.flow.conversation(phone).pause?.manualPause,undefined);
         assert.equal(f.flow.conversation(phone).name,'Later push');
         await f.adapter.stop();
         f.ev.emit('contacts.upsert',[{id:'50051@lid',phoneNumber:'15550000051@s.whatsapp.net',name:'Stale socket'}]);
@@ -330,7 +332,7 @@ test('mandatory serialized overflow rejects before fake fetch without removing l
   for (const field of ['instructions','owner','trigger','quote'] as const) {
     const context = minimalContext();
     if (field === 'instructions') context.instructions = 'é'.repeat(3500);
-    if (field === 'owner') context.ownerInstructions = {text:'a'.repeat(4000),revision:1};
+    if (field === 'owner') context.ownerInstructions = {text:'a'.repeat(4500),revision:1};
     if (field === 'trigger') context.messages = [{...message(),text:'a'.repeat(7000)}];
     if (field === 'quote') context.messages = [{...message('quote'),text:'a'.repeat(7000)},{...message(),quotedMessageId:'quote'}];
     await assert.rejects(client.generate(context),/context_budget_exceeded/);

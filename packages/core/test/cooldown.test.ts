@@ -47,3 +47,56 @@ test('subsequent owner sends reset cooldown; handovers wait for an owner respons
  flow.quickControl('c1','extend','extend');assert.equal(flow.conversation('c1').pause?.until,1100000);
  }finally{store.close();}
 });
+
+test('messaging a default-paused chat from the app graduates it to draft_only with cooldown, while manual pause stays paused forever',async()=>{
+ const store=new SqliteStore();let now=1000;const flow=new Workflow(store,'a',()=>now);
+ const phone='15550000010@s.whatsapp.net', lid='15550000010@lid';
+ const defaultPause={until:null,indefinite:true,handover:false,composing:false,typingUntil:null,sending:false,catchUpMessageId:null};
+ try{
+  store.saveConversation({...chat(phone),mode:null,control:'manual',pause:defaultPause});
+  store.saveConversation({...chat(lid),kind:'unknown',mode:null,control:'manual',pause:defaultPause});
+  store.saveWaAlias('a',lid,phone);
+  // Native WhatsApp phone send must NOT graduate a default-paused chat.
+  flow.observe({...message('phone-out',phone),direction:'outbound',authorship:'owner_written',occurredAt:1000},true);
+  assert.equal(flow.conversation(phone).mode,null);
+  assert.equal(flow.conversation(phone).pause?.indefinite,true);
+  now=400000;flow.expirePauses();
+  assert.equal(flow.effectiveConversation(phone).control,'manual');
+
+  // Sending from Otherme graduates default-paused chat (and unblocks its alias) to draft_only with 5-min cooldown.
+  const appSend=flow.manualSend(phone,{kind:'text',text:'Hey from Otherme',reason:'Owner message'},'app-send-1');
+  await flow.dispatch(appSend.id,async()=>({state:'accepted',transportId:'app-t1'}));
+  assert.equal(flow.conversation(phone).mode,'draft_only');
+  assert.equal(flow.conversation(phone).pause?.indefinite,false);
+  assert.equal(flow.conversation(phone).pause?.until,700000);
+  assert.equal(flow.conversation(lid).pause?.indefinite,false);
+  now=410000;flow.observe({...message('contact-reply',phone),occurredAt:410000});
+  now=700000;const jobs=flow.expirePauses();
+  assert.equal(flow.effectiveConversation(phone).control,'assistant_allowed');
+  assert.equal(jobs[0]?.conversationId,phone);assert.equal(jobs[0]?.messageId,'contact-reply');
+
+  // Manual pause locks the chat forever even when messaging from Otherme, until explicitly resumed.
+  const manualChat='15550000011@s.whatsapp.net';
+  store.saveConversation({...chat(manualChat),mode:null,control:'manual',pause:defaultPause});
+  flow.quickControl(manualChat,'indefinite','manual-pause');
+  assert.equal(flow.conversation(manualChat).pause?.manualPause,true);
+  const blockedSend=flow.manualSend(manualChat,{kind:'text',text:'Still paused',reason:'Owner message'},'app-send-2');
+  await flow.dispatch(blockedSend.id,async()=>({state:'accepted',transportId:'app-t2'}));
+  assert.equal(flow.conversation(manualChat).mode,null);
+  assert.equal(flow.conversation(manualChat).pause?.indefinite,true);
+  assert.equal(flow.conversation(manualChat).pause?.manualPause,true);
+  now=2000000;flow.expirePauses();
+  assert.equal(flow.effectiveConversation(manualChat).control,'manual');
+  flow.quickControl(manualChat,'resume','unpause');
+  assert.equal(flow.effectiveConversation(manualChat).control,'assistant_allowed');
+  assert.equal(flow.conversation(manualChat).pause?.manualPause,undefined);
+
+  // AI off (never_reply) must never graduate.
+  const offChat='15550000012@s.whatsapp.net';
+  store.saveConversation({...chat(offChat),mode:'never_reply',control:'manual',pause:defaultPause});
+  const offSend=flow.manualSend(offChat,{kind:'text',text:'No AI here',reason:'Owner message'},'app-send-3');
+  await flow.dispatch(offSend.id,async()=>({state:'accepted',transportId:'app-t3'}));
+  assert.equal(flow.conversation(offChat).mode,'never_reply');
+  assert.equal(flow.conversation(offChat).pause?.indefinite,true);
+ }finally{store.close();}
+});

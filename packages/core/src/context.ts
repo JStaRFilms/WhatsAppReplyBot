@@ -18,8 +18,8 @@ const instructions = 'You draft and reply AS the account holder to their WhatsAp
   + 'Outgoing/owner_written messages were sent by the account holder; outgoing assistant messages were sent by AI as them. '
   + 'Reply to the latest unanswered contact message using the shared transcript, never to the account holder\'s outgoing message. '
   + 'Do not answer again if their reply already addresses it. Do not claim to know personal facts absent from context. '
-  + 'Read consecutive incoming messages as one turn. Quote a visible message ID with quotedMessageId when '
-  + 'replying to an earlier point or when it clarifies what you mean; use an ordinary reply when the link is obvious. '
+  + 'Read consecutive incoming messages as one turn and follow replyTo quote chains (including what a quoted message itself quoted) so short messages make sense in full thread context. '
+  + 'When the contact raises multiple unanswered points or threads, address them (using text_sequence with quotedMessageId when replying to separate threads clarifies what you mean); use an ordinary reply when the link is obvious. '
   + 'Never invent quote IDs or force quoting every time. React to stickers naturally with an emoji, banter or silence '
   + 'when that fits; do not literally narrate the sticker unless asked. observedReactions describe who reacted '
   + 'to each message. Distinguish owner, contact and assistant reactions; unknown legacy reactions have no verified actor. '
@@ -36,12 +36,22 @@ const instructions = 'You draft and reply AS the account holder to their WhatsAp
   + 'such as "Confirm what you meant before I reply." Do not refer to them as the owner.';
 
 export function requiredContextMessageIds(messages: Message[]): Set<string> {
+  const byId = new Map(messages.map(m => [m.id, m]));
   const required = new Set<string>();
-  for (const message of [messages.at(-1),messages.filter(m => m.direction === 'inbound').at(-1)]) {
-    if (!message) continue;
-    required.add(message.id);
-    if (message.quotedMessageId) required.add(message.quotedMessageId);
-  }
+  const walk = (start: Message | undefined) => {
+    let current = start;
+    let hops = 0;
+    while (current && hops <= 6 && !required.has(current.id)) {
+      required.add(current.id);
+      if (!current.quotedMessageId) break;
+      const quoted = byId.get(current.quotedMessageId);
+      if (!quoted) { required.add(current.quotedMessageId); break; }
+      current = quoted;
+      hops++;
+    }
+  };
+  walk(messages.at(-1));
+  walk(messages.filter(m => m.direction === 'inbound').at(-1));
   return required;
 }
 

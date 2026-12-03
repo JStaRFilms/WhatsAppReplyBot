@@ -445,14 +445,42 @@ export class SqliteStore {
     const recent = this.historyRows(accountId,group.memberIds,Number.MAX_SAFE_INTEGER,20).reverse()
       .map(m => this.historyMessage(accountId,conversationId,m,now)).filter(m => this.historySource(accountId,conversationId,m.id,now)?.state === 'available');
     const selected = new Map<string,Message>();
+    const addWithQuoteChain = (start: Message | undefined, maxHops = 6) => {
+      let current = start;
+      let hops = 0;
+      const seen = new Set<string>();
+      while (current && hops <= maxHops && !seen.has(current.id)) {
+        seen.add(current.id);
+        if (this.historySource(accountId,conversationId,current.id,now)?.state !== 'available') break;
+        selected.set(current.id,current);
+        if (!current.quotedMessageId) break;
+        const quote = this.historySource(accountId,conversationId,current.quotedMessageId,now);
+        if (quote?.state !== 'available') break;
+        current = quote.message;
+        hops++;
+      }
+    };
     const inboundRow = this.historyRows(accountId,group.memberIds,Number.MAX_SAFE_INTEGER,1,undefined,'inbound')[0];
     const inbound = inboundRow ? this.historyMessage(accountId,conversationId,inboundRow,now) : undefined;
-    for (const m of [recent.at(-1),inbound]) if (m && this.historySource(accountId,conversationId,m.id,now)?.state === 'available') {
-      selected.set(m.id,m);
-      const quote = m.quotedMessageId ? this.historySource(accountId,conversationId,m.quotedMessageId,now) : undefined;
-      if (quote?.state === 'available') selected.set(quote.messageId,quote.message);
+    addWithQuoteChain(recent.at(-1));
+    addWithQuoteChain(inbound);
+    const tailInbound: Message[] = [];
+    for (let i = recent.length - 1; i >= 0 && tailInbound.length < 6; i--) {
+      const m = recent[i];
+      if (!m || m.direction !== 'inbound') break;
+      tailInbound.push(m);
     }
-    for (const m of recent.toReversed()) if (selected.size < 20) selected.set(m.id,m);
+    for (const m of tailInbound) addWithQuoteChain(m);
+    for (const m of recent.toReversed()) {
+      if (selected.size < 20) selected.set(m.id,m);
+    }
+    for (const m of [...selected.values()]) {
+      if (selected.size >= 20) break;
+      if (m.quotedMessageId && !selected.has(m.quotedMessageId)) {
+        const quote = this.historySource(accountId,conversationId,m.quotedMessageId,now);
+        if (quote?.state === 'available') selected.set(quote.messageId,quote.message);
+      }
+    }
     const examples = this.historyRows(accountId,group.memberIds,Number.MAX_SAFE_INTEGER,3,undefined,'style')
       .filter(m => this.historySource(accountId,conversationId,m.id,now)?.state === 'available');
     return {messages:[...selected.values()].sort((a,b) => a.occurredAt-b.occurredAt || a.id.localeCompare(b.id)),examples,memberIds:group.memberIds};

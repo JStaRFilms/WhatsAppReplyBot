@@ -51,3 +51,16 @@ test('model output is strict and reactions consume units', () => {
   assert.equal(actionUnits(Action.parse({ kind: 'reaction_plus_text', text: 'lol', reaction: { targetMessageId: 'm', emoji: '😂' }, reason: 'fits' })), 2);
   assert.equal(Action.safeParse({ kind: 'text', text: 'hello', reason: 'ok', grant: true }).success, false);
 });
+
+test('multi-hop quote chains remain required in context even when earlier hops sit beyond the recent window', () => {
+  const c = chat();
+  const root = { ...message('m-root'), text: 'Root topic from earlier', occurredAt: 1 };
+  const filler = Array.from({ length: 26 }, (_, i) => ({ ...message('f-' + i), text: 'filler ' + i, occurredAt: 10 + i }));
+  const hop1 = { ...message('m-hop1'), direction: 'outbound' as const, authorship: 'owner_written' as const, text: 'That?', quotedMessageId: 'm-root', occurredAt: 100 };
+  const latest = { ...message('m-latest'), text: 'Yes classes ended', quotedMessageId: 'm-hop1', occurredAt: 101 };
+  const ctx = buildContext(c, 'a', [root, ...filler, hop1, latest], [], 8000, 200);
+  const ids = new Set(ctx.messages.map(m => m.id));
+  assert.ok(ids.has('m-latest'));
+  assert.ok(ids.has('m-hop1'));
+  assert.ok(ids.has('m-root'));
+});

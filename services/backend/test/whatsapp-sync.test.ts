@@ -529,3 +529,27 @@ test('history contacts with both identity fields and pre-alias LID names resolve
   assert.equal(f.flow.conversation(chat).name,'Native push');
   assert.equal(f.store.contactNames('a',chat).some(row => row.source === 'wa_saved'),false);
 });
+
+test('Baileys patch acks top-level status stanzas, drains multi-batch offline queues, and diagnostics label them safely', async t => {
+  const f = await fixture(t);
+  const warn = t.mock.method(console,'warn',() => {});
+  const logger = f.config.logger;
+  assert.ok(logger);
+  logger.warn('Buffer timeout reached, auto-flushing');
+  logger.warn({ error: new Error('WebSocket Error: 15556667777') }, 'failed to request offline batch');
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['WhatsApp protocol.', { message: 'Buffer timeout reached, auto-flushing' }],
+    ['WhatsApp protocol.', { message: 'failed to request offline batch', error: { name: 'Error', code: null, message: 'WebSocket error' } }],
+  ]);
+  const { readFileSync } = await import('node:fs');
+  const { createRequire } = await import('node:module');
+  const req = createRequire(import.meta.url);
+  const baileysRoot = req.resolve('@whiskeysockets/baileys').replace(/\/lib\/index\.js$/, '');
+  const socketSrc = readFileSync(`${baileysRoot}/lib/Socket/socket.js`, 'utf8');
+  const recvSrc = readFileSync(`${baileysRoot}/lib/Socket/messages-recv.js`, 'utf8');
+  assert.match(socketSrc, /const requestOfflineBatch = async/);
+  assert.match(socketSrc, /offlineStanzas >= 100/);
+  assert.match(socketSrc, /offlineDone = true/);
+  assert.match(recvSrc, /ws\.on\('CB:status'/);
+  assert.match(recvSrc, /\['status', handleStatus\]/);
+});

@@ -6,7 +6,7 @@ settings:
 
 patchedDependencies:
   '@whiskeysockets/baileys@7.0.0-rc14':
-    hash: 42374eca1d23d2a714f312d84d8642fff0dd57e3f9e575002edf694c0549a8d8
+    hash: 115c50aae4af4e809d2f7a92882b03cb9d13ccabff825b647499f74a28e1a20c
     path: patches/@whiskeysockets__baileys@7.0.0-rc14.patch
 
 importers:
@@ -148,7 +148,7 @@ importers:
         version: link:../../packages/core
       '@whiskeysockets/baileys':
         specifier: 7.0.0-rc14
-        version: 7.0.0-rc14(patch_hash=42374eca1d23d2a714f312d84d8642fff0dd57e3f9e575002edf694c0549a8d8)(sharp@0.35.5(@types/node@24.19.2))
+        version: 7.0.0-rc14(patch_hash=115c50aae4af4e809d2f7a92882b03cb9d13ccabff825b647499f74a28e1a20c)(sharp@0.35.5(@types/node@24.19.2))
       fastify:
         specifier: 5.12.7
         version: 5.12.7
@@ -5332,7 +5332,7 @@ snapshots:
 
   '@ungap/structured-clone@1.4.0': {}
 
-  '@whiskeysockets/baileys@7.0.0-rc14(patch_hash=42374eca1d23d2a714f312d84d8642fff0dd57e3f9e575002edf694c0549a8d8)(sharp@0.35.5(@types/node@24.19.2))':
+  '@whiskeysockets/baileys@7.0.0-rc14(patch_hash=115c50aae4af4e809d2f7a92882b03cb9d13ccabff825b647499f74a28e1a20c)(sharp@0.35.5(@types/node@24.19.2))':
     dependencies:
       '@cacheable/node-cache': 1.7.6
       '@hapi/boom': 9.1.4

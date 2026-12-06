@@ -446,7 +446,14 @@ export class Workflow {
     pause.sending = false;
     pause.until = Math.max(pause.until ?? 0,at+OWNER_COOLDOWN);
     pause.catchUpMessageId = null;
-    if (text) { pause.handover = false; this.resolveHandovers(c.id,at); }
+    if (text) {
+      pause.handover = false; this.resolveHandovers(c.id,at);
+      const members = this.store.historyGroup(this.accountId,c.id).memberIds;
+      for (const draft of this.store.reviewDrafts(this.accountId,members)) {
+        const trigger = this.store.message(this.accountId,draft.triggerMessageId);
+        if (draft.reviewHold && at >= (trigger?.occurredAt ?? draft.createdAt)) this.store.saveDraft({...draft,state:'dismissed'});
+      }
+    }
     this.store.saveConversation({ ...c, mode, control: 'manual', pause });
   }
   pause(conversationId: string, requestId: string): Conversation {
@@ -641,9 +648,10 @@ export class Workflow {
         || media.expiresAt!==null && media.expiresAt<=this.clock())throw new DomainError('audio_source_unavailable',410);
     }
   }
-  createDraft(conversationId: string, proposed: Action, expectedVersion: number, requestId: string, audioSourceIds:string[] = []): Draft {
+  createDraft(conversationId: string, proposed: Action, expectedVersion: number, requestId: string, audioSourceIds:string[] = [],
+    options?: {replaceReview:true}): Draft {
     const action = normalizeGeneratedAction(proposed);
-    return this.request(requestId, { operation: 'draft', conversationId, action, expectedVersion, ...(audioSourceIds.length ? {audioSourceIds} : {}) }, Draft, () => {
+    return this.request(requestId, { operation: 'draft', conversationId, action, expectedVersion, ...(audioSourceIds.length ? {audioSourceIds} : {}), ...options }, Draft, () => {
       let c = this.conversation(conversationId);
       const effective = this.effectiveConversation(c.id);
       if (!aiAccess(effective, this.accountId) || effective.control === 'manual' || !inPermittedHours(effective,this.clock())) throw new DomainError('ai_access_denied', 403);
@@ -651,11 +659,15 @@ export class Workflow {
       this.targets(c, action);this.checkAudioSources(c,audioSourceIds);
       const trigger = this.store.contextMessages(this.accountId,c.id,this.clock()).messages.filter(m => m.direction === 'inbound').at(-1);
       if (!trigger) throw new DomainError('no_inbound_message', 422);
+      const group = this.store.historyGroup(this.accountId,c.id);
+      const replaced = options?.replaceReview ? this.store.reviewDrafts(this.accountId,group.memberIds) : [];
       if (action.kind === 'handover') c = this.takeOver(c,true);
       const draft = Draft.parse({ id: randomUUID(), accountId: this.accountId, conversationId, triggerMessageId: trigger.id,
-        workflowVersion: c.workflowVersion, policyVersion: c.policyVersion, sourceEpoch:this.store.historyGroup(this.accountId,c.id).sourceEpoch, revision: 1, action, ...(audioSourceIds.length ? {audioSourceIds} : {}),
+        workflowVersion: c.workflowVersion, policyVersion: c.policyVersion, sourceEpoch:group.sourceEpoch, revision: 1, action, ...(audioSourceIds.length ? {audioSourceIds} : {}),
         state: action.kind === 'handover' ? 'needs_owner' : action.kind === 'silence' ? 'dismissed' : 'pending',
-        createdAt: this.clock(), handoverAt: action.kind === 'handover' ? this.clock() : null, edited: false });
+        createdAt: this.clock(), handoverAt: action.kind === 'handover' ? this.clock() : null, edited: false,
+        ...(options?.replaceReview && action.kind !== 'handover' && action.kind !== 'silence' ? {reviewHold:true} : {}) });
+      for (const previous of replaced) this.store.saveDraft({...previous,state:'dismissed'});
       this.store.saveDraft(draft); return draft;
     });
   }
@@ -1057,7 +1069,10 @@ export class Workflow {
   }
   recover(preserveHandovers = false): void {
     this.store.transaction(() => {
-      const handedOver = new Set(this.store.drafts(this.accountId).filter(d => !preserveHandovers && d.state === 'needs_owner').map(d => d.conversationId));
+      const drafts = this.store.drafts(this.accountId);
+      // Adopt existing pending drafts, but don't reopen historical stale ones.
+      for (const draft of drafts) if (draft.state === 'pending' && !draft.reviewHold) this.store.saveDraft({...draft,reviewHold:true});
+      const handedOver = new Set(drafts.filter(d => !preserveHandovers && d.state === 'needs_owner').map(d => d.conversationId));
       for (const id of handedOver) {
         const c = this.conversation(id);
         if (c.control === 'assistant_allowed') this.resolveHandovers(c.id);

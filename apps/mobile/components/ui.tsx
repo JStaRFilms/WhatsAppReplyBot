@@ -2,11 +2,12 @@ import { Keyboard, KeyboardAvoidingView, Pressable, ScrollView, Text, TextInput,
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApp } from '../lib/app-state';
-import { fonts } from '../lib/theme';
-export function Page({ children, scroll = true, title, header, bottomInset = false, hideServiceStrip = false }: {
-  children: ReactNode; scroll?: boolean; title?: string; header?: ReactNode; bottomInset?: boolean; hideServiceStrip?: boolean;
+import { fonts, type Palette } from '../lib/theme';
+export function Page({ children, scroll = true, title, header, bottomInset = false, hideServiceStrip = false, colors }: {
+  children: ReactNode; scroll?: boolean; title?: string; header?: ReactNode; bottomInset?: boolean; hideServiceStrip?: boolean; colors?:Palette;
 }) {
-  const { palette } = useApp();
+  const { palette:theme } = useApp();
+  const palette = colors ?? theme;
   const insets = useSafeAreaInsets();
   const root = useRef<View>(null); const content = useRef<ScrollView>(null);
   const [keyboardOffset, setKeyboardOffset] = useState(0);
@@ -60,14 +61,16 @@ export function ErrorNotice() {
     <Text selectable style={{ fontFamily: fonts.regular, color: palette.danger, fontSize: 14 }}>{error}</Text>
   </Pressable>;
 }
-export function Button({ label, onPress, secondary = false, disabled = false, style }: {
-  label: string; onPress: () => void; secondary?: boolean; disabled?: boolean; style?: ViewStyle;
+export function Button({ label, onPress, secondary = false, disabled = false, style, compact = false, colors }: {
+  label: string; onPress: () => void; secondary?: boolean; disabled?: boolean; style?: ViewStyle; compact?:boolean; colors?:Palette;
 }) {
-  const { palette } = useApp();
+  const { palette:theme } = useApp();
+  const palette = colors ?? theme;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress}
-    style={[{ paddingHorizontal: 16, paddingVertical: 12, minHeight: 48, borderRadius: 24, justifyContent: 'center',
-      backgroundColor: secondary ? palette.surface : palette.accent, opacity: disabled ? 0.45 : 1, alignItems: 'center' }, style]}>
-    <Text style={{ fontFamily: fonts.semibold, fontSize: 14, textAlign: 'center', color: secondary ? palette.text : palette.accentText }}>{label}</Text>
+    style={[{ paddingHorizontal:compact ? 12 : 16,paddingVertical:compact ? 7 : 12,minHeight:compact ? 34 : 48,borderRadius:compact ? 8 : 24,
+      borderWidth:compact && secondary ? 1 : 0,borderColor:palette.border,justifyContent:'center',
+      backgroundColor:secondary ? palette.surface : palette.accent,opacity:disabled ? 0.45 : 1,alignItems:'center' }, style]}>
+    <Text style={{fontFamily:fonts.semibold,fontSize:compact ? 13 : 14,textAlign:'center',color:secondary ? palette.text : palette.accentText}}>{label}</Text>
   </Pressable>;
 }
 export function EmptyConnection() {

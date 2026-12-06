@@ -3,7 +3,7 @@ import { Alert, Pressable, Text, View } from 'react-native';
 import { Camera, FileAudio, Image, Paperclip } from 'lucide-react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { useApp } from '../lib/app-state';
-import { fonts } from '../lib/theme';
+import { fonts, type Palette } from '../lib/theme';
 
 export interface PickedImage {
   uri: string;
@@ -19,9 +19,12 @@ export interface AttachmentPickerProps {
   beforePick: () => Promise<void>;
   onPickAudio: () => void;
   audioDisabled: boolean;
+  desktop?:boolean;
+  colors?:Palette;
 }
-export function AttachmentPicker({disabled,onPick,onBusyChange,beforePick,onPickAudio,audioDisabled}: AttachmentPickerProps) {
-  const {palette} = useApp();
+export function AttachmentPicker({disabled,onPick,onBusyChange,beforePick,onPickAudio,audioDisabled,desktop=false,colors}: AttachmentPickerProps) {
+  const {palette:theme} = useApp();
+  const palette = colors ?? theme;
   const [open,setOpen] = useState(false);
   const [busy,setBusy] = useState(false);
   const picking = useRef(false);
@@ -69,7 +72,7 @@ export function AttachmentPicker({disabled,onPick,onBusyChange,beforePick,onPick
     }
   }
   return <View style={{position:'relative'}}>
-    {open && !disabled && <View style={{position:'absolute',bottom:48,right:0,minWidth:180,zIndex:20,
+    {open && !disabled && <View style={{position:'absolute',bottom:48,...(desktop ? {left:0} : {right:0}),minWidth:180,zIndex:20,
       backgroundColor:palette.surface,borderColor:palette.border,borderWidth:1,borderRadius:12,padding:4}}>
       <Pressable accessibilityRole="button" accessibilityLabel="Choose image from gallery" onPress={() => {void pick(false);}}
         style={{flexDirection:'row',alignItems:'center',gap:10,padding:12}}>
@@ -86,8 +89,8 @@ export function AttachmentPicker({disabled,onPick,onBusyChange,beforePick,onPick
     </View>}
     <Pressable accessibilityRole="button" accessibilityLabel="Attach file" accessibilityState={{expanded:open,disabled:disabled || busy}}
       disabled={disabled || busy} onPress={() => setOpen(value => !value)}
-      style={{width:48,height:48,alignItems:'center',justifyContent:'center',opacity:disabled || busy ? 0.45 : 1}}>
-      <Paperclip size={22} color={palette.text}/>
+      style={{width:desktop ? 36 : 48,height:desktop ? 44 : 48,alignItems:'center',justifyContent:'center',opacity:disabled || busy ? 0.45 : 1}}>
+      <Paperclip size={desktop ? 18 : 22} color={desktop ? palette.muted : palette.text}/>
     </Pressable>
   </View>;
 }

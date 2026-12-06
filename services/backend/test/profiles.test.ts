@@ -143,7 +143,11 @@ test('discovery retains the runtime scope while quiescing, then advances with th
 
 test('admitted model work is drained; timeout stays blocked and late completion cannot create a draft', async () => {
   const f = fixture(); const scope = f.registry.scope(); const store = new SqliteStore();
-  store.saveConversation(chat(scope.accountId)); store.saveModelConsent(scope.accountId, true);
+  const conversation = chat(scope.accountId);
+  store.saveConversation(conversation); store.saveModelConsent(scope.accountId, true);
+  store.saveMessage({id:'inbound',transportId:'inbound',accountId:scope.accountId,conversationId:conversation.id,
+    direction:'inbound',authorship:'contact_written',text:'Synthetic question',occurredAt:1000,source:'live',
+    quotedMessageId:null,statusReply:false,statusContext:null,media:null,reaction:null});
   let complete: () => void = () => {}; let entered: () => void = () => {};
   const started = new Promise<void>(resolve => { entered = resolve; });
   const model = new Promise<void>(resolve => { complete = resolve; }); let notified = false;
@@ -152,7 +156,7 @@ test('admitted model work is drained; timeout stays blocked and late completion 
     profiles: { registry: f.registry, drainTimeoutMs: 30, onQuiesced: async () => { notified = true; } } });
   try {
     const drafting = app.inject({ method: 'POST', url: '/v1/conversations/'+chat(scope.accountId).id+'/draft', headers: headers(scope), payload: { requestId: 'draft' } });
-    void drafting.then(() => {}); await started;
+    await Promise.race([started,drafting.then(()=>assert.fail('Fixture returned before entering the model'))]);
     assert.equal((await app.inject({ method: 'POST', url: '/v1/profile-transitions', headers: headers(scope), payload: { kind: 'create', label: 'B', requestId: 'timeout', confirm: true } })).statusCode, 202);
     await until(() => f.registry.current()?.state === 'failed');
     assert.equal(f.registry.current()?.error, 'profile_drain_timeout'); assert.equal(notified, false);

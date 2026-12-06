@@ -36,6 +36,7 @@ test('Settings uses the typed consent response before snapshot refresh and keys 
   const h=lifecycleHooks(),response=deferred(),calls=[],app={palette:{},themeChoice:'light',baseUrl:'http://synthetic.local',status:'online',pcStatus:'authenticated',hasSavedCredential:true,
     client:{},sessionKey:'accepted-binding-a',snapshot:{...snapshot(scope()),model:'openai/gpt-6-luna'},perform:async(_path,_schema,payload)=>{calls.push(payload);return response.promise;}};
   const component=load('app/(tabs)/settings.tsx',{react:h.react,'react-native':{Text:'text',TextInput:'input',View:'view'},zod:require('zod'),
+    'expo-router':{useLocalSearchParams:()=>({})},'../../lib/responsive':{useWideLayout:()=>false},
     '../../lib/app-state':{useApp:()=>app},'../../components/ui':{Page:'page',Button:'button'},'../../components/whatsapp-connection':{WhatsAppConnection:'whatsapp'},
     '../../components/profile-controls':{ProfileControls:'profiles'},'../../components/release-settings':{ReleaseSettings:'extension'},'../../lib/theme':{fonts:{}}});
   const render=()=>h.commit(component.default);

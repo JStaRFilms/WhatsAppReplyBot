@@ -21,6 +21,7 @@ const lan = process.argv.includes('--lan');
 const remote = process.argv.includes('--enable-openrouter');
 if (remote && !process.env.OPENROUTER_API_KEY) throw new Error('Set OPENROUTER_API_KEY in the backend .env before enabling OpenRouter.');
 const apiKey = process.env.OPENROUTER_API_KEY ?? '';
+const accountBackgroundDraftLimit = z.coerce.number().int().positive().optional().parse(process.env.OTHERME_DAILY_BACKGROUND_DRAFT_LIMIT || undefined);
 const registry = live ? new ProfileRegistry(runtime) : undefined;
 const profileScope = registry?.scope() ?? { profileId: 'original', accountId: DEMO_ACCOUNT, revision: 0 };
 const paths = profilePaths(runtime, profileScope.profileId);
@@ -49,7 +50,7 @@ async function notifyQuiesced(requestId: string): Promise<void> {
 }
 const addresses = Object.entries(networkInterfaces()).flatMap(([name, entries]) =>
   (entries ?? []).filter(i => !i.internal && i.family === 'IPv4' && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(i.address)).map(i => ({ name, address: i.address })));
-const app = createApp({ store, token, accountId, profileScope,
+const app = createApp({ store, token, accountId, profileScope, ...(accountBackgroundDraftLimit === undefined ? {} : {accountBackgroundDraftLimit}),
   ...(registry ? { profiles: { registry, activation, ...(owningLauncher ? { onQuiesced: operation => notifyQuiesced(operation.requestId) } : {}) } } : {}),
   launcher:{rootId,instanceId}, headless,
   desktopDir: fileURLToPath(new URL('../../../apps/mobile/dist/', import.meta.url)),

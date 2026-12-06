@@ -121,6 +121,7 @@ export const Draft = z.object({
   workflowVersion: z.number(), policyVersion: z.number(), sourceEpoch: z.number().int().nonnegative().optional(), revision: z.number().int().positive(),
   action: Action, audioSourceIds:z.array(z.string().min(1)).max(4).optional(), state: z.enum(['pending', 'needs_owner', 'approved', 'dismissed', 'stale', 'resolved']),
   createdAt: z.number(), handoverAt: z.number().nullable().optional(), edited: z.boolean(),
+  reviewHold: z.literal(true).optional(),
 });
 export type Draft = z.infer<typeof Draft>;
 export const Grant = z.object({

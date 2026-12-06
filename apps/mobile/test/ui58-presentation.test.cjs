@@ -111,6 +111,7 @@ function settingsFixture(snapshot) {
   const h=lifecycleHooks(),calls=[],app={palette,themeChoice:'light',baseUrl:'http://synthetic.invalid',status:'online',pcStatus:'authenticated',hasSavedCredential:true,client:{},sessionKey:'ui58',snapshot,
     perform:async(path,schema,payload)=>{calls.push({path,payload});return{consent:payload.consent};}};
   const component=load('app/(tabs)/settings.tsx',{react:h.react,'react-native':{View:'view',Text:'text',TextInput:'input'},zod:require('zod'),
+    'expo-router':{useLocalSearchParams:()=>({})},'../../lib/responsive':{useWideLayout:()=>false},
     '../../lib/app-state':{useApp:()=>app},'../../lib/theme':{fonts:{}},'../../components/ui':{Page:'page',Button:'button'},
     '../../components/profile-controls':{ProfileControls:'profiles'},'../../components/whatsapp-connection':{WhatsAppConnection:'whatsapp'},'../../components/release-settings':{ReleaseSettings:'release'}});
   return{h,app,calls,render:()=>h.commit(component.default)};

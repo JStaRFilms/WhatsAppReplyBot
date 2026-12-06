@@ -59,6 +59,10 @@ export class SqliteStore {
       CREATE TABLE IF NOT EXISTS api_requests (
         account_id TEXT NOT NULL, request_id TEXT NOT NULL, payload_hash TEXT NOT NULL,
         result TEXT NOT NULL, PRIMARY KEY(account_id,request_id));
+      CREATE TABLE IF NOT EXISTS draft_usage (
+        account_id TEXT NOT NULL, day INTEGER NOT NULL, conversation_id TEXT NOT NULL,
+        attempts INTEGER NOT NULL, background_attempts INTEGER NOT NULL,
+        PRIMARY KEY(account_id,day,conversation_id));
       CREATE TABLE IF NOT EXISTS account_settings (
         account_id TEXT PRIMARY KEY, model_consent INTEGER NOT NULL DEFAULT 0 CHECK(model_consent IN (0,1)));
       CREATE TABLE IF NOT EXISTS history_versions (account_id TEXT NOT NULL,conversation_id TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(account_id,conversation_id));
@@ -888,6 +892,24 @@ export class SqliteStore {
     if(changed || message.media?.viewOnce || message.media?.access==='expired')this.suppressAsr(message.accountId,message.conversationId,message.transportId);
   }
   drafts(accountId: string, conversationId?: string): Draft[] { return this.list('drafts', accountId, Draft, conversationId); }
+  reviewDrafts(accountId: string, memberIds: string[]): Draft[] {
+    return this.db.prepare(`SELECT payload FROM drafts WHERE account_id=?
+      AND conversation_id IN (SELECT value FROM json_each(?))
+      AND (json_extract(payload,'$.state')='pending' OR
+        (json_extract(payload,'$.state')='stale' AND json_extract(payload,'$.reviewHold')=1))
+      ORDER BY rowid`).all(accountId,JSON.stringify(memberIds)).map(row=>Draft.parse(JSON.parse(Payload.parse(row).payload)));
+  }
+  draftUsage(accountId: string, memberIds: string[], day: number): { attempts: number; accountBackgroundAttempts: number } {
+    return z.object({attempts:z.number(),accountBackgroundAttempts:z.number()}).parse(this.db.prepare(`SELECT
+      COALESCE(SUM(CASE WHEN conversation_id IN (SELECT value FROM json_each(?)) THEN attempts ELSE 0 END),0) AS attempts,
+      COALESCE(SUM(background_attempts),0) AS accountBackgroundAttempts
+      FROM draft_usage WHERE account_id=? AND day=?`).get(JSON.stringify(memberIds),accountId,day));
+  }
+  recordDraftAttempt(accountId: string, conversationId: string, day: number, background: boolean): void {
+    this.db.prepare('DELETE FROM draft_usage WHERE account_id=? AND day<?').run(accountId,day);
+    this.db.prepare(`INSERT INTO draft_usage VALUES (?,?,?,1,?) ON CONFLICT(account_id,day,conversation_id) DO UPDATE SET
+      attempts=attempts+1, background_attempts=background_attempts+excluded.background_attempts`).run(accountId,day,conversationId,Number(background));
+  }
   draft(accountId: string, id: string): Draft | undefined { return this.read('drafts', accountId, id, Draft); }
   saveDraft(record: Draft): void { this.put('drafts', Draft.parse(record)); }
   grants(accountId: string, conversationId?: string): Grant[] { return this.list('delegations', accountId, Grant, conversationId); }

@@ -22,7 +22,7 @@ function fixture(rows=[message()]){
     '../../lib/uuid':{randomUUID:()=> 'composer-'+(++serial)},'@replybot/core/contracts':contracts,
     '../../components/voice-composer':{VoiceComposer:'voice'},'../../components/attachment-picker':{AttachmentPicker:'attachments'},'../../components/ui':{Page:'page',Button:'button'},
     '../../components/avatar':{Avatar:'avatar'},'../../components/chat-badge':{ChatBadge:'badge'},'../../components/media-viewer':{MediaViewer:'viewer'},'../../components/message-bubble':{MessageBubble:'bubble'},
-    '../../components/draft-card':{DraftCard:'draft'},'../../components/pause-controls':{PauseControls:'pause'},'../../components/permission-sheet':{PermissionSheet:'permissions'},
+    '../../components/draft-card':{DraftCard:'draft'},'../../components/desktop-draft-dock':{DesktopDraftDock:'desktop-dock'},'../../components/desktop-reactions':{DesktopReactions:'desktop-reactions'},'../../components/pause-controls':{PauseControls:'pause'},'../../components/permission-sheet':{PermissionSheet:'permissions'},
     '../../lib/app-state':{useApp:()=>app},'../../lib/api':api,'../../lib/pending-intents':{intentVisible},'../../lib/media-lease':{releaseMedia(){},releaseImage(){}},
     '../../components/outgoing-status':{OutgoingStatus:'status',OutboxStatus:'outbox-status'},'../../lib/local-drafts':{useLocalDraftIds:()=>[],useLocalDraft:()=>({text:'',setText(){},ready:true})},
     '../../lib/theme':{fonts:{}},'../../lib/history-cache':{},'../../lib/conversation-scroll':{useConversationScroll:()=>scrolling},

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TextInput, View, type TextInputKeyPressEvent } from 'react-native';
 import { useLocalSearchParams, useFocusEffect, useRouter } from 'expo-router';
 import { ChevronDown, ChevronLeft, Image as ImageIcon, Mic, SlidersHorizontal, Smile, X } from 'lucide-react-native';
 import { randomUUID } from '../../lib/uuid';
@@ -14,6 +14,8 @@ import { ChatBadge } from '../../components/chat-badge';
 import { MediaViewer } from '../../components/media-viewer';
 import { MessageBubble } from '../../components/message-bubble';
 import { DraftCard } from '../../components/draft-card';
+import { DesktopDraftDock } from '../../components/desktop-draft-dock';
+import { DesktopReactions, type ReactionAnchor } from '../../components/desktop-reactions';
 import { PauseControls } from '../../components/pause-controls';
 import { PermissionSheet } from '../../components/permission-sheet';
 import { useApp } from '../../lib/app-state';
@@ -22,7 +24,7 @@ import { intentVisible, type PendingIntent } from '../../lib/pending-intents';
 import { releaseMedia, releaseImage } from '../../lib/media-lease';
 import { OutgoingStatus } from '../../components/outgoing-status';
 import { useLocalDraft, useLocalDraftIds } from '../../lib/local-drafts';
-import { fonts } from '../../lib/theme';
+import { chatFirstDark, fonts } from '../../lib/theme';
 import { HistoryCache } from '../../lib/history-cache';
 import { useConversationScroll } from '../../lib/conversation-scroll';
 import { useComposerFocus } from '../../lib/composer-focus';
@@ -99,11 +101,19 @@ function outboxParts(box: Outbox, messages: readonly Message[], simulated?: bool
 }
 
 export default function ConversationScreen() {
-  const { id, draftId } = useLocalSearchParams<{ id: string; draftId?: string }>();
+  const { id, draftId, from } = useLocalSearchParams<{ id: string; draftId?: string; from?: string }>();
   const router = useRouter();
   const foreground = useForeground();
   const localDraftIds=useLocalDraftIds();
-  const { snapshot, palette, mutate, intents, refresh, history, status, reportError, composer, viewedMessages, client, discovery, mediaCache, clock } = useApp();
+  const { snapshot, palette:theme, dark, mutate, intents, refresh, history, status, reportError, composer, viewedMessages, client, discovery, mediaCache, clock } = useApp();
+  const [isDesktopWeb, setIsDesktopWeb] = useState(() => process.env.EXPO_OS === 'web' && typeof window !== 'undefined' && window.innerWidth >= 900);
+  useEffect(() => {
+    if (process.env.EXPO_OS !== 'web' || typeof window === 'undefined') return;
+    const sync = () => setIsDesktopWeb(window.innerWidth >= 900);
+    window.addEventListener('resize', sync);
+    return () => window.removeEventListener('resize', sync);
+  }, []);
+  const palette = isDesktopWeb && dark ? chatFirstDark : theme;
   const pending = useSyncExternalStore(intents.subscribe, intents.get, intents.get);
   const [composerIdentity] = useState(randomUUID);
   const turns = useRef(new Map<string, number>());
@@ -163,6 +173,9 @@ export default function ConversationScreen() {
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [reactionPicker, setReactionPicker] = useState(false);
   const [reactionEmoji, setReactionEmoji] = useState('');
+  const [reactionAnchor,setReactionAnchor]=useState<ReactionAnchor | null>(null);
+  const [recentReactions,setRecentReactions]=useState<string[]>([]);
+  useEffect(()=>setRecentReactions([]),[client]);
   const voice = useRef<VoiceComposerHandle>(null);
   const [selection, setSelection] = useState<{start:number;end:number} | undefined>();
   const [permissions, setPermissions] = useState(false); const [pauseState, setPauseState] = useState<'idle'|'pending'|'acknowledged'|'failed'>('idle');
@@ -171,11 +184,36 @@ export default function ConversationScreen() {
   const [draftFeedback, setDraftFeedback] = useState<{text:string;draft?:Draft} | null>(null);
   const [resolvedDraftIds, setResolvedDraftIds] = useState<string[]>([]);
   const [draftUnconfirmed,setDraftUnconfirmed]=useState(false);
+  const [openDraftId,setOpenDraftId]=useState<string | null>(draftId ?? null);
+  const [editingDock,setEditingDock]=useState(false);
   const draftUnknownScope=useRef<{id:string;client:typeof client} | null>(null);
   const [focused, setFocused] = useState(false);
   const focusedRef = useRef(false);
   const typing=useComposerFocus(id,client,focused && !viewer,foreground,!!text || !!quote || !!attachment);
   const {input}=typing;
+  const sizeComposer = useCallback(()=>{
+    const field = input.current;
+    if (!isDesktopWeb || typeof HTMLTextAreaElement==='undefined' || !(field instanceof HTMLTextAreaElement)) return;
+    const scrollTop = field.scrollTop;
+    field.style.height='0px';
+    const natural = field.scrollHeight;
+    const max = Math.min(196,Math.max(44,Math.floor(window.innerHeight*0.3)));
+    field.style.height=Math.max(44,Math.min(natural,max))+'px';
+    field.style.overflowY=natural>max ? 'auto' : 'hidden';
+    field.scrollTop=scrollTop;
+  },[input,isDesktopWeb]);
+  useLayoutEffect(sizeComposer,[sizeComposer,text,editingDock,id]);
+  useEffect(()=>{
+    if (!isDesktopWeb || typeof HTMLTextAreaElement==='undefined' || !(input.current instanceof HTMLTextAreaElement)) return;
+    const field=input.current;
+    let width=field.clientWidth;
+    const observer=new ResizeObserver(()=>{
+      if(field.clientWidth!==width){width=field.clientWidth;sizeComposer();}
+    });
+    observer.observe(field);
+    window.addEventListener('resize',sizeComposer);
+    return ()=>{observer.disconnect();window.removeEventListener('resize',sizeComposer);};
+  },[id,input,isDesktopWeb,sizeComposer]);
   const quoteMessage=(message:Message | null)=>{editQuote(message);typing.focus();};
   const viewedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const viewedProbe = useRef<(() => void) | undefined>(undefined);
@@ -191,8 +229,14 @@ export default function ConversationScreen() {
     dialogScope[kind]=open;dialogScope.revision++;cancelViewed();setDialogChange(value=>value+1);
   },[dialogScope,cancelViewed]);
   const pauseDialogVisibility=useCallback((open:boolean)=>setDialogVisible('pause',open),[setDialogVisible]);
-  const changeSelected=(message:Message | null)=>{setDialogVisible('reaction',message!==null);setSelected(message);if(message===null){setSelectedMode('actions');setMutationError(null);setEditDraftText('');setReactionPicker(false);setReactionEmoji('');}};
-  const changePermissions=(open:boolean)=>{setDialogVisible('permissions',open);setPermissions(open);};
+  const changeSelected=(message:Message | null,anchor:ReactionAnchor | null=null)=>{setDialogVisible('reaction',message!==null);setSelected(message);setReactionAnchor(anchor);if(message===null){setSelectedMode('actions');setMutationError(null);setEditDraftText('');setReactionPicker(false);setReactionEmoji('');}};
+  const changePermissions=(open:boolean)=>{
+    if(open && isDesktopWeb)setOpenDraftId(null);
+    setDialogVisible('permissions',open);setPermissions(open);
+  };
+  useEffect(()=>{
+    if (reactionAnchor && (!isDesktopWeb || !focused || !foreground || viewer)) changeSelected(null);
+  },[reactionAnchor,isDesktopWeb,focused,foreground,viewer]);
   // Closing a dialog starts a new measured, uncovered settling interval.
   useLayoutEffect(()=>{scrolling.refreshRows?.();},[dialogScope,dialogChange]);
   const group=snapshot?.historyGroups?.find(group=>group.id===id || group.memberIds.includes(id));
@@ -200,12 +244,13 @@ export default function ConversationScreen() {
   const readOnly=!!group && group.id!==id;
   const c = snapshot?.conversations.find(c => c.id === id);
   const selectedDraft=snapshot?.drafts.find(draft=>draft.id===draftId && memberIds.includes(draft.conversationId));
+  useLayoutEffect(()=>{setOpenDraftId(draftId ?? null);setEditingDock(false);},[id,draftId,from,client]);
   useLayoutEffect(() => {
     alive.current=true;
     setPauseState('idle'); setHistoryError(null);setPaging(false);pageBusy.current=false;autoNewer.current=null;pendingLocation.current=null;pagingRead.current++;jumpRequests.current.clear();selectedNavigation.current=null;
     setViewer(null);viewerOpen.current=false;pickerBusy.current=false;mediaCache?.setViewerOpen(false);
     quoteFocusRevision.current=null;
-    setReactionPicker(false);setReactionEmoji('');setSelectedMode('actions');setEditDraftText('');setMutationError(null);setMutating(false);setDismissingAll(false);
+    setReactionPicker(false);setReactionEmoji('');setReactionAnchor(null);setSelectedMode('actions');setEditDraftText('');setMutationError(null);setMutating(false);setDismissingAll(false);
     setEmojiOpen(false); setSelection(undefined); setQuote(null); setSelected(null);setPermissions(false);
     setAttachment(null);setPicking(false);setAudioClip(null);setAudioBusy(false);
     setDraftFeedback(null);setResolvedDraftIds([]);setDrafting(false);setDraftUnconfirmed(false);draftUnknownScope.current=null;draftRequest.current=null;turns.current.clear();draftOffsets.current.clear();knownMedia.current.clear();
@@ -231,7 +276,7 @@ export default function ConversationScreen() {
       // A new version must not adopt the response from an older in-flight fetch.
       if (previous?.history === history && previous.version !== version) await previous.request.catch(() => {});
       if (!active) return;
-      const openingDraft=selectedDraft && selectedNavigation.current!==selectedDraft.id;
+      const openingDraft=!isDesktopWeb && selectedDraft && selectedNavigation.current!==selectedDraft.id;
       if(openingDraft){selectedNavigation.current=selectedDraft.id;pendingLocation.current={source:selectedDraft.triggerMessageId,draftId:selectedDraft.id};finishLocation(selectedDraft.triggerMessageId);}
       const currentPage=history.get(id);
       const followTail=!openingDraft && !pendingLocation.current && !currentPage?.hasNewer && scrolling.position.following && scrolling.position.editor===null;
@@ -314,7 +359,7 @@ export default function ConversationScreen() {
   const requestDraft = async () => {
     if (!id || readOnly || draftRequest.current || status !== 'online') return;
     const requestId=randomUUID(); draftRequest.current=requestId;
-    setDrafting(true);setDraftUnconfirmed(false);setDraftFeedback({text:'Drafting. Waiting for the Windows service.'});
+    setDrafting(true);setDraftUnconfirmed(false);setDraftFeedback({text:isDesktopWeb ? 'Waiting for Otherme to finish the draft.' : 'Drafting. Waiting for the Windows service.'});
     try {
       const draft=await mutate('/v1/conversations/'+encodeURIComponent(id)+'/draft',Draft,{requestId});
       if(!currentScreen() || draftRequest.current!==requestId)return;
@@ -322,6 +367,7 @@ export default function ConversationScreen() {
         setDraftFeedback({text:'The conversation changed. This draft is not available here.'});return;
       }
       setDraftFeedback({text:'Draft ready',draft});
+      if(isDesktopWeb)setOpenDraftId(draft.id);
     } catch(error) {
       if(!currentScreen() || draftRequest.current!==requestId)return;
       const unconfirmed=!(error instanceof ApiError) || error.code==='service_error';
@@ -349,6 +395,13 @@ export default function ConversationScreen() {
       await capture;
     } catch(error){if(currentScreen())reportError(error instanceof Error?error.message:'Message could not be saved. Your composition is unchanged.');}
   };
+  const onComposerKey = (event:TextInputKeyPressEvent)=>{
+    const key=event.nativeEvent;
+    if (key.key!=='Enter' || 'shiftKey' in key && key.shiftKey || 'isComposing' in key && key.isComposing || 'keyCode' in key && key.keyCode===229) return;
+    if ('altKey' in key && key.altKey || 'ctrlKey' in key && key.ctrlKey || 'metaKey' in key && key.metaKey) return;
+    event.preventDefault();
+    if (!('repeat' in key && key.repeat) && focusedRef.current && !viewerOpen.current && !picking && !audioBusy) void sendComposed();
+  };
   const restoreIntent=(row:PendingIntent)=>{
     void intents.restore(row.requestId,value=>{
       if(!currentScreen() || row.conversationId!==id || readOnly || text || quote || attachment || audioClip || picking || audioBusy)return false;
@@ -365,6 +418,10 @@ export default function ConversationScreen() {
     if(!alive.current || activeId.current!==id || activeClient.current!==client)throw new Error('Conversation changed. Try again.');
     composerState.current={id,hasText:true};setPauseState('acknowledged');
   };
+  const openDesktopReaction=(message:Message,anchor:ReactionAnchor)=>{
+    if(!currentScreen() || !focusedRef.current || viewerOpen.current)return;
+    selectedGesture.current++;setSelectedMode('actions');changeSelected(message,anchor);
+  };
   const chooseReaction=(emoji:string)=>{
     if(!selected || readOnly || status!=='online' || busy || !currentScreen())return;
     const action=OwnerAction.safeParse({kind:'reaction',reaction:{targetMessageId:selected.id,emoji},reason:emoji ? 'Owner manual reaction.' : 'Owner removed reaction.'});
@@ -372,7 +429,8 @@ export default function ConversationScreen() {
     const revision=selectedGesture.current;
     void intents.enqueue({conversationId:id,composerIdentity:composerIdentity+':reaction',revision,text:'',quotedMessageId:null,action:action.data},()=>{})
       .catch(error=>{if(currentScreen())reportError(error instanceof Error?error.message:'Reaction could not be saved.');});
-    changeSelected(null);setReactionPicker(false);setReactionEmoji('');
+    if (emoji && reactionAnchor) setRecentReactions(previous=>[emoji,...previous.filter(value=>value!==emoji)].slice(0,12));
+    changeSelected(null);
   };
   const submitEdit=async()=>{
     if(!selected || readOnly || status!=='online' || mutating || !editDraftText.trim() || !currentScreen())return;
@@ -472,7 +530,15 @@ export default function ConversationScreen() {
     finally {if(currentScreen() && request===pagingRead.current){pageBusy.current=false;setPaging(false);}}
   };
   const viewDraft=async()=>{if(feedbackDraft)await locateSource(feedbackDraft.triggerMessageId,feedbackDraft.id);};
-  const displayedDraftIds=new Set([...turnDrafts.values()].filter(draft=>!resolvedDraftIds.includes(draft.id) && (['pending','needs_owner','stale'].includes(draft.state) || draft.id===draftId || (draft.id===localDraft?.id && !['approved','dismissed'].includes(draft.state)))).map(draft=>draft.id));
+  const displayedDrafts=[...turnDrafts.values()].filter(draft=>!resolvedDraftIds.includes(draft.id) && (['pending','needs_owner','stale'].includes(draft.state)
+    || !isDesktopWeb && (draft.id===draftId || draft.id===localDraft?.id && !['approved','dismissed'].includes(draft.state))));
+  const inReview = from==='review';
+  const draftMode = c?.kind==='direct' && !c.excluded && (c.mode==='draft_only' || c.mode===null);
+  const dockDraft = isDesktopWeb ? displayedDrafts.find(d=>d.id===openDraftId && (inReview || draftMode || d.state==='needs_owner'))
+    ?? (inReview ? displayedDrafts.find(d=>d.id===draftId) : undefined)
+    ?? displayedDrafts.filter(d=>d.state==='needs_owner' || draftMode && d.state==='pending')
+      .sort((a,b)=>Number(b.state==='needs_owner')-Number(a.state==='needs_owner') || b.createdAt-a.createdAt)[0] : undefined;
+  const displayedDraftIds=new Set(isDesktopWeb ? [] : displayedDrafts.map(draft=>draft.id));
   const turnIds=[...messages.map(message=>message.id),...[...turnDrafts].filter(([source,draft])=>displayedDraftIds.has(draft.id) && !messages.some(message=>message.id===source)).map(([source])=>source)];
   function finishLocation(source:string,measured=false){
     const target=pendingLocation.current;if(!currentScreen() || target?.source!==source || scrolling.hasCurrentGeometry?.()===false)return;
@@ -515,13 +581,6 @@ export default function ConversationScreen() {
       <OutgoingStatus receipt={part.receipt} deliveryState={part.state} simulated={part.simulated ?? snapshot?.demo}/>
     </View>
   </View>;
-  const [isDesktopWeb, setIsDesktopWeb] = useState(() => process.env.EXPO_OS === 'web' && typeof window !== 'undefined' && window.innerWidth >= 900);
-  useEffect(() => {
-    if (process.env.EXPO_OS !== 'web' || typeof window === 'undefined') return;
-    const sync = () => setIsDesktopWeb(window.innerWidth >= 900);
-    window.addEventListener('resize', sync);
-    return () => window.removeEventListener('resize', sync);
-  }, []);
   const dismissableDrafts = (snapshot?.drafts ?? []).filter(d => memberIds.includes(d.conversationId) && (d.state === 'pending' || d.state === 'stale'));
   const showDismissAll = !readOnly && (dismissableDrafts.length >= 2 || (dismissableDrafts.length === 1 && dismissableDrafts[0]?.state === 'stale'));
   const showControls = !readOnly && !!c && c.kind === 'direct' && c.mode !== 'never_reply' && !c.excluded;
@@ -541,7 +600,14 @@ export default function ConversationScreen() {
       <Text style={{ color: palette.accent, fontFamily: fonts.semibold, fontSize: 12, lineHeight: 16 }} numberOfLines={1}>{drafting ? 'Drafting…' : 'Draft reply'}</Text>
     </Pressable>}
   </> : null;
-  const header = <View style={{ minHeight: 60, flexDirection: 'row', alignItems: 'center', paddingLeft: isDesktopWeb ? 16 : 4, paddingRight: 8, gap: 10, borderBottomWidth: 1, borderColor: palette.border, backgroundColor: palette.background }}>
+  const resolveDraft = (resolvedId:string)=>{
+    setOpenDraftId(current=>current===resolvedId ? null : current);
+    setResolvedDraftIds(prev=>prev.includes(resolvedId)?prev:[...prev,resolvedId]);
+    setDraftFeedback(current=>current?.draft?.id===resolvedId?null:current);
+  };
+  const afterDraftSend = ()=>{if(discovery?.capabilities?.historyPaging)void pageHistory('latest');else scrolling.latest();};
+  const header = <View style={{minHeight:61,flexDirection:'row',alignItems:'center',paddingLeft:isDesktopWeb ? 17 : 4,paddingRight:isDesktopWeb ? 17 : 8,
+    gap:10,borderBottomWidth:1,borderColor:palette.border,backgroundColor:isDesktopWeb ? palette.surface : palette.background}}>
     {!isDesktopWeb && <Pressable accessibilityRole="button" accessibilityLabel="Back to Chats" onPress={() => router.dismissTo('/(tabs)')}
       style={{ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' }}>
       <ChevronLeft color={palette.text} size={24}/>
@@ -550,22 +616,32 @@ export default function ConversationScreen() {
     <View style={{ flex: 1, minWidth: 0, paddingVertical: 8, gap: 2 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'nowrap' }}>
         <Text accessibilityRole="header" numberOfLines={1} style={{ color: palette.text, fontFamily: fonts.semibold, fontSize: 16, flexShrink: 1 }}>{c?.name ?? 'Conversation'}</Text>
-        {c && <ChatBadge conversation={c} pending={[...turnDrafts.values()].some(d => d.state === 'pending')}/>}
+        {c && !isDesktopWeb && <ChatBadge conversation={c} pending={[...turnDrafts.values()].some(d => d.state === 'pending')}/>}
       </View>
+      {isDesktopWeb && c && <Text style={{fontFamily:fonts.regular,fontSize:12,color:palette.muted}}>{c.kind==='group' ? 'WhatsApp group' : 'WhatsApp chat'}</Text>}
     </View>
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-      {isDesktopWeb && controlActions}
-      {c && <Pressable accessibilityRole="button" accessibilityLabel="Contact permissions" onPress={() => changePermissions(true)}
+    <View style={{flexDirection:'row',alignItems:'center',gap:6,flexShrink:0}}>
+      {isDesktopWeb && showControls && c.control==='manual' && <ChatBadge conversation={c} compact colors={palette}/>}
+      {isDesktopWeb && c && <Button compact colors={palette} secondary label={c.mode==='never_reply' || c.excluded || c.kind!=='direct' ? 'AI off'
+        : c.mode==='auto_reply' ? 'Auto-reply' : c.mode==='draft_only' ? 'Draft only' : 'Default draft'} onPress={()=>changePermissions(true)}/>}
+      {isDesktopWeb && showControls && <PauseControls conversation={c} menuOnly={!!c.pause?.handover} onDialogVisibilityChange={pauseDialogVisibility}/>}
+      {!isDesktopWeb && c && <Pressable accessibilityRole="button" accessibilityLabel="Contact permissions" onPress={() => changePermissions(true)}
         style={{ width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' }}><SlidersHorizontal color={palette.muted} size={20}/></Pressable>}
     </View>
   </View>;
   if (!c) return <Page header={header} bottomInset><Text style={{ color: palette.muted, fontFamily: fonts.regular }}>Conversation unavailable. Connect to the service first.</Text></Page>;
-  return <Page scroll={false} header={header} bottomInset hideServiceStrip={isDesktopWeb && status === 'online'}>
+  const attachmentPicker = <AttachmentPicker key={'attachments:'+id} desktop={isDesktopWeb} colors={palette}
+    audioDisabled={!!text.trim() || !!attachment} onPickAudio={()=>voice.current?.pickAudio()}
+    disabled={!!viewer || readOnly || busy || !!audioClip || !draftReady || status!=='online'} onPick={image=>{
+      if(!alive.current || activeId.current!==id || activeClient.current!==client){if(process.env.EXPO_OS==='web' && image.uri.startsWith('blob:'))URL.revokeObjectURL(image.uri);return;}
+      composeRevision.current++;setAttachment(image);
+    }} onBusyChange={value=>{pickerBusy.current=value;setPicking(value);}} beforePick={holdComposer}/>;
+  return <Page scroll={false} header={header} bottomInset colors={palette} hideServiceStrip={isDesktopWeb && status === 'online'}>
     {readOnly && <View style={{padding:12,gap:8}}><Text style={{color:palette.muted}}>This is a retired identity. History and original pending work are read-only. Your local draft stays here.</Text><Button label="Open current conversation" secondary onPress={()=>router.push({pathname:'/conversation/[id]',params:{id:group.id}})}/></View>}
     {!isDesktopWeb && controlActions && <View style={{ paddingHorizontal: 12, paddingVertical: 6, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, borderBottomWidth: 1, borderColor: palette.border }}>{controlActions}</View>}
     {(snapshot?.conversations ?? []).filter(member=>member.id!==id && memberIds.includes(member.id) && (member.control==='manual' || member.pause?.composing || member.pause?.sending || member.pause?.handover || member.pause?.indefinite)).map(member=><View key={member.id} style={{paddingHorizontal:12,paddingVertical:6}}><Text style={{color:palette.muted,fontSize:12}}>Linked original identity: {member.name}. {member.pause?.sending?'Send in progress. ':''}{member.pause?.composing?'Composer hold. ':''}{member.pause?.handover?'Owner handover. ':''}{member.control==='manual'?'Manual control.':''} No request or local draft is moved.</Text><Button label="View original identity" secondary onPress={()=>router.push({pathname:'/conversation/[id]',params:{id:member.id}})}/></View>)}
     {localDraftIds.filter(original=>original!==id && memberIds.includes(original)).map(original=><View key={'local-'+original} style={{paddingHorizontal:12,paddingVertical:6}}><Text style={{color:palette.muted,fontSize:12}}>A local draft remains on the original identity. It is not moved into this composer.</Text><Button label="Open original local draft" secondary onPress={()=>router.push({pathname:'/conversation/[id]',params:{id:original}})}/></View>)}
-    {draftFeedback && <View accessibilityLiveRegion="polite" style={{paddingHorizontal:16,paddingVertical:8,gap:4,borderBottomWidth:1,borderColor:palette.border}}>
+    {!isDesktopWeb && draftFeedback && <View accessibilityLiveRegion="polite" style={{paddingHorizontal:16,paddingVertical:8,gap:4,borderBottomWidth:1,borderColor:palette.border}}>
       <Text style={{color:palette.text,fontFamily:fonts.regular,fontSize:13}}>{draftOutcome}</Text>
       {((draftUnconfirmed && !!draftFeedback.draft) || draftFeedback.text.startsWith('Draft ready.')) && <Text style={{color:palette.muted,fontSize:12}}>{draftFeedback.text}</Text>}
       {feedbackDraft && ['pending','needs_owner','stale'].includes(feedbackDraft.state) && feedbackDraft.action.kind!=='silence' && <Button label="View draft" secondary onPress={()=>{void viewDraft();}}/>}
@@ -579,18 +655,24 @@ export default function ConversationScreen() {
         <Button label="View original source" secondary disabled={paging || status!=='online'} onPress={()=>{void locateSource(value.targetId);}}/>
       </View>)}
       {!discovery?.capabilities?.historyPaging && <Text style={{color:palette.muted,paddingHorizontal:12,fontSize:12}}>Latest message window only. Update the Windows service for older history.</Text>}
-      <View style={{ flex: 1, minHeight: 0 }}>
+      <View style={{flex:1,minHeight:0,...(isDesktopWeb ? {
+        backgroundImage:`radial-gradient(circle, ${palette.border}80 1px, transparent 1.4px)`,backgroundSize:'18px 18px',
+      } : {})}}>
       <ScrollView key={'history:'+id} ref={scroll} contentInsetAdjustmentBehavior="never" keyboardDismissMode="none" keyboardShouldPersistTaps="always"
         accessibilityLabel="Conversation history" scrollEnabled style={{ flex: 1 }}
         onLayout={scrolling.onLayout} onContentSizeChange={scrolling.onContentSizeChange}
         onScrollBeginDrag={()=>{pendingLocation.current=null;scrolling.onScrollBeginDrag();}} onScrollEndDrag={scrolling.onScrollEndDrag}
         onMomentumScrollBegin={()=>{pendingLocation.current=null;scrolling.onMomentumScrollBegin();}} onMomentumScrollEnd={scrolling.onMomentumScrollEnd}
         scrollEventThrottle={16} onScroll={scrolling.onScroll}>
-        <View ref={scrolling.content} collapsable={false} testID="history-content" style={{ width: '100%', maxWidth: 784, alignSelf: 'center', paddingHorizontal: 12, paddingTop: 12, paddingBottom: 12+scrolling.editorSpace, gap: 4 }}>
+        <View ref={scrolling.content} collapsable={false} testID="history-content" style={{width:'100%',maxWidth:isDesktopWeb ? undefined : 784,
+          alignSelf:'center',paddingHorizontal:isDesktopWeb ? 34 : 12,paddingTop:14,paddingBottom:12+scrolling.editorSpace,gap:4}}>
         {!cached && <View style={{ padding: 24, alignItems: 'center' }}>{historyError ? <Text style={{ color: palette.muted, fontFamily: fonts.regular }}>Could not load messages.</Text> : <ActivityIndicator color={palette.accent}/>}</View>}
         {cached?.hasOlder && <Button label="Load older" secondary disabled={paging || status!=='online'} onPress={()=>{void pageHistory('older');}}/>}
-        {turnIds.map(source=>{
+        {turnIds.map((source,index)=>{
           const m=messages.find(message=>message.id===source),draft=turnDrafts.get(source);
+          const date = isDesktopWeb && m ? new Date(m.occurredAt) : null;
+          const previous = messages[index-1];
+          const dayBreak = date && (!previous || date.toDateString()!==new Date(previous.occurredAt).toDateString());
           const targetReactions=m?reactions.filter(value=>matchesTarget(value,m)):[],reaction=targetReactions.at(-1);
           const reactionUnknown=targetReactions.some(value=>value.state==='unknown');
           const projected=targetReactions.filter(value=>value.state!=='failed' && value.state!=='cancelled').at(-1);
@@ -600,12 +682,16 @@ export default function ConversationScreen() {
             const {y}=event.nativeEvent.layout;turns.current.set(source,y);
             scrolling.refreshRows?.();finishLocation(source);
           }}>
+            {dayBreak && <Text style={{alignSelf:'center',borderWidth:1,borderColor:palette.border,borderRadius:18,backgroundColor:palette.surface,
+              color:palette.muted,fontFamily:fonts.regular,fontSize:12,paddingHorizontal:11,paddingVertical:4,marginBottom:10}}>
+              {date.toDateString()===new Date().toDateString() ? 'Today' : date.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}
+            </Text>}
             <View key={m?'source':'missing-source'} ref={refs?.source} collapsable={false} onLayout={event=>{
               if(!currentScreen() || history.get(id)?.messages!==cached?.messages)return;
               const {y,height}=event.nativeEvent.layout;scrolling.refreshRows?.();
               // The card follows this measured sibling with no intervening margin. Keep its editor mounted when the source first arrives.
               if(draft)draftOffsets.current.set(draft.id,y+height);finishLocation(source);
-            }}>{m ? cached?.unavailableSourceIds?.includes(source) ? <Text style={{color:palette.muted,padding:8}}>Original source unavailable. Its verified copies conflict.</Text> : <MessageBubble message={projectReaction(m,projected)} active={focused && foreground && !viewer} visible={scrolling.visibleIds?.includes(m.id) ?? false} onOpenMedia={openViewer} quoted={messages.find(q=>q.id===m.quotedMessageId)} onSelect={selectMessage} onQuote={quoteMessage} onEdit={readOnly ? undefined : openEditMessage} onDelete={readOnly ? undefined : openDeleteMessage} onQuoteSource={source=>{void locateSource(source);}}/>
+            }}>{m ? cached?.unavailableSourceIds?.includes(source) ? <Text style={{color:palette.muted,padding:8}}>Original source unavailable. Its verified copies conflict.</Text> : <MessageBubble wide={isDesktopWeb} colors={palette} onReact={isDesktopWeb ? openDesktopReaction : undefined} message={projectReaction(m,projected)} active={focused && foreground && !viewer} visible={scrolling.visibleIds?.includes(m.id) ?? false} onOpenMedia={openViewer} quoted={messages.find(q=>q.id===m.quotedMessageId)} onSelect={selectMessage} onQuote={quoteMessage} onEdit={readOnly ? undefined : openEditMessage} onDelete={readOnly ? undefined : openDeleteMessage} onQuoteSource={source=>{void locateSource(source);}}/>
               : <View style={{padding:8,gap:4}}><Text style={{color:palette.muted,fontSize:12}}>Original message not loaded.</Text><Button label="View original source" secondary disabled={paging || status!=='online'} onPress={()=>{void locateSource(source,draft?.id);}}/></View>}</View>
             {m && reaction && (reaction.state!=='accepted' || reactionUnknown) && !cached?.unavailableSourceIds?.includes(source) && <View accessibilityLabel="Reaction status" style={{alignSelf:'flex-end',paddingHorizontal:8,gap:4}}>
               <OutgoingStatus deliveryState={reactionUnknown?'unknown':reaction.state==='accepted'?undefined:reaction.state} simulated={reaction.simulated ?? snapshot?.demo}/>
@@ -613,7 +699,7 @@ export default function ConversationScreen() {
               {reaction.state==='failed' && <Text accessibilityRole="alert" style={{color:palette.danger,fontSize:12}}>{reaction.detail ?? 'Reaction not sent.'}</Text>}
               {reaction.state==='cancelled' && <Text style={{color:palette.muted,fontSize:12}}>Reaction not submitted.</Text>}
             </View>}
-            {draft && displayedDraftIds.has(draft.id) && <View key={'draft-'+draft.id} onLayout={event=>{if(currentScreen() && history.get(id)?.messages===cached?.messages){draftOffsets.current.set(draft.id,event.nativeEvent.layout.y);scrolling.refreshRows?.();finishLocation(source);}}} style={{paddingVertical:8}}><DraftCard draft={draft} sourceReady={!!m && !cached?.stale && !historyError && readyVersion===version && !cached?.unavailableSourceIds?.includes(source) && !readOnly && (!group || draft.conversationId===group.id)} onEditorFocus={scrolling.editorFocus} onEditorBlur={scrolling.editorBlur} onResolved={resolvedId=>{setResolvedDraftIds(prev=>prev.includes(resolvedId)?prev:[...prev,resolvedId]);setDraftFeedback(current=>current?.draft?.id===resolvedId?null:current);}} onSent={()=>{if(discovery?.capabilities?.historyPaging)void pageHistory('latest');else scrolling.latest();}}/></View>}
+            {draft && displayedDraftIds.has(draft.id) && <View key={'draft-'+draft.id} onLayout={event=>{if(currentScreen() && history.get(id)?.messages===cached?.messages){draftOffsets.current.set(draft.id,event.nativeEvent.layout.y);scrolling.refreshRows?.();finishLocation(source);}}} style={{paddingVertical:8}}><DraftCard draft={draft} sourceReady={!!m && !cached?.stale && !historyError && readyVersion===version && !cached?.unavailableSourceIds?.includes(source) && !readOnly && (!group || draft.conversationId===group.id)} onEditorFocus={scrolling.editorFocus} onEditorBlur={scrolling.editorBlur} onResolved={resolveDraft} onSent={afterDraftSend}/></View>}
           </View>;
         })}
         {paging && <ActivityIndicator accessibilityLabel="Loading messages" size="small" color={palette.muted}/>}
@@ -643,7 +729,17 @@ export default function ConversationScreen() {
         <ChevronDown size={18} color={palette.accent}/><Text style={{ color: palette.accent, fontFamily: fonts.semibold, fontSize: 13 }}>Latest</Text>
       </Pressable>}
       </View>
-      {emojiOpen && <View accessibilityLabel="Emoji picker" style={{flexDirection:'row',flexWrap:'wrap',paddingHorizontal:16,paddingVertical:6,gap:4,backgroundColor:palette.surface}}>
+      {isDesktopWeb && <DesktopDraftDock key={id} conversation={c} draft={dockDraft} latest={cached?.hasNewer ? undefined : messages.at(-1)}
+        open={!!dockDraft && dockDraft.id===openDraftId} onOpen={()=>setOpenDraftId(dockDraft?.id ?? null)} onClose={()=>setOpenDraftId(null)}
+        canDismiss={!readOnly && dockDraft?.conversationId===id}
+        sourceReady={!!dockDraft && messages.some(m=>m.id===dockDraft.triggerMessageId) && !cached?.stale && !historyError && readyVersion===version
+          && !cached?.unavailableSourceIds?.includes(dockDraft.triggerMessageId) && !readOnly && (!group || dockDraft.conversationId===group.id)}
+        canDraft={showControls && c.control!=='manual' && (draftMode || inReview && !!dockDraft)} drafting={drafting} draftDisabled={drafting || draftUnconfirmed || status!=='online'}
+        notice={!draftFeedback || draftFeedback.draft && !draftUnconfirmed || !draftMode && !inReview ? undefined : draftOutcome}
+        unconfirmed={draftUnconfirmed} onRefresh={()=>{void refresh();}}
+        onDraft={()=>{void requestDraft();}} onLocate={()=>{if(dockDraft)void locateSource(dockDraft.triggerMessageId);}}
+        onTakeOver={()=>{setOpenDraftId(null);typing.focus();}} onResolved={resolveDraft} onSent={afterDraftSend} onEditVisibility={setEditingDock}/>}
+      {emojiOpen && !(isDesktopWeb && editingDock) && <View accessibilityLabel="Emoji picker" style={{flexDirection:'row',flexWrap:'wrap',paddingHorizontal:16,paddingVertical:6,gap:4,backgroundColor:palette.surface}}>
         {emojis.map(emoji => <Pressable key={emoji} accessibilityRole="button" accessibilityLabel={'Insert '+emoji} style={{ minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' }}
           onPress={() => {
             const start=Math.min(selection?.start ?? text.length,text.length);
@@ -655,32 +751,40 @@ export default function ConversationScreen() {
           }}><Text style={{fontSize:24}}>{emoji}</Text></Pressable>)}
         <Pressable accessibilityRole="button" accessibilityLabel="Close emoji picker" style={{ minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' }} onPress={() => setEmojiOpen(false)}><X size={22} color={palette.muted}/></Pressable>
       </View>}
+      <View style={isDesktopWeb && editingDock ? {display:'none'} : undefined}>
       {attachment && <View style={{flexDirection:'row',alignItems:'center',gap:12,padding:10,marginHorizontal:16,backgroundColor:palette.surface,borderRadius:12}}>
         <Image source={{uri:attachment.uri}} accessibilityLabel="Selected image preview" contentFit="contain" style={{width:110,height:100}}/>
         <Text style={{flex:1,color:palette.muted,fontFamily:fonts.regular,fontSize:13}}>Add a caption below</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="Remove image" disabled={busy} style={{ minWidth: 48, minHeight: 48, justifyContent: 'center', alignItems: 'center' }} onPress={()=>{composeRevision.current++;setAttachment(null);}}><X color={palette.muted} size={20}/></Pressable>
       </View>}
-      {quote && <View style={{ padding: 12, marginHorizontal: 16, borderLeftWidth: 3, borderColor: palette.accent, backgroundColor: palette.surface, flexDirection: 'row', gap: 8 }}>
-        <Text numberOfLines={2} style={{ flex: 1, fontFamily: fonts.regular, color: palette.muted, fontSize: 13 }}>{quote.text || quote.media?.kind}</Text>
+      {quote && <View style={{padding:12,marginHorizontal:16,borderLeftWidth:3,borderColor:palette.accent,backgroundColor:palette.surface,flexDirection:'row',gap:8}}>
+        <View style={{flex:1,minWidth:0,gap:3}}>{isDesktopWeb && <Text style={{color:palette.accent,fontFamily:fonts.semibold,fontSize:13}}>Replying to {quote.direction==='outbound' ? 'you' : c.name}</Text>}
+          <Text numberOfLines={2} style={{fontFamily:fonts.regular,color:palette.muted,fontSize:13}}>{quote.text || quote.media?.kind}</Text></View>
         <Pressable accessibilityRole="button" accessibilityLabel="Remove quote" style={{ minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' }} onPress={() => editQuote(null)}><X size={18} color={palette.muted}/></Pressable>
       </View>}
-      <VoiceComposer key={'voice:'+id} ref={voice} clip={audioClip} active={focused && foreground && !viewer} scope={client} inactiveReason={!focused ? 'chat' : 'background'}
+      <VoiceComposer key={'voice:'+id} ref={voice} desktop={isDesktopWeb} colors={palette} clip={audioClip} active={focused && foreground && !viewer} scope={client} inactiveReason={!focused ? 'chat' : 'background'}
         disabled={!!viewer || readOnly || busy || !draftReady || status!=='online'} canSend={!!text.trim() || !!attachment || !!audioClip} sending={false}
         onSend={()=>{void sendComposed();}} onClip={clip=>{
           if(!alive.current || activeId.current!==id || activeClient.current!==client){clip?.release();return;}
           composeRevision.current++;setAudioClip(clip);
         }} onBusyChange={setAudioBusy} beforePick={holdComposer}>
-        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 0, minWidth: 0, minHeight: 48, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, borderRadius: 24, paddingHorizontal: 0, paddingVertical: 0 }}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Choose emoji" accessibilityState={{expanded:emojiOpen}} style={{ width: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' }} onPress={() => setEmojiOpen(open=>!open)}><Smile size={21} color={palette.muted}/></Pressable>
-          <TextInput ref={input} accessibilityLabel="Message" value={text} multiline maxLength={4000} placeholder={attachment ? 'Caption' : 'Message'} placeholderTextColor={palette.muted}
-            editable={!readOnly && draftReady && !picking && !audioBusy && !audioClip} onChangeText={editText} onFocus={typing.onFocus} onBlur={typing.onBlur} selection={selection} onSelectionChange={event => setSelection(event.nativeEvent.selection)}
-            style={[{ flex: 1, color: palette.text, fontFamily: fonts.regular, fontSize: 16, minWidth: 0, maxHeight: 132, paddingVertical: 12, paddingHorizontal: 0 }, process.env.EXPO_OS === 'web' ? ({ outlineStyle: 'none', outlineWidth: 0 } as Record<string, unknown>) : null]}/>
-          <AttachmentPicker key={'attachments:'+id} audioDisabled={!!text.trim() || !!attachment} onPickAudio={()=>voice.current?.pickAudio()} disabled={!!viewer || readOnly || busy || !!audioClip || !draftReady || status!=='online'} onPick={image=>{
-              if(!alive.current || activeId.current!==id || activeClient.current!==client){if(process.env.EXPO_OS==='web' && image.uri.startsWith('blob:'))URL.revokeObjectURL(image.uri);return;}
-              composeRevision.current++;setAttachment(image);
-            }} onBusyChange={value=>{pickerBusy.current=value;setPicking(value);}} beforePick={holdComposer}/>
+        <View style={{flex:1,flexDirection:'row',alignItems:isDesktopWeb ? 'flex-end' : 'center',minWidth:0,minHeight:isDesktopWeb ? 44 : 48,
+          borderWidth:isDesktopWeb ? 0 : 1,borderColor:palette.border,borderRadius:24,backgroundColor:palette.surface}}>
+          {isDesktopWeb && attachmentPicker}
+          <Pressable accessibilityRole="button" accessibilityLabel="Choose emoji" accessibilityState={{expanded:emojiOpen}}
+            style={{width:isDesktopWeb ? 36 : 48,minHeight:isDesktopWeb ? 44 : 48,alignItems:'center',justifyContent:'center'}} onPress={()=>setEmojiOpen(open=>!open)}><Smile size={isDesktopWeb ? 19 : 21} color={palette.muted}/></Pressable>
+          <TextInput ref={input} accessibilityLabel="Message" value={text} multiline maxLength={4000} placeholder={attachment ? 'Caption' : isDesktopWeb ? 'Type a message' : 'Message'} placeholderTextColor={palette.muted}
+            editable={!readOnly && draftReady && !picking && !audioBusy && !audioClip} onChangeText={editText}
+            onFocus={()=>{if(isDesktopWeb)setOpenDraftId(null);typing.onFocus();}} onBlur={typing.onBlur} selection={selection} onSelectionChange={event=>setSelection(event.nativeEvent.selection)}
+            onKeyPress={isDesktopWeb ? onComposerKey : undefined} blurOnSubmit={isDesktopWeb ? false : undefined}
+            style={[{flex:1,color:palette.text,fontFamily:fonts.regular,fontSize:isDesktopWeb ? 14 : 16,minWidth:0,
+              ...(isDesktopWeb ? {height:44,lineHeight:20,paddingVertical:12,paddingHorizontal:7,textAlignVertical:'top' as const}
+                : {maxHeight:132,paddingVertical:12,paddingHorizontal:0})},
+              process.env.EXPO_OS==='web' ? ({outlineStyle:'none',outlineWidth:0} as Record<string,unknown>) : null]}/>
+          {!isDesktopWeb && attachmentPicker}
         </View>
       </VoiceComposer>
+      </View>
       {!readOnly && (!draftReady || status!=='online') && <Text accessibilityRole="alert" style={{color:palette.muted,fontSize:12,paddingHorizontal:16,paddingBottom:7}}>
         {!draftReady?'Loading your saved draft…':status==='connecting'?'Waiting for the active account to be confirmed.':'Connect to the service to send.'}
       </Text>}
@@ -695,9 +799,11 @@ export default function ConversationScreen() {
           && !cached?.unavailableSourceIds?.includes(viewer.id) && (!current || !!current.media && !current.media.viewOnce && current.media.access!=='expired'
             && (current.media.expiresAt===null || current.media.expiresAt>clock.now()));
       }}/>}
-    <PermissionSheet conversation={c} visible={permissions} onClose={() => changePermissions(false)}/>
+    <PermissionSheet conversation={c} visible={permissions} onClose={() => changePermissions(false)} desktop={isDesktopWeb} colors={palette}/>
+    {isDesktopWeb && selected && reactionAnchor && focused && foreground && !viewer && <DesktopReactions anchor={reactionAnchor} message={selected} palette={palette} disabled={readOnly || busy || status!=='online'}
+      recent={recentReactions} onReact={chooseReaction} onClose={()=>changeSelected(null)}/>}
     {/* Web's fade keeps the focus trap alive after close. Finish its opener return before accepting new input. */}
-    <Modal transparent visible={selected !== null} animationType={process.env.EXPO_OS==='web'?'none':'fade'} onRequestClose={() => changeSelected(null)}
+    <Modal transparent visible={selected !== null && !reactionAnchor} animationType={process.env.EXPO_OS==='web'?'none':'fade'} onRequestClose={() => changeSelected(null)}
       onDismiss={process.env.EXPO_OS==='web'?()=>{
         const revision=quoteFocusRevision.current;quoteFocusRevision.current=null;
         if(revision!==null && revision===composeRevision.current)typing.focus();

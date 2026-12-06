@@ -29,7 +29,7 @@ function fixture(options={}){
     '../../lib/foreground':{isForeground:()=>foreground,useForeground:()=>foreground},
     '../../lib/composer-focus':{useComposerFocus:()=>h.react.useMemo(()=>({input:{current:null},focus(){},clear(){},onFocus(){},onBlur(){}}),[])},
     '../../lib/conversation-scroll':{useConversationScroll:()=>scrolling},
-    ...Object.fromEntries(['voice-composer','attachment-picker','avatar','ui','chat-badge','message-bubble','draft-card','pause-controls','permission-sheet','outgoing-status'].map(name=>['../../components/'+name,{
+    ...Object.fromEntries(['voice-composer','attachment-picker','avatar','ui','chat-badge','message-bubble','draft-card','desktop-draft-dock','desktop-reactions','pause-controls','permission-sheet','outgoing-status'].map(name=>['../../components/'+name,{
       VoiceComposer:'voice',AttachmentPicker:'attachment',Avatar:'avatar',Page:'page',Button:'button',ChatBadge:'badge',MessageBubble:'bubble',DraftCard:'draft',PauseControls:'pause',PermissionSheet:'permissions',OutboxStatus:'outbox'}])),
   },{Map,requestAnimationFrame:fn=>{frames.push(fn);return frames.length;},clearTimeout:id=>timers.delete(id),setTimeout:(fn,delay)=>{const id=++timerSerial;timers.set(id,{fn,delay});return id;}});
   const render=()=>h.commit(component.default);

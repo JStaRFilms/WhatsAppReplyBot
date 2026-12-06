@@ -1,14 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { Text, TextInput, View } from 'react-native';
+import { useLocalSearchParams } from 'expo-router';
 import { Page, Button } from '../../components/ui';
 import { useApp } from '../../lib/app-state';
 import { WhatsAppConnection } from '../../components/whatsapp-connection';
 import { ProfileControls } from '../../components/profile-controls';
 import { ReleaseSettings } from '../../components/release-settings';
-import { fonts } from '../../lib/theme';
+import { chatFirstDark, fonts } from '../../lib/theme';
+import { useWideLayout } from '../../lib/responsive';
 export default function Settings() {
-  const { palette, themeChoice, setTheme, baseUrl, connect, status, pcStatus, hasSavedCredential, snapshot, perform, sessionKey, client } = useApp();
+  const { palette:theme, dark, acceptedScope, themeChoice, setTheme, baseUrl, connect, status, pcStatus, hasSavedCredential, snapshot, perform, sessionKey, client } = useApp();
+  const {settings}=useLocalSearchParams<{settings?:string}>();
+  const desktop = useWideLayout() && !!acceptedScope;
+  const ai = desktop && settings==='ai';
+  const palette = desktop && dark ? chatFirstDark : theme;
   const [modelBusy, setModelBusy] = useState(false); const modelLock = useRef(false);
   const [consentResult,setConsentResult]=useState<{client:typeof client;consent:boolean} | null>(null);
   const currentClient=useRef(client);currentClient.current=client;
@@ -29,7 +35,13 @@ export default function Settings() {
   const input = { color: palette.text, fontFamily: fonts.regular, fontSize: 15, backgroundColor: palette.surface,
     borderWidth: 1, borderColor: palette.border, borderRadius: 12, padding: 14 };
   const section = { gap: 12, paddingBottom: 20, borderBottomWidth: 1, borderColor: palette.border };
-  return <Page title="Settings">
+  return <Page title={desktop ? undefined : 'Settings'} colors={palette} hideServiceStrip={desktop && status==='online'}>
+    {desktop && <View style={{gap:6,paddingTop:14,paddingBottom:6}}>
+      <Text accessibilityRole="header" style={{fontFamily:fonts.bold,fontSize:24,color:palette.text}}>{ai ? 'AI instructions' : 'Account & connection'}</Text>
+      <Text style={{fontFamily:fonts.regular,fontSize:14,color:palette.muted}}>{ai ? 'Choose what Otherme knows about you and how it should reply.' : 'Manage your linked WhatsApp account and the service that Otherme uses.'}</Text>
+    </View>}
+    {!ai && <>
+    {desktop && <View style={section}><WhatsAppConnection/></View>}
     <View style={section}><Text style={{ fontFamily: fonts.semibold, fontSize: 16, color: palette.text }}>Otherme service</Text>
     <TextInput accessibilityLabel="Service address" autoCapitalize="none" autoCorrect={false} value={url} onChangeText={setUrl} style={input}/>
     <TextInput accessibilityLabel="Service token" autoCapitalize="none" autoCorrect={false} secureTextEntry value={token} onChangeText={setToken}
@@ -39,8 +51,9 @@ export default function Settings() {
     <Text selectable style={{ fontFamily: fonts.regular, fontSize: 13, lineHeight: 20, color: palette.muted }}>{pcStatus==='auth-required'?'The saved service token was not accepted. Check the address and token on the device running Otherme.':hasSavedCredential?'Otherme reuses the saved service token. Linking WhatsApp does not need it again.':'Enter the service address and token. Use trusted Wi-Fi for a local address, or connect to Tailscale for a private HTTPS address.'}</Text>
     </View>
     <View style={section}><ProfileControls/></View>
-    <View style={section}><WhatsAppConnection/></View>
-    <View style={section}><Text style={{ fontFamily: fonts.semibold, fontSize: 16, color: palette.text }}>Assistant and data</Text>
+    {!desktop && <View style={section}><WhatsAppConnection/></View>}
+    </>}
+    {(!desktop || ai) && <View style={section}><Text style={{ fontFamily: fonts.semibold, fontSize: 16, color: palette.text }}>Assistant and data</Text>
     <Text style={{ fontFamily: fonts.regular, fontSize: 14, lineHeight: 22, color: palette.muted }}>
       {snapshot?.model === 'openai/gpt-6-luna' ? 'GPT-6 Luna' : snapshot?.model === 'local-demo' ? 'Local preview' : 'Assistant status unavailable'}
     </Text>
@@ -48,15 +61,19 @@ export default function Settings() {
       <Text style={{ fontFamily: fonts.regular, color: palette.muted, fontSize: 13, lineHeight: 20 }}>OpenRouter receives selected chat text, supported images and GIF frames, eligible incoming voice notes, your saved reply instructions and the eligible contact’s name. API charges apply.</Text>
       <Button label={modelBusy ? 'Applying…' : modelConsent ? 'Pause AI' : 'Enable AI'} secondary={modelConsent} disabled={modelBusy || status !== 'online'} onPress={() => { void changeModelConsent(); }}/>
     </>}
-    </View>
-    <ReleaseSettings key={sessionKey}/>
-    <View style={section}><Text style={{ fontFamily: fonts.semibold, fontSize: 16, color: palette.text }}>Appearance</Text>
+    </View>}
+    <ReleaseSettings key={sessionKey} section={desktop ? ai ? 'instructions' : 'names' : undefined}/>
+    {ai && <View style={section}>
+      <Text style={{fontFamily:fonts.semibold,fontSize:16,color:palette.text}}>Daily cap across chats</Text>
+      <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>If the service has an account cap, automatic drafts stop for the day when it is reached.</Text>
+    </View>}
+    {!ai && <View style={section}><Text style={{ fontFamily: fonts.semibold, fontSize: 16, color: palette.text }}>Appearance</Text>
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{(['system','light','dark'] as const).map(choice =>
-      <Button key={choice} label={choice.charAt(0).toUpperCase()+choice.slice(1)} secondary={themeChoice !== choice} onPress={() => setTheme(choice)}/>)}</View></View>
-    <View style={{ gap: 6, paddingVertical: 8 }}>
+      <Button key={choice} label={choice.charAt(0).toUpperCase()+choice.slice(1)} secondary={themeChoice !== choice} onPress={() => setTheme(choice)}/>)}</View></View>}
+    {!ai && <View style={{ gap: 6, paddingVertical: 8 }}>
       <Text style={{ color: palette.text, fontFamily: fonts.semibold, fontSize: 16 }}>Otherme</Text>
       <Text style={{ color: palette.muted, fontFamily: fonts.regular, fontSize: 13 }}>By JStar Studios</Text>
       <Text selectable style={{ color: palette.muted, fontFamily: fonts.regular, fontSize: 13 }}>jstarstudios.com</Text>
-    </View>
+    </View>}
   </Page>;
 }

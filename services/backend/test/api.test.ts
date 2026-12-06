@@ -37,6 +37,10 @@ test('owner boundary and complete demo approval/confirmation flow', async () => 
       payload: { requestId: 'fresh-draft-before-stale' } })).json());
     assert.equal((await app.inject({ method: 'POST', url: '/v1/conversations/demo-chat-1/demo-incoming', headers,
       payload: { requestId: 'incoming-makes-stale', text: 'Wait one more thing' } })).statusCode, 200);
+    // The automatic reply window leaves the existing draft in review without making another one.
+    const afterIncoming = ClientSnapshot.parse((await app.inject({ url:'/v1/snapshot', headers })).json());
+    const chatDrafts = afterIncoming.drafts.filter(d=>d.conversationId===created.conversationId && d.state!=='approved');
+    assert.deepEqual(chatDrafts.map(d=>[d.id,d.state,d.reviewHold]),[[created.id,'stale',true]]);
     const staleReject = await app.inject({ method: 'POST', url: '/v1/drafts/'+created.id+'/decision', headers,
       payload: { requestId: 'approve-stale-rejected', revision: created.revision, operation: 'approve' } });
     assert.equal(staleReject.statusCode, 409);

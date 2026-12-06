@@ -168,7 +168,7 @@ function screenFixture(){
     '../../lib/local-drafts':{useLocalDraftIds:()=>[],useLocalDraft:()=>({text:'Unsent composition',setText(){},ready:true})},
     '../../lib/foreground':{isForeground:()=>true,useForeground:()=>true},'../../lib/conversation-scroll':scrolling,
     '../../lib/composer-focus':{useComposerFocus:()=>h.react.useMemo(()=>({input:{current:null},clear(){},focus(){}}),[])},
-    ...Object.fromEntries(['voice-composer','attachment-picker','avatar','ui','chat-badge','message-bubble','draft-card','pause-controls','permission-sheet','outgoing-status','media-viewer'].map(name=>['../../components/'+name,{
+    ...Object.fromEntries(['voice-composer','attachment-picker','avatar','ui','chat-badge','message-bubble','draft-card','desktop-draft-dock','desktop-reactions','pause-controls','permission-sheet','outgoing-status','media-viewer'].map(name=>['../../components/'+name,{
       VoiceComposer:'voice',AttachmentPicker:'attachment',Avatar:'avatar',Page:'page',Button:'button',ChatBadge:'badge',MessageBubble:'bubble',DraftCard:'draft',PauseControls:'pause',PermissionSheet:'permissions',OutboxStatus:'outbox',MediaViewer:'viewer'}])),
   },animation);
   const viewport={measureInWindow:callback=>reads.push(()=>callback(0,134,390,609))};

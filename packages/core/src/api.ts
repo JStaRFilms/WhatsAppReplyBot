@@ -34,6 +34,11 @@ const RequestId = z.object({ requestId: z.string().min(1).max(96) }).strict();
 const ReleaseRequest = RequestId.extend({expectedRevision:Revision});
 export const DismissAllDraftsInput = RequestId;
 export const DismissStaleDraftsInput = RequestId;
+export const DraftBudget = z.object({
+  attempts: Revision, automaticLimit: Revision, totalLimit: Revision, resetsAt: Revision,
+  accountBackgroundAttempts: Revision, accountBackgroundLimit: Revision.nullable(),
+}).strict();
+export type DraftBudget = z.infer<typeof DraftBudget>;
 export const DismissAllDraftsResult = z.object({ dismissedCount: Revision, draftIds: z.array(z.string()) }).strict();
 export const DeleteMessageInput = RequestId;
 export const EditMessageInput = DeleteMessageInput.extend({ text: z.string().trim().min(1).max(4000) }).strict();

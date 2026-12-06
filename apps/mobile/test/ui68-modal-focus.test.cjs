@@ -19,7 +19,7 @@ function fixture(os='web'){
     '../../lib/foreground':{isForeground:()=>true,useForeground:()=>true},
     '../../lib/conversation-scroll':{useConversationScroll:()=>({scroll:{current:null},position:{following:false,offset:0,height:400,contentHeight:1000},positioned:true,settled:false,visibleIds:[],retainRows(){}})},
     '../../lib/composer-focus':{useComposerFocus:()=>h.react.useMemo(()=>({input:{current:null},clear(){},focus(){focuses++;}}),[])},
-    ...Object.fromEntries(['voice-composer','attachment-picker','avatar','ui','chat-badge','message-bubble','draft-card','pause-controls','permission-sheet','outgoing-status','media-viewer'].map(name=>['../../components/'+name,{
+    ...Object.fromEntries(['voice-composer','attachment-picker','avatar','ui','chat-badge','message-bubble','draft-card','desktop-draft-dock','desktop-reactions','pause-controls','permission-sheet','outgoing-status','media-viewer'].map(name=>['../../components/'+name,{
       VoiceComposer:'voice',AttachmentPicker:'attachment',Avatar:'avatar',Page:'page',Button:'button',ChatBadge:'badge',MessageBubble:'bubble',DraftCard:'draft',PauseControls:'pause',PermissionSheet:'permissions',OutgoingStatus:'status',MediaViewer:'viewer'}])),
   },{process:{env:{EXPO_OS:os}},setTimeout:()=>1,clearTimeout(){},requestAnimationFrame:()=>1,cancelAnimationFrame(){}});
   const render=()=>h.commit(component.default),modal=()=>nodes(render()).find(n=>n.type==='modal');

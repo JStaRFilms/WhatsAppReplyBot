@@ -100,9 +100,10 @@ Do not expose these HTTP development servers to the internet.
 ## Sending and control
 
 **Send reply** approves and sends a draft. Your sent messages start a five-minute
-cooldown, reset by each new send. At expiry, unanswered backlog gets a draft only;
-later incoming messages follow the previous mode and original remaining limit.
-Resume now skips the timer. The menu extends it or pauses indefinitely.
+cooldown, reset by each new send. At expiry, unanswered messages can get a draft,
+subject to the [daily draft limits](docs/features/Draft_Budget.md). Resume now
+skips the timer without resetting the budget. The menu extends it or pauses
+indefinitely.
 
 A nonempty composer holds AI. Clearing it releases only the typing hold after ten
 seconds. Your unsent text stays on this device and appears as Your draft. Only

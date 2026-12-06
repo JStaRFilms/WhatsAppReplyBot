@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SqliteStore, Workflow, type Action } from '@replybot/core';
+import { DraftBudget } from '@replybot/core/api';
 import { createApp } from '../src/server.ts';
 import { DEMO_ACCOUNT } from '../src/seed.ts';
 
@@ -35,6 +36,11 @@ test('remote drafting requires consent, respects takeover, and coalesces duplica
     const incoming=store.recentMessages(DEMO_ACCOUNT,'demo-chat-6').find(m=>m.direction==='inbound');assert.ok(incoming);
     new Workflow(store,DEMO_ACCOUNT).observe({...incoming,id:'new-turn',transportId:'new-turn',occurredAt:Date.now(),text:'another question',source:'live'});
     const next=await post('/v1/conversations/demo-chat-6/draft',{requestId:'new-turn-draft'});assert.notEqual(next.json().id,first.json().id);assert.equal(calls,2);
+    assert.equal(store.draft(DEMO_ACCOUNT,first.json().id)?.state,'dismissed');
+    const budget = DraftBudget.parse((await app.inject({url:'/v1/conversations/demo-chat-6/draft-budget',
+      headers:{authorization:'Bearer test-owner-token'}})).json());
+    assert.equal(budget.attempts,2); assert.equal(budget.accountBackgroundAttempts,0);
+    assert.equal(budget.automaticLimit,5); assert.equal(budget.totalLimit,10);
     await post('/v1/conversations/demo-chat-6/pause', { requestId: 'pause' });
     assert.equal((await post('/v1/conversations/demo-chat-6/draft', { requestId: 'paused-draft' })).statusCode, 403);
     assert.equal(calls, 2);

@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { Proposal, Conversation, type Mode } from '@replybot/core/contracts';
 import { useApp } from '../lib/app-state';
-import { fonts } from '../lib/theme';
+import { fonts, type Palette } from '../lib/theme';
 import { Button, ErrorNotice } from './ui';
 import { DateTimeField } from './date-time-field';
 const labels={never_reply:'AI off',draft_only:'Drafts only',auto_reply:'Auto reply'};
-export function PermissionSheet({conversation,visible,onClose}:{conversation:Conversation;visible:boolean;onClose:()=>void}) {
-  const {palette,perform,status}=useApp();
+export function PermissionSheet({conversation,visible,onClose,desktop=false,colors}: {conversation:Conversation;visible:boolean;onClose:()=>void;desktop?:boolean;colors?:Palette}) {
+  const {palette:theme,perform,status}=useApp();
+  const palette=colors ?? theme;
   const [proposal,setProposal]=useState<Proposal | null>(null);
   const [mode,setMode]=useState<Mode>(conversation.mode ?? 'draft_only');
   const [limit,setLimit]=useState('20');const [unlimited,setUnlimited]=useState(false);
@@ -35,11 +36,15 @@ export function PermissionSheet({conversation,visible,onClose}:{conversation:Con
     }finally{lock.current=false;setBusy(false);}
   };
   const close=()=>{if(!busy){setProposal(null);onClose();}};
-  return <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
-    <View style={{flex:1,justifyContent:'flex-end',backgroundColor:'#00000088'}}>
-      <Pressable style={{flex:1}} accessibilityLabel="Close permissions" onPress={close}/>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:22,gap:16,paddingBottom:36}} style={{maxHeight:'85%',width:'100%',maxWidth:680,alignSelf:'center',backgroundColor:palette.background,borderTopLeftRadius:22,borderTopRightRadius:22}}>
-        <Text style={{fontFamily:fonts.semibold,fontSize:20,color:palette.text}}>{conversation.name}</Text><ErrorNotice/>
+  return <Modal visible={visible} transparent animationType={desktop ? 'none' : 'slide'} onRequestClose={close}>
+    <View style={{flex:1,justifyContent:desktop ? 'center' : 'flex-end',paddingHorizontal:desktop ? 20 : 0,backgroundColor:'#00000088'}}>
+      <Pressable style={desktop ? {position:'absolute',top:0,right:0,bottom:0,left:0} : {flex:1}} accessibilityLabel="Close permissions" onPress={close}/>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:22,gap:16,paddingBottom:desktop ? 22 : 36}}
+        style={{flexGrow:desktop ? 0 : 1,maxHeight:'85%',width:'100%',maxWidth:desktop ? 540 : 680,alignSelf:'center',backgroundColor:desktop ? palette.surface : palette.background,
+          borderRadius:desktop ? 14 : 0,borderTopLeftRadius:desktop ? 14 : 22,borderTopRightRadius:desktop ? 14 : 22,borderWidth:desktop ? 1 : 0,borderColor:palette.border}}>
+        <Text accessibilityRole="header" style={{fontFamily:fonts.semibold,fontSize:20,color:palette.text}}>{desktop ? 'Reply rules' : conversation.name}</Text>
+        {desktop && <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>{conversation.name} · Current mode: {labels[conversation.mode ?? 'draft_only']}</Text>}
+        <ErrorNotice/>
         {proposal ? <>
           <Text style={{fontFamily:fonts.regular,fontSize:16,lineHeight:24,color:palette.text}}>
             {labels[proposal.mode ?? mode]}{proposal.mode==='auto_reply' ? '\n'+(proposal.maxUnits===null ? 'Unlimited actions' : proposal.maxUnits+' actions')+' · '+(proposal.expiresAt===null ? 'No expiry' : 'Until '+new Date(proposal.expiresAt).toLocaleString()) : ''}{conversation.control==='manual' && proposal.mode!=='never_reply' ? '\nResume AI' : ''}?
@@ -50,7 +55,10 @@ export function PermissionSheet({conversation,visible,onClose}:{conversation:Con
         </> : <>
           {(['never_reply','draft_only','auto_reply'] as const).map(value=><Pressable key={value} accessibilityRole="radio" accessibilityState={{checked:mode===value}} accessibilityLabel={labels[value]} onPress={()=>setMode(value)} disabled={busy} style={{flexDirection:'row',alignItems:'center',gap:12,paddingVertical:10,minHeight:48}}>
             <View style={{width:18,height:18,borderRadius:9,borderWidth:mode===value ? 5 : 1,borderColor:mode===value ? palette.accent : palette.muted}}/>
-            <Text style={{fontFamily:fonts.medium,fontSize:16,color:palette.text}}>{labels[value]}</Text>
+            <View style={{flex:1,gap:4}}><Text style={{fontFamily:fonts.medium,fontSize:16,color:palette.text}}>{labels[value]}</Text>
+              {desktop && <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>{value==='never_reply' ? 'Otherme never drafts or replies here.'
+                : value==='draft_only' ? 'Review replies before sending. Returning to Draft only does not reset today’s limit.' : 'Allow Otherme to send within the limits you set.'}</Text>}
+            </View>
           </Pressable>)}
           {mode==='auto_reply' && <>
             <Text style={{fontFamily:fonts.medium,color:palette.text,fontSize:14}}>Reply limit</Text>

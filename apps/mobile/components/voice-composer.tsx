@@ -7,15 +7,16 @@ import { stopPlayback } from '../lib/audio-lane';
 import { useVoiceRecorder } from '../lib/voice-recorder';
 import { useApp } from '../lib/app-state';
 import { AudioPlayback, audioTime } from './audio-playback';
-import { fonts } from '../lib/theme';
+import { fonts, type Palette } from '../lib/theme';
 export interface VoiceComposerHandle { pickAudio:()=>void; isBusy:()=>boolean; setViewerBlocked:(blocked:boolean)=>boolean }
 export interface VoiceComposerProps {
   ref?:Ref<VoiceComposerHandle>;children:ReactNode;canSend:boolean;sending:boolean;onSend:()=>void;
   clip:AudioClip | null;disabled:boolean;active:boolean;scope?:object;inactiveReason?:'background'|'chat';beforePick:()=>Promise<void>;
   onClip:(clip:AudioClip | null)=>void;onBusyChange:(busy:boolean)=>void;
+  desktop?:boolean;colors?:Palette;
 }
-export function VoiceComposer({ref,children,canSend,sending,onSend,clip,disabled,active,scope,inactiveReason='chat',beforePick,onClip,onBusyChange}:VoiceComposerProps) {
-  const {palette,reportError}=useApp();const [working,setWorking]=useState(false);const [recordingError,setRecordingError]=useState<string | null>(null);const lock=useRef(false);const alive=useRef(true);
+export function VoiceComposer({ref,children,canSend,sending,onSend,clip,disabled,active,scope,inactiveReason='chat',beforePick,onClip,onBusyChange,desktop=false,colors}:VoiceComposerProps) {
+  const {palette:theme,reportError}=useApp();const palette=colors ?? theme;const [working,setWorking]=useState(false);const [recordingError,setRecordingError]=useState<string | null>(null);const lock=useRef(false);const alive=useRef(true);
   const viewerBlocked=useRef(false),recordingActive=useRef(false),stopping=useRef(false);
   const activeRef=useRef(active);const operation=useRef(0);const recordingGuard=useRef<()=>boolean>(()=>false);
   const scopeRef=useRef(scope);const cancellation=useRef<string | null>(null);
@@ -83,6 +84,7 @@ export function VoiceComposer({ref,children,canSend,sending,onSend,clip,disabled
       viewerBlocked.current=blocked;if(blocked)operation.current++;return true;},
   }));
   const blocked=disabled || !active || working;
+  const actionColor=desktop && !canSend && !recorder.recording ? palette.muted : palette.accentText;
   return <>
     {clip && <View style={{paddingHorizontal:16,paddingBottom:6,flexDirection:'row',flexWrap:'wrap',gap:8,alignItems:'center',justifyContent:'space-between'}}>
       <AudioPlayback clip={clip} active={active}/>
@@ -91,14 +93,19 @@ export function VoiceComposer({ref,children,canSend,sending,onSend,clip,disabled
     {working && <Text accessibilityLiveRegion="polite" style={{paddingHorizontal:16,color:palette.muted,fontFamily:fonts.regular,fontSize:12}}>Preparing voice note…</Text>}
     {!!recordingError && <Text accessibilityRole="alert" style={{paddingHorizontal:16,color:palette.danger,fontFamily:fonts.regular,fontSize:12}}>{recordingError}</Text>}
     {recorder.recording && <Text style={{paddingHorizontal:16,color:palette.muted,fontFamily:fonts.regular,fontSize:12}}>{audioTime(recorder.seconds)} / 5:00</Text>}
-    <View style={{flexDirection:'row',alignItems:'flex-end',padding:8,gap:8,width:'100%',maxWidth:800,alignSelf:'center'}}>
+    <View style={desktop ? {flexDirection:'row',alignItems:'flex-end',marginHorizontal:16,marginTop:8,marginBottom:13,paddingHorizontal:7,paddingVertical:2,
+      minHeight:50,gap:5,borderRadius:20,borderWidth:1,borderColor:palette.border,backgroundColor:palette.surface}
+      : {flexDirection:'row',alignItems:'flex-end',padding:8,gap:8,width:'100%',maxWidth:800,alignSelf:'center'}}>
       {children}
       <Pressable accessibilityRole="button" accessibilityLabel={recorder.recording ? 'Stop recording' : canSend ? 'Send message' : recorder.canRecord ? 'Record voice note' : 'Choose audio file'}
         accessibilityState={{disabled:!recorder.recording && blocked,busy:working || sending}}
         disabled={!recorder.recording && blocked}
         onPress={()=>{if(recorder.recording){void stopRecording();}else if(canSend){onSend();}else{void begin(!recorder.canRecord);}}}
-        style={{height:48,width:48,flexShrink:0,borderRadius:24,backgroundColor:recorder.recording ? palette.danger : palette.accent,alignItems:'center',justifyContent:'center',opacity:!recorder.recording && blocked ? 0.4 : 1}}>
-        {recorder.recording ? <Square color={palette.accentText} size={22}/> : working || sending ? <ActivityIndicator color={palette.accentText}/> : canSend ? <Send color={palette.accentText} size={22}/> : recorder.canRecord ? <Mic color={palette.accentText} size={22}/> : <FileAudio color={palette.accentText} size={22}/>}
+        style={{height:desktop ? 38 : 48,width:desktop ? 38 : 48,marginBottom:desktop ? 3 : 0,flexShrink:0,borderRadius:24,
+          backgroundColor:recorder.recording ? palette.danger : desktop && !canSend ? 'transparent' : palette.accent,
+          alignItems:'center',justifyContent:'center',opacity:!recorder.recording && blocked ? 0.4 : 1}}>
+        {recorder.recording ? <Square color={actionColor} size={22}/> : working || sending ? <ActivityIndicator color={actionColor}/> : canSend ? <Send color={actionColor} size={desktop ? 18 : 22}/>
+          : recorder.canRecord ? <Mic color={actionColor} size={desktop ? 18 : 22}/> : <FileAudio color={actionColor} size={desktop ? 18 : 22}/>}
       </Pressable>
     </View>
   </>;

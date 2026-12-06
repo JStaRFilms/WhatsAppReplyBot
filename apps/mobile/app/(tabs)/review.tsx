@@ -8,7 +8,8 @@ import { DraftCard } from '../../components/draft-card';
 import { useApp } from '../../lib/app-state';
 import { useLocalDraftIds } from '../../lib/local-drafts';
 import { randomUUID } from '../../lib/uuid';
-import { fonts } from '../../lib/theme';
+import { chatFirstDark, fonts } from '../../lib/theme';
+import { useWideLayout } from '../../lib/responsive';
 
 function SectionHeader({ title, count, subtitle, action }: {
   title: string; count: number; subtitle: string; action?: ReactNode;
@@ -29,6 +30,27 @@ function SectionHeader({ title, count, subtitle, action }: {
 }
 
 export default function Review() {
+  const wide = useWideLayout();
+  const { palette:theme, dark, snapshot, client, status, refresh, reportError } = useApp();
+  const [clearing, setClearing] = useState(false);
+  if (!wide) return <MobileReview/>;
+  const palette = dark ? chatFirstDark : theme;
+  const stale = snapshot?.drafts.filter(d=>d.state==='stale').length ?? 0;
+  return <View style={{flex:1,justifyContent:'center',alignItems:'center',padding:24,gap:10,backgroundColor:palette.background}}>
+    <Text style={{color:palette.text,fontFamily:fonts.semibold,fontSize:20}}>Review replies</Text>
+    <Text style={{color:palette.muted,fontFamily:fonts.regular,fontSize:14}}>Choose a chat to check a draft or take over.</Text>
+    {stale>0 && <Pressable accessibilityRole="button" disabled={clearing || status!=='online'} onPress={()=>{
+      setClearing(true);
+      void client.dismissStaleDrafts(randomUUID()).then(()=>refresh()).catch(error=>{
+        reportError(error instanceof Error ? error.message : 'Could not clear outdated drafts.');
+      }).finally(()=>setClearing(false));
+    }} style={{padding:10,borderWidth:1,borderColor:palette.border,borderRadius:8}}>
+      <Text style={{color:palette.muted,fontFamily:fonts.medium,fontSize:13}}>{clearing ? 'Clearing…' : `Clear outdated drafts (${stale})`}</Text>
+    </Pressable>}
+  </View>;
+}
+
+function MobileReview() {
   const { snapshot, palette, history, client, status, refresh, reportError } = useApp();
   const router = useRouter();
   const localDraftIds = useLocalDraftIds();

@@ -1,25 +1,40 @@
 import { memo, useMemo, useRef, useState } from 'react';
 import { Animated, PanResponder, Platform, Pressable, Text, View } from 'react-native';
-import { Pencil, Reply, SmilePlus, Trash2 } from 'lucide-react-native';
+import { Pencil, Reply, Smile, SmilePlus, Trash2 } from 'lucide-react-native';
 import type { Message } from '@replybot/core/contracts';
 import { useApp } from '../lib/app-state';
-import { fonts } from '../lib/theme';
+import { fonts, type Palette } from '../lib/theme';
 import { AudioPlayback } from './audio-playback';
 import { MediaAttachment } from './media-attachment';
 import { groupMessageReactions } from '../lib/message-reactions';
 import { OutgoingStatus } from './outgoing-status';
+import type { ReactionAnchor } from './desktop-reactions';
 const web = Platform.OS === 'web';
 const webSwipeStyle: { touchAction?: 'pan-y' } = web ? { touchAction: 'pan-y' } : {};
 const webNoOutline = web ? ({ outlineStyle: 'none', outlineWidth: 0 } as Record<string, unknown>) : undefined;
 const time = new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit'});
-export const MessageBubble = memo(function MessageBubble({ message, quoted, onSelect, onQuote, onEdit, onDelete, onQuoteSource, onOpenMedia, visible=false, active=true }: { message: Message; active?:boolean; visible?:boolean; onOpenMedia?:(message:Message)=>void; onQuoteSource?:(id:string)=>void; quoted?: Message; onSelect: (message: Message) => void; onQuote: (message: Message) => void; onEdit?: (message: Message) => void; onDelete?: (message: Message) => void }) {
-  const { palette, snapshot } = useApp(); const owner = message.direction === 'outbound';
+export const MessageBubble = memo(function MessageBubble({ message, quoted, onSelect, onQuote, onEdit, onDelete, onQuoteSource, onOpenMedia, visible=false, active=true, wide=false, colors, onReact }: { message: Message; active?:boolean; visible?:boolean; onOpenMedia?:(message:Message)=>void; onQuoteSource?:(id:string)=>void; quoted?: Message; onSelect: (message: Message) => void; onQuote: (message: Message) => void; onEdit?: (message: Message) => void; onDelete?: (message: Message) => void; wide?:boolean; colors?:Palette; onReact?:(message:Message,anchor:ReactionAnchor)=>void }) {
+  const { palette:theme, snapshot } = useApp(); const palette=colors ?? theme; const owner = message.direction === 'outbound';
   const deleted = message.deleted === true;
   const media = deleted ? null : message.media;
   const text = deleted ? '' : media?.kind === 'video' && message.text === '[Unsupported attachment]' ? '' : message.text;
   const canEdit = owner && !deleted && !media && !!text.trim() && !!onEdit;
   const canDelete = owner && !deleted && !!onDelete;
   const reactions = deleted ? [] : groupMessageReactions(message);
+  const reactionTrigger = useRef<View>(null);
+  const openReactions = () => {
+    if (!wide || !onReact) return onSelect(message);
+    reactionTrigger.current?.measureInWindow((x,y,width,height)=>onReact(message,{x,y,width,height}));
+  };
+  const inlineTime = wide && !deleted && !media && !message.quotedMessageId && !message.statusReply && !text.includes('\n');
+  const footer = <View style={{flexDirection:'row',alignItems:'center',justifyContent:'flex-end',gap:4,
+    alignSelf:inlineTime ? 'flex-end' : undefined,marginTop:inlineTime ? 0 : wide ? 3 : 4}}>
+    <Text style={{fontFamily:fonts.regular,fontSize:wide ? 11 : 12,textAlign:'right',flexShrink:1,color:owner ? palette.outgoingMuted : palette.muted}}>
+      {owner ? message.authorship === 'assistant_written' ? 'AI · ' : message.authorship === 'owner_edited_assistant' ? 'Edited by you · ' : wide ? '' : 'You · ' : ''}
+      {!deleted && message.editedAt !== undefined ? 'Edited · ' : ''}{time.format(message.occurredAt)}
+    </Text>
+    {!deleted && owner && <OutgoingStatus receipt={message.outgoingReceipt} simulated={snapshot?.demo}/>}
+  </View>;
   const [hovered, setHovered] = useState(false);
   const [actionFocused, setActionFocused] = useState(false);
   const [tapped, setTapped] = useState(false);
@@ -53,22 +68,24 @@ export const MessageBubble = memo(function MessageBubble({ message, quoted, onSe
     onContextMenu: (event: { preventDefault?: () => void }) => {
       if (hasWebSelection()) return;
       event.preventDefault?.();
-      onSelect(message);
+      openReactions();
     },
   } : {};
-  return <View {...webRowProps} style={{ alignItems: owner ? 'flex-end' : 'flex-start', paddingBottom: 6 }}>
+  return <View {...webRowProps} style={{alignItems:owner ? 'flex-end' : 'flex-start',paddingBottom:wide ? 2 : 6}}>
     <View style={{ flexDirection: owner ? 'row-reverse' : 'row', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
     <Animated.View {...swipe.panHandlers} style={{ ...webSwipeStyle, maxWidth: web ? '82%' : '86%', flexShrink: 1, transform: [{ translateX: translation }] }}>
-    <View {...webBubbleProps} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 16,
-        borderTopRightRadius: owner ? 4 : 16, borderTopLeftRadius: owner ? 16 : 4,
-        backgroundColor: owner ? palette.outgoing : palette.surface }}>
+    <View {...webBubbleProps} style={{paddingHorizontal:wide ? 11 : 12,paddingVertical:wide ? 7 : 8,borderRadius:wide ? 11 : 16,
+        borderTopRightRadius:wide ? owner ? 3 : 11 : owner ? 4 : 16,borderTopLeftRadius:wide ? owner ? 11 : 3 : owner ? 16 : 4,
+        ...(inlineTime ? {flexDirection:'row' as const,flexWrap:'wrap' as const,justifyContent:'space-between' as const,columnGap:10,rowGap:2} : {}),
+        borderWidth:wide && !owner ? 1 : 0,borderColor:palette.border,maxWidth:wide ? 540 : undefined,
+        backgroundColor:owner ? palette.outgoing : palette.surface}}>
     {deleted ? <Text style={{ fontFamily: fonts.regular, fontStyle: 'italic', color: owner ? palette.outgoingMuted : palette.muted, fontSize: 15, lineHeight: 22 }}>
       This message was deleted
     </Text> : <Pressable accessibilityRole="button" accessibilityLabel={'Message: '+(text || media?.kind || 'attachment')} accessibilityHint="Swipe right to quote. Hold to quote or react."
-      style={webNoOutline}
+      style={[webNoOutline,inlineTime ? {flexShrink:1,minWidth:0,maxWidth:'100%'} : undefined]}
       onPress={web ? () => { if (!hasWebSelection()) setTapped(value => !value); } : undefined}
-      onLongPress={() => onSelect(message)}>
-      {message.quotedMessageId && <Pressable accessibilityRole="button" accessibilityLabel="View original quoted message" onPress={()=>{if(message.quotedMessageId)onQuoteSource?.(message.quotedMessageId);}} style={{ padding: 9, borderLeftWidth: 3, borderColor: palette.accent, backgroundColor: palette.background, borderRadius: 8, marginBottom: 8 }}>
+      onLongPress={openReactions}>
+      {message.quotedMessageId && <Pressable accessibilityRole="button" accessibilityLabel="View original quoted message" onPress={()=>{if(message.quotedMessageId)onQuoteSource?.(message.quotedMessageId);}} style={{padding:wide ? 7 : 9,borderLeftWidth:wide ? 2 : 3,borderColor:palette.accent,backgroundColor:palette.background,borderRadius:wide ? 5 : 8,marginBottom:wide ? 5 : 8}}>
         <Text style={{ fontFamily: fonts.semibold, color: palette.accent, fontSize: 12 }}>{quoted?.direction === 'outbound' ? 'You' : 'Quoted message'}</Text>
         <Text numberOfLines={2} style={{ fontFamily: fonts.regular, color: palette.muted, fontSize: 13 }}>{quoted?.deleted ? 'This message was deleted' : quoted?.text || quoted?.media?.kind || 'Original source not loaded. Tap to locate it.'}</Text>
       </Pressable>}
@@ -76,20 +93,13 @@ export const MessageBubble = memo(function MessageBubble({ message, quoted, onSe
         {message.statusContext ? 'Reply to your status: '+message.statusContext : 'Reply to your status · original unavailable'}
       </Text>}
       {media?.kind==='audio' ? <AudioPlayback message={message} active={active}/> : media && <MediaAttachment message={message} visible={active && visible} onOpen={onOpenMedia}/>}
-      {!!text && <Text selectable style={{ fontFamily: fonts.regular, color: palette.text, fontSize: 16, lineHeight: 24 }}>{text}</Text>}
+      {!!text && <Text selectable style={{fontFamily:fonts.regular,color:palette.text,fontSize:wide ? 14 : 16,lineHeight:wide ? 20 : 24}}>{text}</Text>}
     </Pressable>}
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4, marginTop: 4 }}>
-      <Text style={{ fontFamily: fonts.regular, fontSize: 12, textAlign: 'right', flexShrink: 1, color: owner ? palette.outgoingMuted : palette.muted }}>
-        {owner ? message.authorship === 'assistant_written' ? 'AI · ' : message.authorship === 'owner_edited_assistant' ? 'Edited by you · ' : 'You · ' : ''}
-        {!deleted && message.editedAt !== undefined ? 'Edited · ' : ''}
-        {time.format(message.occurredAt)}
-      </Text>
-      {!deleted && owner && <OutgoingStatus receipt={message.outgoingReceipt} simulated={snapshot?.demo}/>}
-      </View>
+      {footer}
     </View>
     </Animated.View>
-    {web && !deleted && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, padding: 3, borderRadius: 20,
-      backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border,
+    {web && !deleted && <View style={{flexDirection:'row',alignItems:'center',gap:2,padding:wide ? 0 : 3,borderRadius:20,
+      backgroundColor:wide ? 'transparent' : palette.surface,borderWidth:wide ? 0 : 1,borderColor:palette.border,
       opacity: showWebActions ? 1 : 0, pointerEvents: showWebActions ? 'auto' : 'none' }}>
       <Pressable accessibilityRole="button" accessibilityLabel="Reply to message"
         onFocus={() => setActionFocused(true)} onBlur={() => setActionFocused(false)}
@@ -98,13 +108,15 @@ export const MessageBubble = memo(function MessageBubble({ message, quoted, onSe
           backgroundColor: (state.pressed || ('hovered' in state && Boolean(state.hovered))) ? palette.accentSoft : 'transparent' })}>
         <Reply size={16} color={palette.muted} strokeWidth={2}/>
       </Pressable>
+      <View ref={reactionTrigger} collapsable={false}>
       <Pressable accessibilityRole="button" accessibilityLabel="React to message"
         onFocus={() => setActionFocused(true)} onBlur={() => setActionFocused(false)}
-        onPress={() => { setTapped(false); onSelect(message); }}
+        onPress={() => { setTapped(false); openReactions(); }}
         style={state => ({ width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center',
           backgroundColor: (state.pressed || ('hovered' in state && Boolean(state.hovered))) ? palette.accentSoft : 'transparent' })}>
-        <SmilePlus size={16} color={palette.muted} strokeWidth={2}/>
+        {wide ? <Smile size={17} color={palette.muted} strokeWidth={1.8}/> : <SmilePlus size={16} color={palette.muted} strokeWidth={2}/>}
       </Pressable>
+      </View>
       {canEdit && <Pressable accessibilityRole="button" accessibilityLabel="Edit message"
         onFocus={() => setActionFocused(true)} onBlur={() => setActionFocused(false)}
         onPress={() => { setTapped(false); onEdit(message); }}
@@ -122,7 +134,7 @@ export const MessageBubble = memo(function MessageBubble({ message, quoted, onSe
     </View>}
     </View>
     {reactions.length>0 && <View style={{flexDirection:'row',flexWrap:'wrap',gap:4,marginTop:2}}>
-      {reactions.map(({emoji,actors})=><Pressable key={emoji} accessibilityRole="button" accessibilityLabel={emoji+' · '+actors.join(', ')} onPress={() => onSelect(message)} style={{borderRadius:16,backgroundColor:palette.surface,borderWidth:1,borderColor:palette.border,paddingHorizontal:8,paddingVertical:3}}>
+      {reactions.map(({emoji,actors})=><Pressable key={emoji} accessibilityRole="button" accessibilityLabel={emoji+' · '+actors.join(', ')} onPress={openReactions} style={{borderRadius:16,backgroundColor:palette.surface,borderWidth:1,borderColor:palette.border,paddingHorizontal:8,paddingVertical:3}}>
         <Text style={{fontSize:14,color:palette.text}}>{emoji}{actors.length>1 ? ' '+actors.length : ''}</Text>
       </Pressable>)}
     </View>}

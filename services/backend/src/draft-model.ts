@@ -1,14 +1,25 @@
 import { createHash } from 'node:crypto';
-import { Draft, DomainError, aiAccess, requiredContextMessageIds, type AudioTranscript, type Action, type ModelContext, type Workflow } from '@replybot/core';
+import { Draft, DomainError, aiAccess, inPermittedHours, requiredContextMessageIds, type AudioTranscript, type Action, type ModelContext, type Workflow } from '@replybot/core';
+import type { DraftBudget } from '@replybot/core/api';
 import { demoReply } from './demo-model.ts';
 import type { VisualFrame } from './media.ts';
 import { readableAudio, type AudioService, type Transcriber } from './audio.ts';
 export interface RemoteModel { generate:(context:ModelContext,visuals?:VisualFrame[])=>Promise<Action>; transcribe?:Transcriber['transcribe']; asrProvenance?:Transcriber['asrProvenance'] }
-export function draftGenerator(flow:Workflow,remote?:RemoteModel,media?:{visuals:(context:ModelContext)=>Promise<VisualFrame[]>},audio?:AudioService,now=Date.now) {
+const dayMs = 86_400_000;
+type DraftSource = 'owner' | 'background' | 'auto_reply';
+
+export function draftBudget(flow: Workflow, memberIds: string[], at: number, accountBackgroundLimit: number | null): DraftBudget {
+  const day = Math.floor(at / dayMs);
+  return { ...flow.store.draftUsage(flow.accountId,memberIds,day), automaticLimit:5, totalLimit:10,
+    resetsAt:(day+1)*dayMs, accountBackgroundLimit };
+}
+
+export function draftGenerator(flow:Workflow,remote?:RemoteModel,media?:{visuals:(context:ModelContext)=>Promise<VisualFrame[]>},audio?:AudioService,now=Date.now,
+  accountBackgroundLimit: number | null = null) {
   const active=new Map<string,{hash:string;result:Promise<Draft>}>();
-  const generations=new Map<string,Promise<Draft>>();
-  return async(conversationId:string,requestId:string):Promise<Draft>=>{
-    const payloadHash=createHash('sha256').update(JSON.stringify({operation:'model-draft',conversationId})).digest('hex');
+  const generations=new Map<string,{autoReply:boolean;result:Promise<Draft>}>();
+  return async(conversationId:string,requestId:string,source:DraftSource='owner'):Promise<Draft>=>{
+    const payloadHash=createHash('sha256').update(JSON.stringify({operation:'model-draft',conversationId,...(source==='owner'?{}:{source})})).digest('hex');
     const saved=flow.store.request(flow.accountId,requestId);
     if(saved){if(saved.hash!==payloadHash)throw new DomainError('request_id_conflict');return Draft.parse(saved.result);}
     const running=active.get(requestId);
@@ -16,28 +27,47 @@ export function draftGenerator(flow:Workflow,remote?:RemoteModel,media?:{visuals
     const result=(async()=>{
       flow.assertFreshAction(conversationId);
       const c=flow.effectiveConversation(conversationId);
-      const sourceEpoch=flow.store.historyGroup(flow.accountId,conversationId).sourceEpoch;
-      if(c.control==='manual')throw new DomainError('ai_access_denied',403);
+      const {sourceEpoch,memberIds}=flow.store.historyGroup(flow.accountId,conversationId);
+      if(c.control==='manual' || !aiAccess(c,flow.accountId) || !inPermittedHours(c,now()))throw new DomainError('ai_access_denied',403);
       if(flow.groupUnknown(conversationId))throw new DomainError('delivery_unknown');
       if(remote && !flow.store.modelConsent(flow.accountId))throw new DomainError('model_consent_required',403);
       const ownerInstructions=flow.store.ownerInstructions(flow.accountId);
       const nameRevision=c.nameRevision ?? 0;
-      const context=flow.context(conversationId);
-      const existing=flow.store.drafts(flow.accountId,conversationId).filter(d=>d.state==='pending' && d.workflowVersion===c.workflowVersion && d.policyVersion===c.policyVersion && (d.sourceEpoch===undefined || d.sourceEpoch===sourceEpoch)).at(-1);
-      if(existing){flow.store.saveRequest(flow.accountId,requestId,payloadHash,existing);return existing;}
+      const review=flow.store.reviewDrafts(flow.accountId,memberIds);
+      const existing=review.findLast(d=>d.conversationId===conversationId && d.state==='pending' && d.workflowVersion===c.workflowVersion
+        && d.policyVersion===c.policyVersion && (d.sourceEpoch===undefined || d.sourceEpoch===sourceEpoch));
+      if (source==='owner' && existing) { flow.store.saveRequest(flow.accountId,requestId,payloadHash,existing); return existing; }
+      if ((source==='background' && review.length) || (source==='auto_reply' && review.some(d=>d.state==='pending')))
+        throw new DomainError('draft_awaiting_review');
       const key=JSON.stringify([conversationId,c.workflowVersion,c.policyVersion,sourceEpoch,ownerInstructions.revision,nameRevision]);
-      let job=generations.get(key);
+      const runningTurn=generations.get(key);
+      const autoReply=source==='auto_reply';
+      if (runningTurn && runningTurn.autoReply!==autoReply) throw new DomainError('draft_generation_in_progress');
+      let job=runningTurn?.result;
       if(!job){
+        const context=flow.context(conversationId);
+        if (!context.messages.some(m=>m.direction==='inbound')) throw new DomainError('no_inbound_message',422);
         job=(async()=>{
           const guard=()=>{
             const current=flow.effectiveConversation(conversationId);
             if(flow.groupUnknown(conversationId))throw new DomainError('delivery_unknown');
-            if(!aiAccess(current,flow.accountId) || current.control==='manual')throw new DomainError('ai_access_denied',403);
+            if(!aiAccess(current,flow.accountId) || current.control==='manual' || !inPermittedHours(current,now()))throw new DomainError('ai_access_denied',403);
             if(remote && !flow.store.modelConsent(flow.accountId))throw new DomainError('model_consent_revoked',403);
             if(flow.store.historyGroup(flow.accountId,conversationId).sourceEpoch!==sourceEpoch || current.workflowVersion!==c.workflowVersion || current.policyVersion!==c.policyVersion
               || flow.store.ownerInstructions(flow.accountId).revision!==ownerInstructions.revision || (current.nameRevision ?? 0)!==nameRevision)throw new DomainError('stale_workflow');
           };
           guard();
+          if (!autoReply) flow.store.transaction(()=>{
+            const at=now();
+            const budget=draftBudget(flow,memberIds,at,accountBackgroundLimit);
+            const background=source==='background';
+            if (budget.attempts >= (background ? budget.automaticLimit : budget.totalLimit))
+              throw new DomainError('contact_draft_limit',429);
+            if (background && accountBackgroundLimit!==null && budget.accountBackgroundAttempts>=accountBackgroundLimit)
+              throw new DomainError('account_draft_limit',429);
+            // Charge before transcription or generation. Provider failures can still cost money.
+            flow.store.recordDraftAttempt(flow.accountId,conversationId,Math.floor(at/dayMs),background);
+          });
           const transcripts=new Map<string,AudioTranscript>();
           const audioFailures=new Map<string,string>();
           const initialRequired=requiredContextMessageIds(context.messages);
@@ -68,16 +98,17 @@ export function draftGenerator(flow:Workflow,remote?:RemoteModel,media?:{visuals
               ? 'The voice note transcript is unavailable. The previous transcription attempt will not be repeated automatically. Review the note before replying.'
               : 'The voice note transcript is unavailable. Review the note before replying.';
             guard();
-            return flow.createDraft(conversationId,{kind:'handover',reason},c.workflowVersion,requestId+'-result');
+            return flow.createDraft(conversationId,{kind:'handover',reason},c.workflowVersion,requestId+'-result',[],{replaceReview:true});
           }
           const visuals=remote && media ? await media.visuals(prepared) : [];
           guard();
           for(const message of prepared.messages)if(message.audioTranscript)audio?.check(message);
           const action=remote ? await remote.generate(prepared,visuals) : demoReply(prepared);
           guard();
-          return flow.createDraft(conversationId,action,c.workflowVersion,requestId+'-result',prepared.messages.filter(m=>m.audioTranscript).map(m=>m.id));
+          return flow.createDraft(conversationId,action,c.workflowVersion,requestId+'-result',
+            prepared.messages.filter(m=>m.audioTranscript).map(m=>m.id),{replaceReview:true});
         })().finally(()=>generations.delete(key));
-        generations.set(key,job);
+        generations.set(key,{autoReply,result:job});
       }
       const draft=await job;flow.store.saveRequest(flow.accountId,requestId,payloadHash,draft);return draft;
     })();

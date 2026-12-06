@@ -112,7 +112,7 @@ test('real layout/passive teardown ordering prevents late SharedObject reads at 
   }
 });
 
-function screenFixture(initialText='Original') {
+function screenFixture(initialText='Original',desktop=false) {
   const h=lifecycleHooks(),listeners=new Map(),frames=new Map(),sendResult=deferred(),uploads=deferred();
   let serial=0,id='chat',routeFocused=true,foreground=true,text=initialText,focuses=0,blurs=0,dismisses=0,inputFocused=false;
   const messages=[{id:'message',conversationId:'chat',text:'Synthetic'}];
@@ -141,11 +141,11 @@ function screenFixture(initialText='Original') {
     '../../lib/uuid':{randomUUID:()=> 'request-'+(++serial)},'@replybot/core/contracts':{Draft:{},OwnerAction:{}},'expo-image':{Image:'image'},
     '../../components/media-viewer':{MediaViewer:'viewer'},'../../components/voice-composer':{VoiceComposer:'voice'},'../../components/attachment-picker':{AttachmentPicker:'attachments'},
     '../../components/avatar':{Avatar:'avatar'},'../../components/ui':{Page:'page',Button:'button'},'../../components/chat-badge':{ChatBadge:'badge'},'../../components/message-bubble':{MessageBubble:'bubble'},
-    '../../components/draft-card':{DraftCard:'draft'},'../../components/pause-controls':{PauseControls:'pause'},'../../components/permission-sheet':{PermissionSheet:'permissions'},
+    '../../components/draft-card':{DraftCard:'draft'},'../../components/desktop-draft-dock':{DesktopDraftDock:'desktop-dock'},'../../components/desktop-reactions':{DesktopReactions:'desktop-reactions'},'../../components/pause-controls':{PauseControls:'pause'},'../../components/permission-sheet':{PermissionSheet:'permissions'},
     '../../lib/app-state':{useApp:()=>app},'../../lib/api':pendingApi,'../../lib/pending-intents':pendingModule(pendingApi,memoryStorage()),'../../lib/media-lease':lease,'../../components/outgoing-status':{OutboxStatus:'outbox-status'},'../../lib/local-drafts':{useLocalDraftIds:()=>[],useLocalDraft:()=>({text,setText:value=>{text=value;},ready:true})},
     '../../lib/theme':{fonts:{}},'../../lib/conversation-scroll':scrolling,'../../lib/composer-focus':focus,
     '../../lib/foreground':{isForeground:()=>foreground,useForeground:()=>foreground}},
-    {...animation,setTimeout:()=>1,clearTimeout(){}});
+    {...animation,setTimeout:()=>1,clearTimeout(){},...(desktop ? {window:{innerWidth:1280,addEventListener(){},removeEventListener(){}}} : {})});
   let tree;
   const input={focus(){if(inputFocused)return;inputFocused=true;focuses++;label(tree,'Message').props.onFocus();},
     blur(){inputFocused=false;blurs++;label(tree,'Message').props.onBlur();}};
@@ -171,6 +171,25 @@ test('text send remains editable/focused, history never dismisses, quote explici
   f.sendResult.resolve({outbox:{state:'accepted'}});await settle();tree=f.render();
   assert.equal(label(tree,'Message').props.value,'Newer typing');assert.ok(label(tree,'Remove quote'));
   assert.equal(f.counts().blurs,before.blurs);assert.equal(f.counts().dismisses,before.dismisses);f.h.unmount();
+});
+
+test('desktop Enter sends once without blur; Shift+Enter and IME leave the key to the browser',async()=>{
+  const f=screenFixture('Message',true);f.render();f.focus();
+  const press=(flags={})=>{
+    let prevented=false;
+    label(f.render(),'Message').props.onKeyPress({nativeEvent:{key:'Enter',...flags},preventDefault:()=>{prevented=true;}});
+    return prevented;
+  };
+  assert.equal(press({shiftKey:true}),false);
+  assert.equal(press({isComposing:true}),false);
+  assert.equal(press({keyCode:229}),false);
+  assert.equal(press({repeat:true}),true);
+  assert.equal(f.sends.length,0);
+  assert.equal(press(),true);await settle();
+  assert.equal(f.sends.length,1);
+  assert.equal(f.sends[0].action.text,'Message');
+  assert.equal(f.counts().blurs,0);
+  f.sendResult.resolve({outbox:{state:'accepted'}});await settle();f.h.unmount();
 });
 
 test('journaled text clears without blur; unknown retains the original intent and never repeats its mutation',async()=>{

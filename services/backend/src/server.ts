@@ -6,7 +6,7 @@ import { Action, OwnerAction, DomainError, Workflow, historyDigest, aiAccess, in
 import { MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
 import { ProfileRegistry, bounded } from './profiles.ts';
 import { assistantTurn, attention } from './assistant.ts';
-import { draftGenerator, type RemoteModel } from './draft-model.ts';
+import { draftBudget, draftGenerator, type RemoteModel } from './draft-model.ts';
 import { WhatsAppAdapter } from './whatsapp.ts';
 import { DEMO_ACCOUNT, seedDemo } from './seed.ts';
 import { MediaService,readableMedia } from './media.ts';
@@ -27,11 +27,13 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
   profiles?: { registry: ProfileRegistry; onQuiesced?: (operation: ProfileOperation) => Promise<void>; activation?: boolean; drainTimeoutMs?: number };
   desktopDir?: string; headless?: boolean; onPcDisplay?: (intent: PcDisplayIntent) => Promise<void>;
   onShutdownPhase?: (phase: 'gating' | 'transport' | 'requests' | 'reply-work' | 'workflow' | 'profile-transition' | 'storage' | 'stopped') => void;
-  now?: () => number; seed?: boolean; remoteModel?: RemoteModel; whatsapp?: { authDir: string; requireOwnerLock?: boolean }; allowedOrigins?: string[]; launcher?: { rootId:string; instanceId:string } }) {
+  now?: () => number; seed?: boolean; remoteModel?: RemoteModel; accountBackgroundDraftLimit?: number;
+  whatsapp?: { authDir: string; requireOwnerLock?: boolean }; allowedOrigins?: string[]; launcher?: { rootId:string; instanceId:string } }) {
   // Outlast the upstream's usual 90s idle pool, but bound incomplete request bodies.
   // Neither timeout cuts off admitted work during the graceful drain.
   const app = Fastify({ logger: false, bodyLimit: 16384, trustProxy: false, keepAliveTimeout: 95_000, requestTimeout: 120_000 });
   const now = options.now ?? Date.now;
+  const accountBackgroundDraftLimit = options.accountBackgroundDraftLimit ?? null;
   const accountId = options.accountId ?? (options.whatsapp ? 'whatsapp-owner' : DEMO_ACCOUNT);
   const scope = Object.freeze(ProfileScope.parse(options.profileScope ?? { profileId: 'original', accountId, revision: 0 }));
   if (scope.accountId !== accountId) throw new Error('profile_account_mismatch');
@@ -57,9 +59,10 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     const decision=automaticDecision(c,flow.effectiveConversations(),accountId,now(),message.source,grant);
     if(decision==='none' || flow.groupUnknown(c.id))return;
     let draft;
-    try{draft=await generateDraft(c.id,'window-'+message.id+':'+c.workflowVersion);}
-    catch(error){if(error instanceof DomainError && ['stale_workflow','stale_draft','ai_access_denied','model_consent_revoked'].includes(error.code))return;throw error;}
-    if(blocked() || !isCurrent() || whatsapp && whatsapp.snapshot().state!=='connected')return;
+    try{draft=await generateDraft(c.id,'window-'+message.id+':'+c.workflowVersion,decision==='auto'?'auto_reply':'background');}
+    catch(error){if(error instanceof DomainError && ['stale_workflow','stale_draft','ai_access_denied','model_consent_revoked',
+      'draft_awaiting_review','draft_generation_in_progress','contact_draft_limit','account_draft_limit','no_inbound_message'].includes(error.code))return;throw error;}
+    if(decision!=='auto' || blocked() || !isCurrent() || whatsapp && whatsapp.snapshot().state!=='connected')return;
     const current=flow.effectiveConversation(c.id);const allowance=options.store.grants(accountId,c.id).find(g=>g.state==='active');
     const latest=options.store.draft(accountId,draft.id);
     if(automaticDecision(current,flow.effectiveConversations(),accountId,now(),message.source,allowance)==='auto'
@@ -106,7 +109,7 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     });
     return contentId ? {message:source.message,contentId,equivalents} : undefined;
   }});
-  const generateDraft=draftGenerator(flow,options.remoteModel,media,audio,now);
+  const generateDraft=draftGenerator(flow,options.remoteModel,media,audio,now,accountBackgroundDraftLimit);
   const mediaReplies=new Map<string,()=>void>();
   // Run the peer and Origin checks before CORS can answer a preflight.
   app.addHook('onRequest', async (request, reply) => {
@@ -400,6 +403,11 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     const {requestId} = DismissStaleDraftsInput.parse(request.body);
     return flow.dismissStaleDrafts(requestId);
   });
+  app.get('/v1/conversations/:id/draft-budget', async request => {
+    const {id} = Id.parse(request.params);
+    flow.conversation(id);
+    return draftBudget(flow,options.store.historyGroup(accountId,id).memberIds,now(),accountBackgroundDraftLimit);
+  });
   app.post('/v1/conversations/:id/draft', async request => {
     const { id } = Id.parse(request.params); const body = Request.strict().parse(request.body);
     return generateDraft(id, body.requestId);
@@ -470,7 +478,7 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
       if (candidate.mode === null && !latestTen(flow.effectiveConversations(),accountId,now()).includes(candidate.id)) { flow.finishCatchUp(candidate.id,job.messageId); continue; }
       const current = options.store.recentMessages(accountId,job.conversationId,100,now()).at(-1);
       if (current?.id !== job.messageId || current.direction !== 'inbound') { flow.finishCatchUp(job.conversationId,job.messageId); continue; }
-      const task = generateDraft(job.conversationId,'cooldown-'+job.messageId+':'+job.workflowVersion).then(() => {}).catch(() => {
+      const task = generateDraft(job.conversationId,'cooldown-'+job.messageId+':'+job.workflowVersion,'background').then(() => {}).catch(() => {
         // A catch-up attempt never sends. The owner can request a new draft explicitly.
       }).finally(() => { flow.finishCatchUp(job.conversationId,job.messageId); catchUps.delete(job.conversationId); });
       catchUps.set(job.conversationId,task);

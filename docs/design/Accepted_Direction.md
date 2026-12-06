@@ -17,3 +17,27 @@ preview completes the assistant body that could not be finished in Paper.
 All mockup content is synthetic. Demo approval states are simulations, not real
 WhatsApp receipts or delegation. Live integration remains gated. The runnable
 client must show its actual backend/demo state and never claim a connected phone.
+
+## Chat First desktop update
+
+The owner approved [Otherme · Chat first](https://doop.design/c/zD7O0jmGDo) for
+wide web layouts. The page uses a slim navigation rail, with Chats or Review in
+the list column. Both open the same full-width conversation on the right. Drafts
+and reply notices sit above the composer. Contact rules open in a dialog, and
+Settings has its own Account & connection and AI instructions sections.
+
+Keep the current mobile layout below the desktop breakpoint and in the native
+app. Desktop dark mode uses the charcoal and slate-blue colors from the canvas;
+light mode follows the existing preference. The draft dock reads the active
+chat's [backend budget](../features/Draft_Budget.md) and never resumes automation
+when the owner requests one draft.
+
+On desktop, the composer grows as text wraps or gains new lines. Enter sends;
+Shift+Enter inserts a new line. Long drafts scroll within the composer. The
+reaction button opens a quick tray next to its message, with a searchable picker
+behind the plus button. The native app keeps its existing composer and reactions.
+
+Chats shows the current reply status, such as Auto-reply or Cooldown. Draft
+status belongs in Review. Old drafts don't open automatically in Chats, and
+focusing the regular composer hides open draft details. A missing source blocks
+sending the draft, but it doesn't prevent dismissal.

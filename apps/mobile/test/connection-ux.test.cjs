@@ -89,6 +89,7 @@ test('authenticated PC button stays connected before Continue and while WhatsApp
   const h=hooks(),calls=[],app={palette:{},themeChoice:'system',baseUrl:'http://synthetic.local',status:'offline',pcStatus:'authenticated',hasSavedCredential:true,snapshot:null,
     connect:async(...args)=>calls.push(args)};
   const component=load('app/(tabs)/settings.tsx',{'react':h.react,'react-native':{Text:'text',TextInput:'input',View:'view'},'zod':{z},
+    'expo-router':{useLocalSearchParams:()=>({})},'../../lib/responsive':{useWideLayout:()=>false},
     '../../components/ui':{Page:'page',Button:'button'},'../../lib/app-state':{useApp:()=>app},'../../components/whatsapp-connection':{WhatsAppConnection:'whatsapp'},
     '../../components/release-settings':{ReleaseSettings:'release-settings'},'../../components/profile-controls':{ProfileControls:'profiles'},'../../lib/theme':{fonts:{}}});
   const render=()=>h.render(component.default);

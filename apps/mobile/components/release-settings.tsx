@@ -9,7 +9,7 @@ import { randomUUID } from '../lib/uuid';
 import { fonts } from '../lib/theme';
 import { Button } from './ui';
 
-export function ReleaseSettings() {
+export function ReleaseSettings({section: only}: {section?:'instructions'|'names'} = {}) {
   const { palette, client, acceptedScope, discovery, snapshot, status, mutate } = useApp();
   const instructionsAvailable = !!acceptedScope && discovery?.capabilities?.ownerInstructions === true;
   const namesAvailable = !!acceptedScope && discovery?.capabilities?.contactBookNames === true;
@@ -122,8 +122,8 @@ export function ReleaseSettings() {
   const copy={fontFamily:fonts.regular,fontSize:13,lineHeight:20,color:palette.muted};
   const section={gap:12,paddingBottom:20,borderBottomWidth:1,borderColor:palette.border};
   return <>
-    <View style={section}>
-      <Text style={heading}>About me and reply instructions</Text>
+    {only!=='names' && <View style={section}>
+      <Text style={heading}>{only==='instructions' ? 'Global AI instructions' : 'About me and reply instructions'}</Text>
       <Text style={copy}>Saved on your PC for this profile. Used for AI replies when enabled. Do not paste secrets.</Text>
       {instructionsAvailable ? <>
         <TextInput accessibilityLabel="About me and reply instructions" multiline value={text} onChangeText={value=>{editor.current=value;setText(value);}} editable={!!instructions}
@@ -136,8 +136,8 @@ export function ReleaseSettings() {
         {!!instructionsFeedback && <Text accessibilityLiveRegion="polite" style={copy}>{instructionsFeedback}</Text>}
       </> : <Text style={copy}>Instructions unavailable. Continue with a supported PC profile to edit them.</Text>}
       <Text style={copy}>Changes make pending AI drafts outdated and cancel unsent AI replies. Messages already sending cannot be recalled.</Text>
-    </View>
-    <View style={section}>
+    </View>}
+    {only!=='instructions' && <View style={section}>
       <Text style={heading}>Saved contact names</Text>
       <Text style={copy}>Use saved WhatsApp names, then matched phone names. Turning off deletes these saved names from the PC; Android permission stays unchanged.</Text>
       {namesAvailable ? <>
@@ -152,6 +152,6 @@ export function ReleaseSettings() {
         {names?.lastPhoneSyncAt !== null && names?.lastPhoneSyncAt !== undefined && <Text style={copy}>Last committed phone sync: {new Date(names.lastPhoneSyncAt).toLocaleString()}</Text>}
         {!!namesFeedback && <Text accessibilityLiveRegion="polite" style={copy}>{namesFeedback}</Text>}
       </> : <Text style={copy}>Saved-name controls are unavailable. Continue with a supported PC profile.</Text>}
-    </View>
+    </View>}
   </>;
 }

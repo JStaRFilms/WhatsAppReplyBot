@@ -35,7 +35,7 @@ export const DraftCard = memo(function DraftCard({ draft: provided, onEditorFocu
   const stale = draft.state === 'stale' && !local?.outbox;
   const sendableStale = stale && draft.action.kind !== 'silence' && draft.action.kind !== 'handover';
   const outboxTitle=local?.outbox && { accepted:'Approved', unknown:'Send unconfirmed', partial:'Send unconfirmed', failed:'Not sent', cancelled:'Cancelled', queued:'Pending', dispatching:'Pending' }[local.outbox.state];
-  const title=outboxTitle || (draft.state === 'needs_owner' ? 'Needs you' : draft.state === 'stale' ? 'Outdated draft' : pending ? 'Suggested reply' : draft.state === 'approved' ? 'Approved' : draft.state==='resolved' ? 'Resolved' : 'Dismissed');
+  const title=outboxTitle || (draft.state === 'needs_owner' ? 'Needs you' : pending || stale ? 'Suggested reply' : draft.state === 'approved' ? 'Approved' : draft.state==='resolved' ? 'Resolved' : 'Dismissed');
   useEffect(()=>{
     onEditVisibility?.(editing);
     if(editing)return ()=>onEditVisibility?.(false);
@@ -87,9 +87,10 @@ export const DraftCard = memo(function DraftCard({ draft: provided, onEditorFocu
       <Text style={{ fontFamily: fonts.semibold, color: compact ? palette.text : palette.accent, fontSize: compact ? 14 : 12 }}>
         {title}
       </Text>
-      {(pending || compact && stale) && <Text style={{fontFamily:fonts.regular,fontSize:compact ? 11 : 12,color:compact ? palette.accent : palette.muted,
-        ...(compact ? {backgroundColor:palette.accentSoft,borderRadius:9,paddingHorizontal:7,paddingVertical:2} : {})}}>{unconfirmed ? 'Outcome unconfirmed' : busy ? 'Decision pending' : 'Not sent'}</Text>}
+      {(pending || stale) && blocked && <Text style={{fontFamily:fonts.regular,fontSize:compact ? 11 : 12,color:compact ? palette.accent : palette.muted,
+        ...(compact ? {backgroundColor:palette.accentSoft,borderRadius:9,paddingHorizontal:7,paddingVertical:2} : {})}}>{unconfirmed ? 'Outcome unconfirmed' : 'Decision pending'}</Text>}
     </View>
+    {stale && <Text style={{color:palette.muted,fontSize:12}}>{newMessages ? 'Newer messages aren’t in this draft.' : 'This draft is outdated.'}</Text>}
     {editing && draft.action.kind==='text_sequence' && <Text style={{color:palette.muted,fontFamily:fonts.regular,fontSize:12}}>Saving combines these messages into one text reply. Sequence quotes are removed. Keep it under 4000 characters.</Text>}
     {!local?.outbox && (editing ? <TextInput accessibilityLabel="Edit draft" autoFocus multiline maxLength={4000} value={text} onChangeText={setText}
       onFocus={event => { editorSession.target=event.nativeEvent.target;onEditorFocus?.(editorSession.target); }}
@@ -108,7 +109,6 @@ export const DraftCard = memo(function DraftCard({ draft: provided, onEditorFocu
           {'text' in draft.action ? draft.action.text : 'reaction' in draft.action ? 'React '+draft.action.reaction.emoji : draft.action.reason}
         </Text>
       </View>)}
-    {newMessages && stale && <Text style={{color:palette.muted,fontSize:12}}>New messages aren't included in this draft.</Text>}
     {!sourceReady && !compact && <Text style={{color:palette.muted,fontSize:12}}>Can't save or send this draft right now.</Text>}
     {editing && editingRevision!==draft.revision && <Text accessibilityRole="alert" style={{color:palette.danger,fontSize:12}}>This draft changed on another client. Your unsaved text is kept; saving may be rejected.</Text>}
     {decisionFeedback && <Text accessibilityRole="alert" style={{color:palette.danger,fontFamily:fonts.regular,fontSize:13}}>{decisionFeedback}</Text>}
@@ -116,8 +116,8 @@ export const DraftCard = memo(function DraftCard({ draft: provided, onEditorFocu
     </View>
     {compact && !sourceReady && onLocateSource && status==='online' && !local?.outbox && <Button {...button} label="View source" secondary onPress={onLocateSource}/>}
     {stale && <View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>
-      {refreshDraft && <Button {...button} label="Refresh draft" disabled={blocked || refreshDraft.disabled} onPress={refreshDraft.run}/>}
-      {sendableStale && (!compact || sourceReady) && <Button {...button} label="Send anyway" secondary={compact} disabled={disabled} onPress={()=>{void decide('send_stale');}}/>}
+      {refreshDraft && <Button {...button} label="Update draft" disabled={blocked || refreshDraft.disabled} onPress={refreshDraft.run}/>}
+      {sendableStale && (!compact || sourceReady) && <Button {...button} label="Send anyway" secondary={compact || !!refreshDraft} disabled={disabled} onPress={()=>{void decide('send_stale');}}/>}
       <Button {...button} label="Dismiss" secondary disabled={dismissDisabled} onPress={()=>{void decide('dismiss');}}/>
     </View>}
     {draft.state==='needs_owner' && <View style={{flexDirection:'row',gap:8}}>

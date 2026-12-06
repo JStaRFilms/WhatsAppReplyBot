@@ -14,11 +14,12 @@ test('desktop draft budget keeps manual drafting separate from cooldown and stop
     return {attempts,automaticLimit:5,totalLimit:10,resetsAt:86_400_000,accountBackgroundAttempts:5,accountBackgroundLimit:null};
   }};
   const app={client,status:'online',palette:{},clock:{},snapshot:{serverTime:30_000},control:async()=>{resumed++;}};
+  const budget=load('lib/draft-budget.ts',{react:h.react,'@replybot/core/api':{DraftBudget:{}},
+    './app-state':{useApp:()=>app},'./client-clock':{useClientNow:()=>30_000}},{AbortController});
   const {DesktopDraftDock}=load('components/desktop-draft-dock.tsx',{
-    react:h.react,'react-native':{View:'view',Text:'text'},'@replybot/core/api':{DraftBudget:{}},
-    '../lib/app-state':{useApp:()=>app},'../lib/client-clock':{useClientNow:()=>30_000},'../lib/theme':{fonts:{}},
+    'react-native':{View:'view',Text:'text'},'../lib/app-state':{useApp:()=>app},'../lib/draft-budget':budget,'../lib/theme':{fonts:{}},
     './ui':{Button:'button'},'./draft-card':{DraftCard:'draft'},
-  },{AbortController});
+  });
   const conversation={id:'chat',mode:'draft_only',control:'assistant_allowed',workflowVersion:1};
   const props={conversation,latest:{direction:'inbound'},canDraft:true,draftDisabled:false,onDraft:()=>modelDrafts++};
   const render=()=>h.render(()=>DesktopDraftDock(props));
@@ -36,21 +37,32 @@ test('desktop draft budget keeps manual drafting separate from cooldown and stop
   assert.equal(requested,2);
 });
 
-test('desktop refresh action appears beside the original stale draft without approving it',()=>{
+test('desktop shows one stale suggested reply with the inline note and a primary Update draft action',()=>{
   const h=hooks();let refreshed=0;
-  const {DesktopDraftDock}=load('components/desktop-draft-dock.tsx',{
-    react:h.react,'react-native':{View:'view',Text:'text'},'@replybot/core/api':{DraftBudget:{}},
-    '../lib/app-state':{useApp:()=>({status:'online',palette:{},clock:{}})},'../lib/client-clock':{useClientNow:()=>30_000},
-    '../lib/theme':{fonts:{}},'./ui':{Button:'button'},'./draft-card':{DraftCard:'draft'},
-  },{AbortController});
-  const draft={id:'stale',state:'stale',reviewHold:true,triggerMessageId:'old'};
-  const tree=h.render(()=>DesktopDraftDock({conversation:{id:'chat',mode:'draft_only'},draft,latest:{direction:'inbound',id:'new'},
-    open:true,sourceReady:true,canDraft:true,onDraft:()=>refreshed++}));
-  const card=nodes(tree).find(node=>node.type==='draft');
-  assert.equal(card.props.newMessages,true);
-  assert.equal(card.props.draft,draft);
+  const app={'../lib/app-state':{useApp:()=>({status:'online',palette:{}})},'../lib/theme':{fonts:{}},'./ui':{Button:'button'}};
+  const native={'react-native':{View:'view',Text:'text',TextInput:'input'}};
+  const {DraftCard}=load('components/draft-card.tsx',{...app,...native,react:h.react,'@replybot/core/contracts':{},'../lib/api':{},'./outgoing-status':{}});
+  const {DesktopDraftDock}=load('components/desktop-draft-dock.tsx',{...app,...native,
+    '../lib/draft-budget':{useDraftBudget:()=>null},'./draft-card':{DraftCard},
+  });
+  const draft={id:'stale',state:'stale',conversationId:'chat',action:{kind:'text',text:'Original'}};
+  const tree=DesktopDraftDock({conversation:{id:'chat',mode:'draft_only'},draft,newMessages:true,
+    open:true,sourceReady:true,canDraft:true,onDraft:()=>refreshed++});
+  const cards=nodes(tree).filter(node=>node.type===DraftCard);
+  assert.equal(cards.length,1);
+  assert.equal(hasText(tree,'Newer messages aren’t in this draft.'),false);
+  const card=h.render(()=>DraftCard(cards[0].props));
+  assert.ok(hasText(card,'Suggested reply'));
+  assert.ok(hasText(card,'Newer messages aren’t in this draft.'));
+  assert.ok(hasText(card,'Original'));
+  assert.equal(hasText(card,'Not sent'),false);
+  assert.equal(button(card,'Edit'),undefined);
+  assert.ok(button(card,'Send anyway').props.secondary);
+  assert.ok(button(card,'Dismiss'));
+  const update=button(card,'Update draft');
+  assert.ok(!update.props.secondary);
   assert.equal(refreshed,0);
-  card.props.refreshDraft.run();
+  update.props.onPress();
   assert.equal(refreshed,1);
 });
 

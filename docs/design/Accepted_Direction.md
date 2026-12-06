@@ -42,6 +42,12 @@ status belongs in Review. Old drafts don't open automatically in Chats, and
 focusing the regular composer hides open draft details. A missing source blocks
 sending the draft, but it doesn't prevent dismissal.
 
+On desktop and mobile, keep stale drafts in one Suggested reply card. When newer
+messages arrive, show “Newer messages aren’t in this draft.” above the reply.
+Make **Update draft** the primary action when drafting is allowed, with **Send
+anyway** when the draft can be sent and **Dismiss** in the same card. **Edit**
+stays available only on pending drafts because the service rejects stale edits.
+
 ## Writing Profile and conversation continuity
 
 On mobile detail pages, put Back in the header beside a plain, noninteractive

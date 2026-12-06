@@ -65,7 +65,7 @@ function screenFixture(){
   const component=load('app/conversation/[id].tsx',{react:h.react,
     'react-native':{View:'view',Text:'text',TextInput:'input',Pressable:'pressable',ScrollView:'scroll'},
     'expo-router':{useLocalSearchParams:()=>({id:chat}),useRouter:()=>({}),useFocusEffect:fn=>h.react.useEffect(fn,[fn])},'lucide-react-native':{},
-    '@replybot/core/contracts':{},'expo-image':{Image:'image'},'../../lib/uuid':{randomUUID:()=> 'synthetic'},'../../lib/app-state':{useApp:()=>app},
+    '@replybot/core/contracts':{},'expo-image':{Image:'image'},'../../lib/uuid':{randomUUID:()=> 'synthetic'},'../../lib/app-state':{useApp:()=>app},'../../lib/draft-budget':{useDraftBudget:()=>null},
     '../../lib/api':{},'../../lib/pending-intents':{intentVisible:()=>true},'../../lib/media-lease':{},'../../lib/theme':{fonts:{}},
     '../../lib/local-drafts':{useLocalDraftIds:()=>[],useLocalDraft:()=>({text:'Unsent composition',setText(){},ready:true})},
     '../../lib/foreground':{isForeground:()=>foreground,useForeground:()=>foreground},'../../lib/conversation-scroll':scrolling,

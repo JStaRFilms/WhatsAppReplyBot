@@ -26,6 +26,7 @@ import { OutgoingStatus } from '../../components/outgoing-status';
 import { useLocalDraft, useLocalDraftIds } from '../../lib/local-drafts';
 import { chatFirstDark, fonts } from '../../lib/theme';
 import { HistoryCache } from '../../lib/history-cache';
+import { useDraftBudget } from '../../lib/draft-budget';
 import { useConversationScroll } from '../../lib/conversation-scroll';
 import { useComposerFocus } from '../../lib/composer-focus';
 import { isForeground, useForeground } from '../../lib/foreground';
@@ -584,6 +585,17 @@ export default function ConversationScreen() {
   const dismissableDrafts = (snapshot?.drafts ?? []).filter(d => memberIds.includes(d.conversationId) && (d.state === 'pending' || d.state === 'stale'));
   const showDismissAll = !readOnly && (dismissableDrafts.length >= 2 || (dismissableDrafts.length === 1 && dismissableDrafts[0]?.state === 'stale'));
   const showControls = !readOnly && !!c && c.kind === 'direct' && c.mode !== 'never_reply' && !c.excluded;
+  const canDraft = showControls && c.control!=='manual';
+  const draftDisabled = drafting || draftUnconfirmed || status!=='online';
+  const mobileBudget = useDraftBudget(c,!isDesktopWeb && canDraft && displayedDrafts.some(draft=>draft.state==='stale' && draft.conversationId===id),drafting);
+  const mobileAllUsed = !!mobileBudget && mobileBudget.attempts>=mobileBudget.totalLimit;
+  const updateDraft = {run:()=>{void requestDraft();},disabled:draftDisabled};
+  const latestIncoming = messages.findLast(message=>message.direction==='inbound');
+  const hasNewMessages = (draft:Draft) => {
+    const isNew = (message:Message) => message.id!==draft.triggerMessageId && message.direction==='inbound' && message.occurredAt>draft.createdAt;
+    return draft.state==='stale' && (!!latestIncoming && isNew(latestIncoming)
+      || !!snapshot?.lastMessages?.some(message=>memberIds.includes(message.conversationId) && isNew(message)));
+  };
   const controlActions = (showControls || showDismissAll) ? <>
     {showDismissAll && <Pressable accessibilityRole="button" accessibilityLabel={'Dismiss all drafts'} disabled={dismissingAll || status !== 'online'}
       onPress={() => { void dismissAllDrafts(); }}
@@ -593,9 +605,9 @@ export default function ConversationScreen() {
       </Text>
     </Pressable>}
     {showControls && <PauseControls conversation={c} onDialogVisibilityChange={pauseDialogVisibility}/>}
-    {showControls && c.control !== 'manual' && <Pressable accessibilityRole="button" accessibilityState={{ busy: drafting, disabled: drafting || draftUnconfirmed || status !== 'online' }}
-      disabled={drafting || draftUnconfirmed || status !== 'online'} onPress={() => { void requestDraft(); }}
-      style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, minHeight: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: palette.accentSoft, borderWidth: 1, borderColor: palette.border, opacity: drafting || draftUnconfirmed || status !== 'online' ? 0.5 : 1 }}>
+    {canDraft && <Pressable accessibilityRole="button" accessibilityState={{ busy: drafting, disabled: draftDisabled || mobileAllUsed }}
+      disabled={draftDisabled || mobileAllUsed} onPress={updateDraft.run}
+      style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, minHeight: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: palette.accentSoft, borderWidth: 1, borderColor: palette.border, opacity: draftDisabled || mobileAllUsed ? 0.5 : 1 }}>
       {drafting && <ActivityIndicator size="small" color={palette.accent}/>}
       <Text style={{ color: palette.accent, fontFamily: fonts.semibold, fontSize: 12, lineHeight: 16 }} numberOfLines={1}>{drafting ? 'Drafting…' : 'Draft reply'}</Text>
     </Pressable>}
@@ -699,7 +711,9 @@ export default function ConversationScreen() {
               {reaction.state==='failed' && <Text accessibilityRole="alert" style={{color:palette.danger,fontSize:12}}>{reaction.detail ?? 'Reaction not sent.'}</Text>}
               {reaction.state==='cancelled' && <Text style={{color:palette.muted,fontSize:12}}>Reaction not submitted.</Text>}
             </View>}
-            {draft && displayedDraftIds.has(draft.id) && <View key={'draft-'+draft.id} onLayout={event=>{if(currentScreen() && history.get(id)?.messages===cached?.messages){draftOffsets.current.set(draft.id,event.nativeEvent.layout.y);scrolling.refreshRows?.();finishLocation(source);}}} style={{paddingVertical:8}}><DraftCard draft={draft} sourceReady={!!m && !cached?.stale && !historyError && readyVersion===version && !cached?.unavailableSourceIds?.includes(source) && !readOnly && (!group || draft.conversationId===group.id)} onEditorFocus={scrolling.editorFocus} onEditorBlur={scrolling.editorBlur} onResolved={resolveDraft} onSent={afterDraftSend}/></View>}
+            {draft && displayedDraftIds.has(draft.id) && <View key={'draft-'+draft.id} onLayout={event=>{if(currentScreen() && history.get(id)?.messages===cached?.messages){draftOffsets.current.set(draft.id,event.nativeEvent.layout.y);scrolling.refreshRows?.();finishLocation(source);}}} style={{paddingVertical:8}}><DraftCard draft={draft} sourceReady={!!m && !cached?.stale && !historyError && readyVersion===version && !cached?.unavailableSourceIds?.includes(source) && !readOnly && (!group || draft.conversationId===group.id)}
+              newMessages={hasNewMessages(draft)} refreshDraft={draft.state==='stale' && canDraft && draft.conversationId===id && !mobileAllUsed ? updateDraft : undefined}
+              onEditorFocus={scrolling.editorFocus} onEditorBlur={scrolling.editorBlur} onResolved={resolveDraft} onSent={afterDraftSend}/></View>}
           </View>;
         })}
         {paging && <ActivityIndicator accessibilityLabel="Loading messages" size="small" color={palette.muted}/>}
@@ -734,10 +748,11 @@ export default function ConversationScreen() {
         canDismiss={!readOnly && dockDraft?.conversationId===id}
         sourceReady={!!dockDraft && messages.some(m=>m.id===dockDraft.triggerMessageId) && !cached?.stale && !historyError && readyVersion===version
           && !cached?.unavailableSourceIds?.includes(dockDraft.triggerMessageId) && !readOnly && (!group || dockDraft.conversationId===group.id)}
-        canDraft={showControls && c.control!=='manual' && (draftMode || inReview && !!dockDraft)} drafting={drafting} draftDisabled={drafting || draftUnconfirmed || status!=='online'}
+        newMessages={!!dockDraft && hasNewMessages(dockDraft)}
+        canDraft={canDraft && (draftMode || inReview && !!dockDraft)} drafting={drafting} draftDisabled={draftDisabled}
         notice={!draftFeedback || draftFeedback.draft && !draftUnconfirmed || !draftMode && !inReview ? undefined : draftOutcome}
         unconfirmed={draftUnconfirmed} onRefresh={()=>{void refresh();}}
-        onDraft={()=>{void requestDraft();}} onLocate={()=>{if(dockDraft)void locateSource(dockDraft.triggerMessageId);}}
+        onDraft={updateDraft.run} onLocate={()=>{if(dockDraft)void locateSource(dockDraft.triggerMessageId);}}
         onTakeOver={()=>{setOpenDraftId(null);typing.focus();}} onResolved={resolveDraft} onSent={afterDraftSend} onEditVisibility={setEditingDock}/>}
       {emojiOpen && !(isDesktopWeb && editingDock) && <View accessibilityLabel="Emoji picker" style={{flexDirection:'row',flexWrap:'wrap',paddingHorizontal:16,paddingVertical:6,gap:4,backgroundColor:palette.surface}}>
         {emojis.map(emoji => <Pressable key={emoji} accessibilityRole="button" accessibilityLabel={'Insert '+emoji} style={{ minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' }}

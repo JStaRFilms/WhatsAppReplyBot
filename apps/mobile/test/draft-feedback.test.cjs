@@ -16,11 +16,12 @@ function fixture(options={}){
   const historyCalls=[],viewedIds=[],frames=[],timers=new Map();let timerSerial=0;
   const scrolling={scroll:{current:null},position:{positioned:true,dragging:false,target:null},positioned:true,visibleIds:[],settled:true,visibilityRevision:0,verifyVisibility:(verified,current)=>{if(current())verified();return()=>{};},locate:value=>locates.push(value),latest(){},...options.scrolling};
   const read=kind=>{historyCalls.push(kind);return reads.promise.then(value=>{if(value)cached=value;return value;});};
-  const app={snapshot:{...snapshot(scope()),historyVersions:{},conversations:[conversation,{...conversation,id:'other'}]},palette:{},status:'online',client:{},
+  const app={snapshot:{...snapshot(scope()),historyVersions:{},conversations:[conversation,{...conversation,id:'other'}]},palette:{},status:'online',client:{request:async()=>options.budget ?? null},
     intents:{subscribe(){},get:()=>[]},history:{subscribe(){},get:()=>cached,load:()=>read('refresh'),around:(_id,source)=>read('around:'+source)},
     mediaCache:{setViewerOpen(){},revalidate:async()=>{},invalidate(){}},discovery:options.paging?{capabilities:{historyPaging:true,privateMediaCache:true}}:null,
     composer:async()=>{},viewedMessages:async(_id,ids)=>{viewedIds.push([...ids]);},viewed:async()=>{},reportError:()=>assert.fail('Draft feedback must not clear or replace unrelated domain/unknown warnings'),refresh:async()=>{},
     mutate:async(path,schema,payload)=>{requests.push({path,payload});return schema.parse(await response.promise);}};
+  const draftBudget=load('lib/draft-budget.ts',{react:h.react,'@replybot/core/api':core,'./app-state':{useApp:()=>app},'./client-clock':{useClientNow:()=>1}},{AbortController});
   const component=load('app/conversation/[id].tsx',{react:h.react,'react-native':{View:'view',Text:'text',TextInput:'input',Pressable:'pressable',ScrollView:'scroll',Modal:'modal',ActivityIndicator:'spinner'},
     'expo-router':{useLocalSearchParams:()=>({id,draftId:options.draftId}),useRouter:()=>({}),useFocusEffect:fn=>h.react.useEffect(fn,[fn])},'lucide-react-native':{},'expo-image':{Image:'image'},
     '@replybot/core/contracts':contracts,'../../components/media-viewer':{MediaViewer:'viewer'},'../../lib/uuid':{randomUUID:()=> 'draft-request-'+(++serial)},'../../lib/app-state':{useApp:()=>app},
@@ -28,7 +29,7 @@ function fixture(options={}){
     '../../lib/local-drafts':{useLocalDraftIds:()=>options.localIds ?? [],useLocalDraft:()=>({text,setText:value=>{text=value;},ready:true})},'../../lib/theme':{fonts:{}},
     '../../lib/foreground':{isForeground:()=>foreground,useForeground:()=>foreground},
     '../../lib/composer-focus':{useComposerFocus:()=>h.react.useMemo(()=>({input:{current:null},focus(){},clear(){},onFocus(){},onBlur(){}}),[])},
-    '../../lib/conversation-scroll':{useConversationScroll:()=>scrolling},
+    '../../lib/draft-budget':draftBudget,'../../lib/conversation-scroll':{useConversationScroll:()=>scrolling},
     ...Object.fromEntries(['voice-composer','attachment-picker','avatar','ui','chat-badge','message-bubble','draft-card','desktop-draft-dock','desktop-reactions','pause-controls','permission-sheet','outgoing-status'].map(name=>['../../components/'+name,{
       VoiceComposer:'voice',AttachmentPicker:'attachment',Avatar:'avatar',Page:'page',Button:'button',ChatBadge:'badge',MessageBubble:'bubble',DraftCard:'draft',PauseControls:'pause',PermissionSheet:'permissions',OutboxStatus:'outbox'}])),
   },{Map,requestAnimationFrame:fn=>{frames.push(fn);return frames.length;},clearTimeout:id=>timers.delete(id),setTimeout:(fn,delay)=>{const id=++timerSerial;timers.set(id,{fn,delay});return id;}});
@@ -45,6 +46,27 @@ test('Drafting is immediate, typing/history/quote stay available; validated resu
   nodes(tree).find(node=>node.type==='view' && node.props?.children?.type==='draft').props.onLayout({nativeEvent:{layout:{y:80}}});
   button(tree,'View draft').props.onPress();await settle();assert.deepEqual(f.locates,[314]);assert.equal(f.requests.length,1);
   assert.equal(label(f.render(),'Message').props.value,'New owner composition');f.h.unmount();
+});
+test('mobile stale card gets the newer-message note and updates through the existing draft request only when allowed',async()=>{
+  const budget={attempts:5,totalLimit:10,resetsAt:86_400_000};
+  const f=fixture({budget});
+  f.app.snapshot.drafts=[draft({state:'stale'})];
+  const card=()=>{const cards=nodes(f.render()).filter(node=>node.type==='draft');assert.equal(cards.length,1);return cards[0].props;};
+  f.context({messages:[{id:'source',direction:'inbound',occurredAt:1},{id:'outbound',direction:'outbound',occurredAt:4}]});
+  await settle();assert.equal(card().newMessages,false);
+  f.app.snapshot.lastMessages=[{id:'incoming',conversationId:'chat',direction:'inbound',occurredAt:3}];
+  assert.equal(card().newMessages,true);
+  const conversation=f.app.snapshot.conversations[0];
+  conversation.control='manual';assert.equal(card().refreshDraft,undefined);
+  conversation.control='assistant_allowed';
+  budget.attempts=10;assert.equal(card().refreshDraft,undefined);
+  budget.attempts=5;assert.equal(card().refreshDraft.disabled,false);
+  card().refreshDraft.run();
+  assert.equal(card().refreshDraft.disabled,true);
+  assert.deepEqual(f.requests.map(({path})=>path),['/v1/conversations/chat/draft']);
+  f.response.reject(new f.api.UnconfirmedMutationError());await settle();
+  assert.equal(card().refreshDraft.disabled,true);
+  f.h.unmount();
 });
 test('silence, handover and source invalidation explain the typed draft outcome',async()=>{
   for(const [extra,expected] of [[{action:{kind:'silence',reason:'No response needed'},state:'resolved'},/No reply suggested.*No response needed/],
@@ -138,7 +160,7 @@ test('warm cached history and draft remain painted during forced refresh, and ex
   f.background();f.fireVisible();assert.equal(f.viewedIds.length,1);f.h.unmount();
 });
 test('same-revision server lifecycle changes beat a local edit acknowledgment while older reads cannot erase the edit',async()=>{
-  for(const [state,title] of [['stale','Outdated draft'],['dismissed','Dismissed'],['resolved','Resolved']]){
+  for(const [state,title] of [['stale','This draft is outdated'], ['dismissed','Dismissed'],['resolved','Resolved']]){
     const h=lifecycleHooks(),client={},api=apiFixture(()=>assert.fail('No network'));
     const edited=draft({revision:2,edited:true,action:{kind:'text',text:'Acknowledged local edit',reason:'Owner edit'}});
     const component=load('components/draft-card.tsx',{react:h.react,'react-native':{View:'view',Text:'text',TextInput:'input'},
@@ -176,8 +198,8 @@ test('outdated drafts expose Send anyway (not Send reply) for sendable actions a
     '../lib/api':api,'../lib/theme':{fonts:{}},'./ui':{Button:'button'},'./outgoing-status':{OutboxStatus:'outbox'}});
   const render=value=>h.commit(()=>component.DraftCard({draft:value,onSent:()=>sent.push(true)}));
   const tree=render(staleDraft);
-  assert.match(copy(tree),/Outdated draft/);assert.match(copy(tree),/React ❤️/);assert.match(copy(tree),/Quoted reply/);
-  assert.equal(nodes(tree).some(node=>node.props?.label==='Send reply'),false);
+  assert.match(copy(tree),/Suggested reply.*This draft is outdated/);assert.match(copy(tree),/React ❤️/);assert.match(copy(tree),/Quoted reply/);
+  assert.equal(nodes(tree).some(node=>['Send reply','Edit'].includes(node.props?.label)),false);
   button(tree,'Send anyway').props.onPress();await settle();
   assert.equal(calls.length,1);assert.equal(calls[0][2].operation,'send_stale');assert.equal(calls[0][2].revision,1);
   assert.equal(sent.length,1);assert.equal(nodes(render(staleDraft)).filter(node=>node.type==='outbox').length,1);

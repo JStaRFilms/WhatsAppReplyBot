@@ -97,12 +97,13 @@ test('ui58 draft source warning stays ordinary while editing/revision/approval g
     '@replybot/core/contracts':contracts,'../lib/app-state':{useApp:()=>app},'../lib/api':api,'../lib/theme':{fonts:{}},'./ui':{Button:'button'},'./outgoing-status':{OutboxStatus:'outbox'}});
   let ready=false,provided={id:'draft',revision:1,state:'pending',action:{kind:'text',text:'Exact proposed reply',reason:'Routine model rationale'}};
   const render=()=>h.commit(()=>component.DraftCard({draft:provided,sourceReady:ready}));
-  assert.match(copy(render()),/Exact proposed reply/);assert.doesNotMatch(copy(render()),/cached|authority|context|Routine model/);
+  assert.match(copy(render()),/Exact proposed reply/);assert.doesNotMatch(copy(render()),/cached|authority|context|Routine model|Not sent/);
   assert.equal(button(render(),'Send reply').props.disabled,true);button(render(),'Send reply').props.onPress();assert.equal(calls.length,0);
   button(render(),'Edit').props.onPress();label(render(),'Edit draft').props.onChangeText('Unsaved owner text');
   assert.equal(label(render(),'Edit draft').props.value,'Unsaved owner text');assert.equal(button(render(),'Save draft').props.disabled,true);
   provided={...provided,revision:2};ready=true;assert.match(copy(render()),/changed on another client/);
   button(render(),'Save draft').props.onPress();assert.equal(calls[0][2].revision,1);
+  assert.match(copy(render()),/Decision pending/);
   response.resolve({outbox:{...outbox('ui58'),components:[{...outbox('ui58').components[0],text:'Exact proposed reply'}]}});await settle();
   assert.doesNotMatch(copy(render()),/Exact proposed reply/);assert.equal(nodes(render()).filter(n=>n.type==='outbox').length,1);
   assert.equal(nodes(render()).some(n=>n.props?.label==='Send reply'),false);h.unmount();

@@ -2,8 +2,8 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { Action, OwnerAction, DomainError, Workflow, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
-import { MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
+import { Action, OwnerAction, DomainError, Workflow, WRITING_STYLE_EXTRACTION_PROMPT, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
+import { MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContinuityResetInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
 import { ProfileRegistry, bounded } from './profiles.ts';
 import { assistantTurn, attention } from './assistant.ts';
 import { draftBudget, draftGenerator, type RemoteModel } from './draft-model.ts';
@@ -212,7 +212,8 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
   app.get('/v1/session', async request => ({ protocol: 2, scope,
     label: registry?.list().find(p => p.profileId === scope.profileId)?.label ?? 'Original account', transition: registry?.current() ?? null,
     ...(z.object({ capabilities: z.literal('1') }).safeParse(request.query).success ? { capabilities: { pcQrDisplay, desktopBrowser, ownerInstructions: true, contactBookNames: true,
-      ...(z.object({historyMedia:z.literal('1')}).safeParse(request.query).success ? {historyPaging:true,privateMediaCache:true} : {}) } } : {}) }));
+      ...(z.object({historyMedia:z.literal('1')}).safeParse(request.query).success ? {historyPaging:true,privateMediaCache:true} : {}),
+      ...(z.object({continuity:z.literal('1')}).safeParse(request.query).success ? {conversationContinuity:true} : {}) } } : {}) }));
   app.get('/v1/profile-operations/:requestId', async request => {
     if (!registry) throw new DomainError('profile_operation_not_found', 404);
     return registry.operation(z.object({ requestId: z.string() }).parse(request.params).requestId);
@@ -271,8 +272,12 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     return { token: options.token, demo: !whatsapp };
   });
   app.get('/v1/snapshot', async () => snapshot());
-  app.get('/v1/owner-instructions', async () => options.store.ownerInstructions(accountId));
-  app.post('/v1/owner-instructions', async request => flow.setOwnerInstructions(OwnerInstructionsInput.parse(request.body)));
+  app.get('/v1/owner-instructions', async request => ({...options.store.ownerInstructions(accountId),
+    ...(z.object({extractionPrompt:z.literal('1')}).safeParse(request.query).success ? {extractionPrompt:WRITING_STYLE_EXTRACTION_PROMPT} : {})}));
+  app.post('/v1/owner-instructions', {bodyLimit:80*1024}, async request => flow.setOwnerInstructions(OwnerInstructionsInput.parse(request.body)));
+  app.get('/v1/conversations/:id/continuity', async request => flow.continuity(Id.parse(request.params).id));
+  app.post('/v1/conversations/:id/continuity/reset', async request =>
+    flow.resetContinuity(Id.parse(request.params).id,ContinuityResetInput.parse(request.body).requestId));
   app.get('/v1/contact-names', async () => options.store.contactNameSettings(accountId));
   app.post('/v1/contact-names', async request => flow.setContactNames(ContactNamesInput.parse(request.body)));
   app.post('/v1/contact-names/import', {bodyLimit:512*1024}, async request => flow.importContactNames(ContactNamesImportInput.parse(request.body)));

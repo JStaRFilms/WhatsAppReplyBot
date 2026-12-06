@@ -15,7 +15,7 @@ export type ProfileOperation = z.infer<typeof ProfileOperation>;
 export const PcDisplay = z.object({ requestId: z.string().min(1).max(96), state: z.enum(['requested', 'ready', 'unavailable', 'expired']) }).strict();
 export type PcDisplay = z.infer<typeof PcDisplay>;
 export const SessionDiscovery = z.object({ protocol: z.literal(2), scope: ProfileScope, label: z.string(), transition: ProfileOperation.nullable(),
-  capabilities: z.object({ pcQrDisplay: z.boolean().optional(), desktopBrowser: z.boolean().optional(), ownerInstructions: z.boolean().optional(), contactBookNames: z.boolean().optional(), historyPaging: z.boolean().optional(), privateMediaCache: z.boolean().optional() }).strict().optional(),
+  capabilities: z.object({ pcQrDisplay: z.boolean().optional(), desktopBrowser: z.boolean().optional(), ownerInstructions: z.boolean().optional(), contactBookNames: z.boolean().optional(), historyPaging: z.boolean().optional(), privateMediaCache: z.boolean().optional(), conversationContinuity: z.boolean().optional() }).strict().optional(),
 }).strict();
 export type SessionDiscovery = z.infer<typeof SessionDiscovery>;
 export const ProfileList = z.object({ profiles: z.array(ProfileDescriptor) }).strict();
@@ -47,10 +47,21 @@ export type MessageMutationResult = z.infer<typeof MessageMutationResult>;
 const plainText = (points: number, bytes: number) => z.string().refine(text =>
   [...text].length <= points && new TextEncoder().encode(text).length <= bytes
   && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ud800-\udfff]/u.test(text), 'Invalid plain text');
-export const OwnerInstructions = z.object({ text: plainText(2000, 4000), revision: Revision }).strict();
+export const OwnerInstructions = z.object({ text: plainText(12000, 24000), revision: Revision }).strict();
 export type OwnerInstructions = z.infer<typeof OwnerInstructions>;
 export const OwnerInstructionsInput = ReleaseRequest.extend({ text: OwnerInstructions.shape.text }).strict();
 export type OwnerInstructionsInput = z.infer<typeof OwnerInstructionsInput>;
+export const OwnerInstructionsResponse = OwnerInstructions.extend({ extractionPrompt: z.string().optional() });
+export const ContinuityResetInput = RequestId;
+export const ConversationSummary = z.object({ text: plainText(2400, 3000).refine(text => !!text.trim()),
+  revision: Revision, updatedAt: z.number(), coveredCount: Revision }).strict();
+export type ConversationSummary = z.infer<typeof ConversationSummary>;
+export const ConversationContinuity = z.object({
+  session: z.object({ state: z.enum(['active','idle']), messageCount: Revision,
+    startedAt: z.number().nullable(), lastHumanActivityAt: z.number().nullable() }).strict(),
+  summary: ConversationSummary.nullable(),
+}).strict();
+export type ConversationContinuity = z.infer<typeof ConversationContinuity>;
 export const ContactNameSettings = z.object({ enabled: z.boolean(), revision: Revision,
   lastPhoneSyncAt: z.number().nonnegative().nullable(), lastPhoneImportRequestId: z.string().nullable(),
 }).strict();

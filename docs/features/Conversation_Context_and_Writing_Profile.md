@@ -1,8 +1,20 @@
 # Conversation context, writing profile and durable transcripts
 
-## Status and authority
+## Core and backend implementation
 
-This is the owner-requested architecture handoff from the conversation about model context, writing style and voice transcription. It records requirements, recommendations and unresolved choices for future implementation. No behavior described as proposed is implemented by this document.
+Stages 2–4 now have a backend implementation. The mobile UI and persistent contact memories remain deferred. The rest of this document records the earlier design handoff and release limits for reference.
+
+- The account-scoped writing profile accepts 12,000 code points and at most 24,000 UTF-8 bytes. `GET /v1/owner-instructions?extractionPrompt=1` adds the full copyable extraction prompt. Plain GET and POST keep their existing response shape for older clients. Reply requests use the approved profile, not the extraction prompt, and up to ten verified typed examples from the same chat.
+- `context_sessions` stores the start time, the last observed live human activity, a seed of up to 50 eligible message IDs and its insertion boundary. The session picks up later live messages, including accepted assistant output. Only live contact messages and verified owner messages extend the idle deadline. Backfill and replay may appear in a later seed. Verified aliases share the canonical conversation's state. SQLite reconstruction does not start provider work.
+- `conversation_summaries` stores one current summary per account and canonical conversation, with its revision and the full set of source IDs and fingerprints. Replacing a summary overwrites the previous text and carries its lineage forward. Source invalidation clears dependent text without falling back to an older revision. A profile switch or model-consent revocation clears that account's summaries.
+- The default input limit is 32,000 UTF-8 bytes, including conservative framing and a final check on the provider request. This is not a measured token limit or an image-token estimate. Around 24,000 bytes, a draft may make one bounded summary request if a summarizer is configured. It targets a 30-message verbatim tail and retains the latest incoming turn and necessary quote chains. The summary request caps output at 600 tokens and does not send audio or images. A failed compaction can use the previous valid summary and exact transcript only if the complete input fits. Reply output stays capped at 1,000 tokens and the existing 4,000-character action limit.
+- Owner-authenticated `GET /v1/conversations/:id/continuity` returns `{ session, summary }`. `session` has `state`, `messageCount` for eligible messages in the session including covered messages, `startedAt`, and `lastHumanActivityAt`. `summary` is null or has `text`, `revision`, `updatedAt`, and `coveredCount`. `POST /v1/conversations/:id/continuity/reset` takes a `requestId`, clears the summary, stales pending AI work and marks the session for reseeding on the next generation. It does not resume a paused chat or change permissions. New clients can request `conversationContinuity` via `/v1/session?capabilities=1&continuity=1`.
+
+Summary and reply requests use the existing OpenRouter opt-in and account consent. The records stay in local SQLite; relevant content still goes to the configured provider during a generation. Tests use synthetic messages and fake providers. No paid request, live send, or provider-capacity benchmark is part of this pass.
+
+## Original handoff and authority
+
+This is the owner-requested architecture handoff from the conversation about model context, writing style and voice transcription. It records requirements, recommendations and unresolved choices.
 
 The owner requested documentation, not an implementation pass, a migration, real-message processing or paid provider tests. Read the current code before implementing. Preserve unrelated work, including the ongoing UI and account-switching plans.
 

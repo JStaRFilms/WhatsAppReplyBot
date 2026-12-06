@@ -21,7 +21,7 @@ test('ui58 instructions remove routine work commentary, retain storage/export co
   assert.doesNotMatch(text,/Loaded saved|existing consent|approval authority|UTF-8 bytes|bounded foreground pages/);
   for(const fact of ['Saved on your PC for this profile','Used for AI replies when enabled','Do not paste secrets','2,000 characters','4,000-byte limit','Saving empty text clears it','pending AI drafts outdated','cancel unsent AI replies','cannot be recalled'])assert.ok(text.includes(fact),'Missing '+fact);
   assert.equal(f.calls.length,0);assert.equal(f.reads(),0);
-  label(f.render(),'About me and reply instructions').props.onChangeText('界'.repeat(1400));button(f.render(),'Save instructions').props.onPress();await settle();
+  label(f.render(),'About me and reply instructions').props.onChangeText('界'.repeat(8001));button(f.render(),'Save instructions').props.onPress();await settle();
   assert.equal(f.calls.length,0);assert.match(copy(f.render()),/4,000 UTF-8 bytes/);
   label(f.render(),'About me and reply instructions').props.onChangeText('');button(f.render(),'Save instructions').props.onPress();await settle();
   assert.equal(f.calls.length,1);assert.equal(f.calls[0].payload.text,'');assert.equal(f.calls[0].payload.expectedRevision,3);assert.match(copy(f.render()),/Instructions saved/);f.h.unmount();

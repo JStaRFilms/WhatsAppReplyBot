@@ -297,7 +297,7 @@ test('revision changes during media preparation stop before the reply provider',
   } finally {release();store.close();}
 });
 
-const minimalContext = (): ModelContext => ({instructions:'Fixed policy.',messages:[message()],memories:[],styleExamples:[],limitations:[],worstCaseTextTokens:100});
+const minimalContext = (): ModelContext => ({instructions:'Fixed policy.',messages:[message()],memories:[],styleExamples:[],limitations:[],worstCaseTextTokens:100,inputBudget:8000});
 const success = () => new Response(JSON.stringify({choices:[{message:{content:JSON.stringify({action})}}]}));
 test('final serialized budget counts schema, roles, owner preferences, recipient identity and framing; optional content is pruned', async () => {
   let calls = 0;
@@ -312,7 +312,7 @@ test('final serialized budget counts schema, roles, owner preferences, recipient
   }});
   const context = minimalContext();
   context.ownerInstructions = {text:'I am Invented.',revision:1}; context.recipient = {displayName:'Current recipient',source:'wa_notify',revision:1};
-  context.messages = [{...message('quote'),text:'Required quote'},...Array.from({length:19},(_,i) => ({...message('old-'+i),text:'optional '.repeat(150)})),{...message(),quotedMessageId:'quote'}];
+  context.messages = [{...message('quote'),text:'Required quote'},...Array.from({length:19},(_,i) => ({...message('old-'+i),direction:'outbound' as const,authorship:'owner_written' as const,text:'optional '.repeat(150)})),{...message(),quotedMessageId:'quote'}];
   await client.generate(context); assert.equal(calls,1);
 });
 

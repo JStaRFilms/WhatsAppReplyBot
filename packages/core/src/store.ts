@@ -4,7 +4,24 @@ import { HistoryCursor, historyDigest, eventIdentity, partialMessage, automaticT
 import { z } from 'zod';
 import { Conversation, Message, Draft, Grant, Outbox, Proposal, DomainError, ImageUpload, AudioUpload, AudioTranscript, AsrSource, AsrProvenance, OutgoingReceipt, type NameSource } from './contracts.ts';
 
-import { AssistantTurn, OwnerInstructions, ContactNameSettings, type HistoryGroup, type HistoryPage } from './api.ts';
+import { AssistantTurn, OwnerInstructions, ContactNameSettings, ConversationSummary, type ConversationContinuity, type HistoryGroup, type HistoryPage } from './api.ts';
+import { CONTEXT_IDLE_MS, CONTEXT_SEED_LIMIT, STYLE_EXAMPLE_LENGTH, STYLE_EXAMPLE_LIMIT, isStyleExample, requiredContextMessageIds } from './context.ts';
+
+const ContextSession = z.object({ startedAt:z.number().nullable(), lastHumanActivityAt:z.number().nullable(),
+  needsSeed:z.number(), fence:z.number(), seedIds:z.string().transform(value => z.array(z.string()).parse(JSON.parse(value))) });
+const StoredSummary = ConversationSummary.omit({coveredCount:true}).extend({
+  sources:z.array(z.object({id:z.string(), fingerprint:z.string()})),
+});
+type StoredSummary = z.infer<typeof StoredSummary>;
+export interface ContextInputs {
+  messages: Message[]; examples: Message[]; memberIds: string[];
+  validUntil: number;
+  summary?: ConversationSummary & {sourceIds:string[]};
+}
+const summaryInfo = ({text,revision,updatedAt,sources}:StoredSummary): ConversationSummary =>
+  ({text,revision,updatedAt,coveredCount:sources.length});
+const sessionIdle = (session:z.infer<typeof ContextSession> | undefined, now:number) => !session || session.startedAt === null
+  || !!session.needsSeed || now - Math.max(session.startedAt,session.lastHumanActivityAt ?? -Infinity) >= CONTEXT_IDLE_MS;
 
 const Payload = z.object({ payload: z.string() });
 const Cached = z.object({ payload_hash: z.string(), result: z.string() });
@@ -107,6 +124,13 @@ export class SqliteStore {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS history_group_state (account_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
         revision INTEGER NOT NULL, source_epoch INTEGER NOT NULL, PRIMARY KEY(account_id,conversation_id));
+      CREATE TABLE IF NOT EXISTS context_sessions (
+        account_id TEXT NOT NULL,conversation_id TEXT NOT NULL,started_at REAL,last_human_activity_at REAL,
+        needs_seed INTEGER NOT NULL DEFAULT 1,fence INTEGER NOT NULL DEFAULT 0,seed_ids TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY(account_id,conversation_id));
+      CREATE TABLE IF NOT EXISTS conversation_summaries (
+        account_id TEXT NOT NULL,conversation_id TEXT NOT NULL,revision INTEGER NOT NULL,payload TEXT CHECK(json_valid(payload)),
+        PRIMARY KEY(account_id,conversation_id));
       CREATE UNIQUE INDEX IF NOT EXISTS message_account_id ON messages(account_id,id);
       CREATE TABLE IF NOT EXISTS message_views (account_id TEXT NOT NULL,message_id TEXT NOT NULL,PRIMARY KEY(account_id,message_id),
         FOREIGN KEY(account_id,message_id) REFERENCES messages(account_id,id));
@@ -314,7 +338,8 @@ export class SqliteStore {
       (json_extract(m.payload,'$.occurredAt')=? AND m.id ${op} ?))` : '';
     const params = edge ? [edge.at,edge.at,edge.id] : [];
     const eligibility = filter === 'inbound' ? "AND json_extract(m.payload,'$.direction')='inbound'"
-      : filter === 'style' ? "AND json_extract(m.payload,'$.direction')='outbound' AND json_extract(m.payload,'$.authorship')='owner_written' AND length(trim(json_extract(m.payload,'$.text'))) BETWEEN 1 AND 600" : '';
+      : filter === 'style' ? `AND json_extract(m.payload,'$.direction')='outbound' AND json_extract(m.payload,'$.authorship')='owner_written'
+        AND COALESCE(json_extract(m.payload,'$.media.kind'),'')<>'audio' AND length(json_extract(m.payload,'$.text')) BETWEEN 1 AND ${STYLE_EXAMPLE_LENGTH}` : '';
     // The transport ID index already guarantees uniqueness within one member.
     const dedupe = memberIds.length > 1 ? `AND m.rowid=(SELECT MIN(d.rowid) FROM messages d WHERE d.account_id=m.account_id
       AND d.conversation_id IN (SELECT value FROM json_each(?))
@@ -335,16 +360,18 @@ export class SqliteStore {
       .map(row => this.projectMessage(Message.parse(JSON.parse(Payload.parse(row).payload)),read));
   }
   historySource(accountId: string, conversationId: string, messageId: string, now = Date.now(), read?: HistoryRead, known?: Message): HistorySource | undefined {
-    const group = this.historyGroup(accountId,conversationId,read);
+    return this.sourceInGroup(accountId,this.historyGroup(accountId,conversationId,read),messageId,now,read,known);
+  }
+  private sourceInGroup(accountId:string,group:HistoryGroup,messageId:string,now:number,read?:HistoryRead,known?:Message): HistorySource | undefined {
     let original = known && known.id === messageId && known.accountId === accountId ? known : this.message(accountId,messageId);
     if (!original) {
       const reference = /^wa:([^:]+):(.+)$/.exec(messageId);
       if (!reference || !group.memberIds.includes(reference[1] ?? '')) return undefined;
-      original = this.eventMessages(accountId,conversationId,reference[2] ?? '',read)[0];
+      original = this.eventMessages(accountId,group.id,reference[2] ?? '',read)[0];
     }
     if (!original || !group.memberIds.includes(original.conversationId)) return undefined;
     const candidates = group.memberIds.length === 1 && original.conversationId === group.id
-      ? [original] : this.eventMessages(accountId,conversationId,original.transportId,read);
+      ? [original] : this.eventMessages(accountId,group.id,original.transportId,read);
     const first = candidates[0];
     if (!first) return undefined;
     const evidence = candidates.map(m => this.rawEvidence(this.waMessage(accountId,m.conversationId,m.transportId,read)));
@@ -384,11 +411,14 @@ export class SqliteStore {
       candidateIds:candidates.map(m => m.id),state,expiresAt};
   }
   private historyMessage(accountId: string, conversationId: string, message: Message, now: number, read?: HistoryRead): Message {
-    const source = this.historySource(accountId,conversationId,message.id,now,read,message);
-    const projected = source?.message ?? message;
-    if (!projected.quotedMessageId) return projected;
-    const quote = this.historySource(accountId,conversationId,projected.quotedMessageId,now,read);
-    return {...projected,quotedMessageId:quote?.state === 'available' ? quote.messageId : projected.quotedMessageId};
+    const group = this.historyGroup(accountId,conversationId,read);
+    const source = this.sourceInGroup(accountId,group,message.id,now,read,message);
+    return this.withCanonicalQuote(accountId,group,source?.message ?? message,now,read);
+  }
+  private withCanonicalQuote(accountId:string,group:HistoryGroup,message:Message,now:number,read?:HistoryRead):Message {
+    if (!message.quotedMessageId) return message;
+    const quote = this.sourceInGroup(accountId,group,message.quotedMessageId,now,read);
+    return {...message,quotedMessageId:quote?.state === 'available' ? quote.messageId : message.quotedMessageId};
   }
   historyPage(accountId: string, conversationId: string,
     input: {limit?:number|undefined;before?:string|undefined;after?:string|undefined;around?:string|undefined} = {}, now = Date.now()): HistoryPage {
@@ -449,51 +479,156 @@ export class SqliteStore {
       hasOlder:exists(first,'before'),hasNewer:exists(last,'after') || !!this.db.prepare(`SELECT 1 FROM messages WHERE account_id=?
         AND conversation_id IN (SELECT value FROM json_each(?)) AND rowid>? LIMIT 1`).get(accountId,JSON.stringify(group.memberIds),fence),latestMessageId:group.lastMessageId};
   }
-  contextMessages(accountId: string, conversationId: string, now = Date.now()): {messages:Message[];examples:Message[];memberIds:string[]} {
+  private contextSession(accountId:string,id:string) {
+    const row = this.db.prepare(`SELECT started_at AS startedAt,last_human_activity_at AS lastHumanActivityAt,
+      needs_seed AS needsSeed,fence,seed_ids AS seedIds FROM context_sessions WHERE account_id=? AND conversation_id=?`).get(accountId,id);
+    return row ? ContextSession.parse(row) : undefined;
+  }
+  noteLiveHumanActivity(accountId:string,conversationId:string,now:number): void {
+    const {id} = this.historyGroup(accountId,conversationId);
+    const session = this.contextSession(accountId,id);
+    this.db.prepare(`INSERT INTO context_sessions(account_id,conversation_id,last_human_activity_at) VALUES(?,?,?)
+      ON CONFLICT(account_id,conversation_id) DO UPDATE SET last_human_activity_at=excluded.last_human_activity_at,needs_seed=?`)
+      .run(accountId,id,Math.max(now,session?.lastHumanActivityAt ?? now),sessionIdle(session,now) ? 1 : 0);
+  }
+  private contextSource(accountId:string,group:HistoryGroup,message:Message,now:number): HistorySource | undefined {
+    const source = this.sourceInGroup(accountId,group,message.id,now,undefined,message);
+    return source?.state === 'available' && !partialMessage(source.message) ? source : undefined;
+  }
+  private eligibleHistory(accountId:string,group:HistoryGroup,now:number,limit:number,filter?:'inbound'|'style'): Message[] {
+    const result:Message[] = [];
+    let edge:{at:number;id:string;direction:'before'} | undefined;
+    const batch = filter === 'inbound' ? 1 : limit;
+    while (result.length < limit) {
+      const rows = this.historyRows(accountId,group.memberIds,Number.MAX_SAFE_INTEGER,batch,edge,filter);
+      for (const message of rows) {
+        const source = this.contextSource(accountId,group,message,now);
+        if (source && (filter !== 'style' || isStyleExample(source.message))) result.push(source.message);
+        if (result.length === limit) break;
+      }
+      const last = rows.at(-1);
+      if (!last || rows.length < batch) break;
+      edge = {at:last.occurredAt,id:last.id,direction:'before'};
+    }
+    return result.reverse();
+  }
+  latestContextInbound(accountId:string,conversationId:string,now:number): Message | undefined {
+    return this.eligibleHistory(accountId,this.historyGroup(accountId,conversationId),now,1,'inbound')[0];
+  }
+  private sessionMessages(accountId:string,group:HistoryGroup,session:z.infer<typeof ContextSession>,now:number): Message[] {
+    const rows = this.db.prepare(`SELECT payload FROM messages WHERE account_id=? AND id IN (SELECT value FROM json_each(?))
+      UNION ALL SELECT payload FROM messages WHERE account_id=? AND conversation_id IN (SELECT value FROM json_each(?))
+        AND rowid>? AND json_extract(payload,'$.source')='live'`).all(accountId,JSON.stringify(session.seedIds),
+      accountId,JSON.stringify(group.memberIds),session.fence);
+    const messages = new Map<string,Message>();
+    for (const row of rows) {
+      const message = Message.parse(JSON.parse(Payload.parse(row).payload));
+      const source = this.contextSource(accountId,group,message,now);
+      if (source) messages.set(source.messageId,source.message);
+    }
+    return [...messages.values()].sort((a,b) => a.occurredAt-b.occurredAt || a.id.localeCompare(b.id));
+  }
+  private clearSummaries(accountId:string,id?:string): void {
+    this.db.prepare(`UPDATE conversation_summaries SET payload=NULL,revision=revision+1 WHERE account_id=? AND payload IS NOT NULL
+      ${id === undefined ? '' : 'AND conversation_id=?'}`).run(accountId,...(id === undefined ? [] : [id]));
+  }
+  private summaryFingerprint(source:HistorySource): string {
+    const m = source.message;
+    return historyDigest([eventIdentity(m,null),m.editedAt,m.media?.access]);
+  }
+  private currentSummary(accountId:string,group:HistoryGroup,now:number): StoredSummary | undefined {
+    const row = this.db.prepare('SELECT payload FROM conversation_summaries WHERE account_id=? AND conversation_id=? AND payload IS NOT NULL').get(accountId,group.id);
+    if (!row) return undefined;
+    const summary = StoredSummary.parse(JSON.parse(Payload.parse(row).payload));
+    if (!group.aiBlocked && summary.sources.every(({id,fingerprint}) => {
+      const source = this.sourceInGroup(accountId,group,id,now);
+      return source?.state === 'available' && source.messageId === id && this.summaryFingerprint(source) === fingerprint;
+    })) return summary;
+    this.clearSummaries(accountId,group.id);
+    this.bumpHistory(accountId,group.id,true);
+    return undefined;
+  }
+  contextSourceEpoch(accountId:string,id:string,now:number): number {
+    const group = this.historyGroup(accountId,id);
+    this.currentSummary(accountId,group,now);
+    return this.historyGroup(accountId,id).sourceEpoch;
+  }
+  saveContextSummary(accountId:string,conversationId:string,now:number,expectedRevision:number|null,text:string,addedIds:string[]): void {
+    this.transaction(() => {
+      const group = this.historyGroup(accountId,conversationId);
+      if (group.aiBlocked || !this.modelConsent(accountId)) throw new DomainError('ai_access_denied',403);
+      const previous = this.currentSummary(accountId,group,now);
+      if ((previous?.revision ?? null) !== expectedRevision) throw new DomainError('stale_workflow');
+      const sources = new Map(previous?.sources.map(source => [source.id,source]));
+      for (const id of addedIds) {
+        const source = this.sourceInGroup(accountId,group,id,now);
+        if (source?.state !== 'available' || source.messageId !== id) throw new DomainError('stale_workflow');
+        sources.set(id,{id,fingerprint:this.summaryFingerprint(source)});
+      }
+      const row = this.db.prepare('SELECT revision FROM conversation_summaries WHERE account_id=? AND conversation_id=?').get(accountId,group.id);
+      const revision = (row ? RevisionRow.parse(row).revision : 0) + 1;
+      const next = StoredSummary.parse({text,revision,updatedAt:now,sources:[...sources.values()]});
+      // Overwrite superseded text. Only its source lineage carries forward.
+      this.db.prepare(`INSERT INTO conversation_summaries VALUES(?,?,?,?) ON CONFLICT(account_id,conversation_id)
+        DO UPDATE SET revision=excluded.revision,payload=excluded.payload`).run(accountId,group.id,revision,JSON.stringify(next));
+    });
+  }
+  continuity(accountId:string,conversationId:string,now:number): ConversationContinuity {
+    if (!this.conversation(accountId,conversationId)) throw new DomainError('conversation_not_found',404);
+    const group = this.historyGroup(accountId,conversationId);
+    const session = this.contextSession(accountId,group.id);
+    const summary = this.currentSummary(accountId,group,now);
+    return {session:{state:sessionIdle(session,now) ? 'idle' : 'active',
+      messageCount: session?.startedAt != null && !group.aiBlocked ? this.sessionMessages(accountId,group,session,now).length : 0,
+      startedAt:session?.startedAt ?? null,lastHumanActivityAt:session?.lastHumanActivityAt ?? null},summary:summary ? summaryInfo(summary) : null};
+  }
+  resetContinuity(accountId:string,conversationId:string): void {
+    const group = this.historyGroup(accountId,conversationId);
+    this.clearSummaries(accountId,group.id);
+    this.db.prepare('UPDATE context_sessions SET needs_seed=1 WHERE account_id=? AND conversation_id=?').run(accountId,group.id);
+    this.bumpHistory(accountId,group.id,true);
+  }
+  contextMessages(accountId: string, conversationId: string, now = Date.now(), rotateIdle = true): ContextInputs {
     const group = this.historyGroup(accountId,conversationId);
     if (group.aiBlocked) throw new DomainError('ai_access_denied',403);
-    const recent = this.historyRows(accountId,group.memberIds,Number.MAX_SAFE_INTEGER,20).reverse()
-      .map(m => this.historyMessage(accountId,conversationId,m,now)).filter(m => this.historySource(accountId,conversationId,m.id,now)?.state === 'available');
+    let session = this.contextSession(accountId,group.id);
+    if (!session || rotateIdle && sessionIdle(session,now)) {
+      const fence = expectNumber(this.db.prepare('SELECT COALESCE(MAX(rowid),0) AS fence FROM messages').get()?.fence,'fence');
+      const seed = this.eligibleHistory(accountId,group,now,CONTEXT_SEED_LIMIT);
+      const inbound = seed.some(m => m.direction === 'inbound') ? undefined : this.latestContextInbound(accountId,group.id,now);
+      const seedIds = inbound ? [inbound.id,...seed.slice(-(CONTEXT_SEED_LIMIT-1)).map(m => m.id)] : seed.map(m => m.id);
+      this.db.prepare(`INSERT INTO context_sessions VALUES(?,?,?,?,0,?,?) ON CONFLICT(account_id,conversation_id) DO UPDATE SET
+        started_at=excluded.started_at,needs_seed=0,fence=excluded.fence,seed_ids=excluded.seed_ids`)
+        .run(accountId,group.id,now,session?.lastHumanActivityAt ?? null,fence,JSON.stringify(seedIds));
+      session = {startedAt:now,lastHumanActivityAt:session?.lastHumanActivityAt ?? null,needsSeed:0,fence,seedIds};
+    }
+    const summary = this.currentSummary(accountId,group,now);
+    const baseline = this.sessionMessages(accountId,group,session,now);
+    const required = requiredContextMessageIds(baseline);
+    const covered = new Set(summary?.sources.map(s => s.id));
     const selected = new Map<string,Message>();
-    const addWithQuoteChain = (start: Message | undefined, maxHops = 6) => {
-      let current = start;
-      let hops = 0;
+    let validUntil = Infinity;
+    for (const message of baseline) {
+      if (covered.has(message.id) && !required.has(message.id)) continue;
+      let current:string|null = message.id;
       const seen = new Set<string>();
-      while (current && hops <= maxHops && !seen.has(current.id)) {
-        seen.add(current.id);
-        if (this.historySource(accountId,conversationId,current.id,now)?.state !== 'available') break;
-        selected.set(current.id,current);
-        if (!current.quotedMessageId) break;
-        const quote = this.historySource(accountId,conversationId,current.quotedMessageId,now);
-        if (quote?.state !== 'available') break;
-        current = quote.message;
-        hops++;
-      }
-    };
-    const inboundRow = this.historyRows(accountId,group.memberIds,Number.MAX_SAFE_INTEGER,1,undefined,'inbound')[0];
-    const inbound = inboundRow ? this.historyMessage(accountId,conversationId,inboundRow,now) : undefined;
-    addWithQuoteChain(recent.at(-1));
-    addWithQuoteChain(inbound);
-    const tailInbound: Message[] = [];
-    for (let i = recent.length - 1; i >= 0 && tailInbound.length < 6; i--) {
-      const m = recent[i];
-      if (!m || m.direction !== 'inbound') break;
-      tailInbound.push(m);
-    }
-    for (const m of tailInbound) addWithQuoteChain(m);
-    for (const m of recent.toReversed()) {
-      if (selected.size < 20) selected.set(m.id,m);
-    }
-    for (const m of [...selected.values()]) {
-      if (selected.size >= 20) break;
-      if (m.quotedMessageId && !selected.has(m.quotedMessageId)) {
-        const quote = this.historySource(accountId,conversationId,m.quotedMessageId,now);
-        if (quote?.state === 'available') selected.set(quote.messageId,quote.message);
+      for (let hops=0;current && hops<=6 && !seen.has(current);hops++) {
+        seen.add(current);
+        const existing = selected.get(current);
+        if (existing) { current = existing.quotedMessageId; continue; }
+        const source = this.sourceInGroup(accountId,group,current,now);
+        if (source?.state !== 'available') break;
+        const exact = this.withCanonicalQuote(accountId,group,source.message,now);
+        selected.set(exact.id,exact);
+        validUntil = Math.min(validUntil,source.expiresAt ?? Infinity);
+        current = exact.quotedMessageId;
       }
     }
-    const examples = this.historyRows(accountId,group.memberIds,Number.MAX_SAFE_INTEGER,3,undefined,'style')
-      .filter(m => this.historySource(accountId,conversationId,m.id,now)?.state === 'available');
-    return {messages:[...selected.values()].sort((a,b) => a.occurredAt-b.occurredAt || a.id.localeCompare(b.id)),examples,memberIds:group.memberIds};
+    const examples = this.eligibleHistory(accountId,group,now,STYLE_EXAMPLE_LIMIT,'style');
+    for (const example of examples)
+      validUntil = Math.min(validUntil,this.sourceInGroup(accountId,group,example.id,now,undefined,example)?.expiresAt ?? Infinity);
+    return {messages:[...selected.values()].sort((a,b) => a.occurredAt-b.occurredAt || a.id.localeCompare(b.id)),examples,validUntil,
+      memberIds:group.memberIds,...(summary ? {summary:{...summaryInfo(summary),sourceIds:summary.sources.map(s=>s.id)}} : {})};
   }
   markViewedMessages(accountId: string, conversationId: string, ids: string[]): void {
     if (!ids.length || ids.length > 100) throw new DomainError('invalid_viewed_messages',422);
@@ -661,6 +796,15 @@ export class SqliteStore {
     this.db.prepare('INSERT INTO wa_aliases(account_id,alias,canonical) VALUES(?,?,?) ON CONFLICT(account_id,alias) DO NOTHING').run(accountId, alias, canonical);
     this.bumpHistory(accountId,canonical,true,previous.revision,previous.sourceEpoch);
     const group=this.historyGroup(accountId,canonical);
+    if (group.memberIds.includes(alias)) {
+      const activity = Math.max(this.contextSession(accountId,alias)?.lastHumanActivityAt ?? -Infinity,
+        this.contextSession(accountId,group.id)?.lastHumanActivityAt ?? -Infinity);
+      if (Number.isFinite(activity)) this.noteLiveHumanActivity(accountId,group.id,activity);
+      this.db.prepare('UPDATE context_sessions SET needs_seed=1 WHERE account_id=? AND conversation_id=?').run(accountId,group.id);
+      this.db.prepare('DELETE FROM context_sessions WHERE account_id=? AND conversation_id=?').run(accountId,alias);
+      this.clearSummaries(accountId,alias);
+      this.currentSummary(accountId,group,-Infinity);
+    }
     if(group.aiBlocked)this.suppressAsr(accountId,canonical);
     else for(const row of this.db.prepare(`SELECT message_id AS id FROM asr_attempts WHERE account_id=?
       AND conversation_id IN (SELECT value FROM json_each(?)) AND state IN ('reserved','complete')`).all(accountId,JSON.stringify(group.memberIds))){
@@ -688,6 +832,8 @@ export class SqliteStore {
     this.bumpHistory(accountId,conversationId,sourceChanged);
     if (sourceChanged) this.suppressAsr(accountId,conversationId,transportId);
     const message=this.eventMessages(accountId,conversationId,transportId)[0];
+    if (sourceChanged || evidence.deleted || evidence.conflict || evidence.viewOnce)
+      this.currentSummary(accountId,this.historyGroup(accountId,conversationId),-Infinity);
     if(evidence.deleted || evidence.viewOnce || evidence.conflict
       || message && this.historySource(accountId,conversationId,message.id)?.state!=='available')this.suppressAsr(accountId,conversationId,transportId);
   }
@@ -704,7 +850,7 @@ export class SqliteStore {
     if(!this.db.isTransaction){this.transaction(()=>this.saveModelConsent(accountId,consent));return;}
     this.db.prepare('INSERT INTO account_settings(account_id,model_consent) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET model_consent=excluded.model_consent')
       .run(accountId, consent ? 1 : 0);
-    if(!consent)this.suppressAsr(accountId);
+    if(!consent) { this.suppressAsr(accountId); this.clearSummaries(accountId); }
   }
   ownerInstructions(accountId: string): OwnerInstructions {
     const row = this.db.prepare('SELECT owner_instructions AS text,owner_instructions_revision AS revision FROM account_settings WHERE account_id=?').get(accountId);
@@ -862,7 +1008,11 @@ export class SqliteStore {
     if (!this.db.isTransaction) {this.transaction(()=>this.saveConversation(record));return;}
     const previous = this.conversation(record.accountId,record.id);
     this.put('conversations', Conversation.parse(record));
-    if(this.historyGroup(record.accountId,record.id).aiBlocked)this.suppressAsr(record.accountId,record.id);
+    const group = this.historyGroup(record.accountId,record.id);
+    if(group.aiBlocked) {
+      this.suppressAsr(record.accountId,record.id);
+      this.clearSummaries(record.accountId,group.id);
+    }
     const restrictions = (c: Conversation) => [c.kind,c.mode,c.excluded,c.control,c.hours,
       c.pause ? {...c.pause,catchUpMessageId:null} : null];
     if (previous && JSON.stringify(restrictions(previous)) !== JSON.stringify(restrictions(record))) this.bumpHistory(record.accountId,record.id,true);
@@ -886,9 +1036,12 @@ export class SqliteStore {
     const previous = this.message(record.accountId,record.id);
     const {outgoingReceipt: _receipt,...message}=Message.parse(record);this.put('messages',message);
     this.db.prepare('INSERT INTO history_versions VALUES(?,?,1) ON CONFLICT(account_id,conversation_id) DO UPDATE SET revision=revision+1').run(message.accountId,message.conversationId);
-    const content = (m: Message) => [m.text,m.direction,m.authorship,m.occurredAt,m.quotedMessageId,m.media,m.contentState,m.contentRecovered,m.editedAt,m.deleted];
+    const content = (m: Message) => [eventIdentity(m,null),m.media,m.contentState,m.contentRecovered,m.editedAt,m.deleted];
     const changed=!!previous && JSON.stringify(content(previous)) !== JSON.stringify(content(message));
     this.bumpHistory(message.accountId,message.conversationId,changed);
+    const group = this.historyGroup(message.accountId,message.conversationId);
+    if (changed || group.memberIds.length > 1 && !previous && this.eventMessages(message.accountId,group.id,message.transportId).length > 1)
+      this.currentSummary(message.accountId,group,-Infinity);
     if(changed || message.media?.viewOnce || message.media?.access==='expired')this.suppressAsr(message.accountId,message.conversationId,message.transportId);
   }
   drafts(accountId: string, conversationId?: string): Draft[] { return this.list('drafts', accountId, Draft, conversationId); }

@@ -39,7 +39,7 @@ test('owner instructions use explicit revisioned save/reset; response alone prov
 });
 test('instruction byte/code point/control bounds reject without silent truncation; CAS conflict keeps unsaved text and offers explicit reload',async()=>{
   const f=fixture();await f.ready();
-  for(const text of ['a'.repeat(2001),'界'.repeat(1400),'bad\u0001control']){
+  for(const text of ['a'.repeat(12001),'界'.repeat(8001),'bad\u0001control']){
     label(f.render(),'About me and reply instructions').props.onChangeText(text);button(f.render(),'Save instructions').props.onPress();await settle();
     assert.equal(f.calls.filter(c=>c.payload).length,0);assert.equal(label(f.render(),'About me and reply instructions').props.value,text);
   }

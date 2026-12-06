@@ -3,11 +3,11 @@ import { z } from 'zod';
 import { setTimeout as wait } from 'node:timers/promises';
 import { Action, Component, Conversation, DomainError, Draft, Grant, Message, Outbox, Proposal, Snapshot, OwnerAction, ImageUpload, AudioUpload, ReactionObservation, actionUnits, normalizeGeneratedAction, type NameSource } from './contracts.ts';
 import { aiAccess, inPermittedHours } from './policy.ts';
-import { buildContext } from './context.ts';
+import { buildContext, CONTEXT_INPUT_BUDGET } from './context.ts';
 import { partialMessage, automaticTrigger } from './history.ts';
 import { held, OWNER_COOLDOWN, pauseState } from './pause.ts';
-import { SqliteStore, type HistoryRead } from './store.ts';
-import { OwnerInstructions, OwnerInstructionsInput, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult, DismissAllDraftsResult, DismissStaleDraftsInput, EditMessageInput, MessageMutationResult } from './api.ts';
+import { SqliteStore, type ContextInputs, type HistoryRead } from './store.ts';
+import { OwnerInstructions, OwnerInstructionsInput, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult, DismissAllDraftsResult, DismissStaleDraftsInput, EditMessageInput, MessageMutationResult, ConversationContinuity } from './api.ts';
 
 export type MessageMutation = { kind: 'edit'; text: string } | { kind: 'delete' };
 const reactionClockSkewMs = 2 * 60 * 1000;
@@ -538,6 +538,9 @@ export class Workflow {
       } else if (!partialMessage(message)) c = this.invalidate(c, false);
       this.store.saveMessage(message);
       if (rawPayload !== undefined) this.store.saveWaMessage(this.accountId,message.conversationId,message.transportId,rawPayload);
+      if (message.source === 'live' && automaticTrigger(message) && !message.editedAt
+        && (message.direction === 'inbound' && message.authorship === 'contact_written' || verifiedOwner && message.direction === 'outbound'))
+        this.store.noteLiveHumanActivity(this.accountId,message.conversationId,this.clock());
       if (!partialMessage(message) && (message.direction === 'inbound' || verifiedOwner)) this.store.saveConversation({ ...c,
         lastHumanActivityAt: Math.max(c.lastHumanActivityAt, message.occurredAt) });
       return true;
@@ -622,12 +625,26 @@ export class Workflow {
       this.conversation(conversationId); this.store.markViewedMessages(this.accountId,conversationId,messageIds); return {viewed:true};
     });
   }
-  context(conversationId: string, transcripts: ReadonlyMap<string,import('./contracts.ts').AudioTranscript> = new Map()) {
+  continuity(conversationId:string): ConversationContinuity {
+    return this.store.continuity(this.accountId,conversationId,this.clock());
+  }
+  resetContinuity(conversationId:string,requestId:string): ConversationContinuity {
+    this.conversation(conversationId);
+    const {id} = this.store.historyGroup(this.accountId,conversationId);
+    return this.request(requestId,{operation:'continuity-reset',conversationId:id},ConversationContinuity,() => {
+      this.store.resetContinuity(this.accountId,id);
+      this.invalidate(this.conversation(id),false,true);
+      return this.continuity(id);
+    });
+  }
+  context(conversationId: string, transcripts: ReadonlyMap<string,import('./contracts.ts').AudioTranscript> = new Map(),
+    options?: {inputs?:ContextInputs;measureOnly?:boolean}) {
     const c = this.effectiveConversation(conversationId);
-    if (!inPermittedHours(c,this.clock())) throw new DomainError('ai_access_denied',403);
-    const inputs = this.store.contextMessages(this.accountId,c.id,this.clock());
-    return buildContext(c,this.accountId,inputs.messages,[],8000,this.clock(),transcripts,
-      this.store.modelConsent(this.accountId) ? this.store.ownerInstructions(this.accountId) : undefined,inputs);
+    if (!aiAccess(c,this.accountId) || !inPermittedHours(c,this.clock())) throw new DomainError('ai_access_denied',403);
+    const inputs = options?.inputs ?? this.store.contextMessages(this.accountId,c.id,this.clock());
+    return buildContext(c,this.accountId,inputs.messages,[],CONTEXT_INPUT_BUDGET,this.clock(),transcripts,
+      this.store.modelConsent(this.accountId) ? this.store.ownerInstructions(this.accountId) : undefined,
+      {...inputs,completeTranscript:true,measureOnly:options?.measureOnly ?? false});
   }
   private targets(c: Conversation, action: OwnerAction, quotedMessageId: string | null = null): void {
     const valid = (id: string) => this.store.historySource(this.accountId,c.id,id,this.clock())?.state === 'available';
@@ -649,7 +666,7 @@ export class Workflow {
     }
   }
   createDraft(conversationId: string, proposed: Action, expectedVersion: number, requestId: string, audioSourceIds:string[] = [],
-    options?: {replaceReview:true}): Draft {
+    options?: {replaceReview:true;triggerMessageId?:string}): Draft {
     const action = normalizeGeneratedAction(proposed);
     return this.request(requestId, { operation: 'draft', conversationId, action, expectedVersion, ...(audioSourceIds.length ? {audioSourceIds} : {}), ...options }, Draft, () => {
       let c = this.conversation(conversationId);
@@ -657,8 +674,10 @@ export class Workflow {
       if (!aiAccess(effective, this.accountId) || effective.control === 'manual' || !inPermittedHours(effective,this.clock())) throw new DomainError('ai_access_denied', 403);
       if (c.workflowVersion !== expectedVersion) throw new DomainError('stale_workflow');
       this.targets(c, action);this.checkAudioSources(c,audioSourceIds);
-      const trigger = this.store.contextMessages(this.accountId,c.id,this.clock()).messages.filter(m => m.direction === 'inbound').at(-1);
-      if (!trigger) throw new DomainError('no_inbound_message', 422);
+      const source = options?.triggerMessageId && this.store.historySource(this.accountId,c.id,options.triggerMessageId,this.clock());
+      const trigger = options?.triggerMessageId ? (source && source.state === 'available' ? source.message : undefined)
+        : this.store.latestContextInbound(this.accountId,c.id,this.clock());
+      if (trigger?.direction !== 'inbound') throw new DomainError('no_inbound_message', 422);
       const group = this.store.historyGroup(this.accountId,c.id);
       const replaced = options?.replaceReview ? this.store.reviewDrafts(this.accountId,group.memberIds) : [];
       if (action.kind === 'handover') c = this.takeOver(c,true);
@@ -679,7 +698,7 @@ export class Workflow {
       let c = this.conversation(draft.conversationId);
       if (!aiAccess(this.effectiveConversation(c.id), this.accountId)) throw new DomainError('ai_access_denied', 403);
       if (draft.state !== 'pending' || draft.revision !== revision || draft.workflowVersion !== c.workflowVersion
-        || draft.sourceEpoch !== undefined && draft.sourceEpoch !== this.store.historyGroup(this.accountId,c.id).sourceEpoch) throw new DomainError('stale_draft');
+        || draft.sourceEpoch !== undefined && draft.sourceEpoch !== this.store.contextSourceEpoch(this.accountId,c.id,this.clock())) throw new DomainError('stale_draft');
       this.targets(c, action);
       if (action.kind === 'handover') c = this.takeOver(c,true);
       const next: Draft = { ...draft, action, workflowVersion: c.workflowVersion, revision: revision + 1, edited: true, handoverAt: action.kind === 'handover' ? this.clock() : null,
@@ -899,7 +918,7 @@ export class Workflow {
       if (!draft) throw new DomainError('draft_not_found', 404);
       const c = this.conversation(draft.conversationId);
       if (draft.state !== 'pending' || draft.revision !== revision || draft.workflowVersion !== c.workflowVersion || draft.policyVersion !== c.policyVersion
-        || draft.sourceEpoch !== undefined && draft.sourceEpoch !== this.store.historyGroup(this.accountId,c.id).sourceEpoch) throw new DomainError('stale_draft');
+        || draft.sourceEpoch !== undefined && draft.sourceEpoch !== this.store.contextSourceEpoch(this.accountId,c.id,this.clock())) throw new DomainError('stale_draft');
       const outbox = this.queue(c, draft.action, requestId, 'assistant_approved', draft.edited ? 'owner_edited_assistant' : 'assistant_written', null, draft.audioSourceIds);
       this.store.saveDraft({ ...draft, state: 'approved' }); return outbox;
     });
@@ -911,7 +930,7 @@ export class Workflow {
       const c = this.conversation(draft.conversationId);
       const stale = draft.state === 'stale' || draft.state === 'pending'
         && (draft.workflowVersion !== c.workflowVersion || draft.policyVersion !== c.policyVersion
-          || draft.sourceEpoch !== undefined && draft.sourceEpoch !== this.store.historyGroup(this.accountId,c.id).sourceEpoch);
+          || draft.sourceEpoch !== undefined && draft.sourceEpoch !== this.store.contextSourceEpoch(this.accountId,c.id,this.clock()));
       if (!stale || draft.revision !== revision) throw new DomainError('stale_draft');
       const outbox = this.queue(this.takeOver(c), draft.action, requestId, 'owner_manual', draft.edited ? 'owner_edited_assistant' : 'assistant_written', null);
       this.store.saveDraft({ ...draft, state: 'approved' }); return outbox;
@@ -923,7 +942,7 @@ export class Workflow {
       if (!draft) throw new DomainError('draft_not_found', 404);
       const c = this.conversation(draft.conversationId);
       if (draft.state !== 'pending' || draft.workflowVersion !== c.workflowVersion || draft.policyVersion !== c.policyVersion
-        || draft.sourceEpoch !== undefined && draft.sourceEpoch !== this.store.historyGroup(this.accountId,c.id).sourceEpoch) throw new DomainError('stale_draft');
+        || draft.sourceEpoch !== undefined && draft.sourceEpoch !== this.store.contextSourceEpoch(this.accountId,c.id,this.clock())) throw new DomainError('stale_draft');
       const outbox = this.queue(c, draft.action, requestId, 'assistant_auto', 'assistant_written', null, draft.audioSourceIds);
       this.store.saveDraft({ ...draft, state: 'approved' }); return outbox;
     });
@@ -943,7 +962,7 @@ export class Workflow {
     this.checkAudioSources(c,outbox.audioSourceIds ?? []);
     if (this.groupUnknown(c.id,outbox.id)) throw new DomainError('delivery_unknown');
     const effective = this.effectiveConversation(c.id);
-    if (outbox.sourceEpoch !== undefined && outbox.sourceEpoch !== this.store.historyGroup(this.accountId,c.id).sourceEpoch) throw new DomainError('stale_delivery');
+    if (outbox.sourceEpoch !== undefined && outbox.sourceEpoch !== this.store.contextSourceEpoch(this.accountId,c.id,this.clock())) throw new DomainError('stale_delivery');
     if (!aiAccess(effective, this.accountId) || effective.control === 'manual' || !inPermittedHours(effective, this.clock())
       || outbox.origin === 'assistant_auto' && effective.mode !== 'auto_reply'
       || c.workflowVersion !== outbox.workflowVersion || c.policyVersion !== outbox.policyVersion) throw new DomainError('stale_delivery');
@@ -1027,12 +1046,15 @@ export class Workflow {
               const raw=this.store.waMessage(this.accountId,outbox.conversationId,result.transportId);
               const deleted=!!raw && z.object({deleted:z.literal(true)}).safeParse(JSON.parse(raw)).success;
               const messageId=randomUUID();
+              const acceptedAt = this.clock();
               this.store.saveMessage({ id: messageId, accountId: this.accountId, conversationId: outbox.conversationId,
                 transportId: result.transportId, direction: 'outbound', authorship: outbox.authoredAs, text: deleted ? '[Message deleted]' : component.text ?? '',
                 ...(deleted ? {deleted:true} : {}),
-                occurredAt: this.clock(), source: 'live', quotedMessageId: component.quotedMessageId !== undefined ? component.quotedMessageId : outbox.quotedMessageId,
+                occurredAt: acceptedAt, source: 'live', quotedMessageId: component.quotedMessageId !== undefined ? component.quotedMessageId : outbox.quotedMessageId,
                 statusReply: false, statusContext: null, media: !deleted && audio ? {kind:'audio',access:'available',fixture:null,description:'Owner voice note',viewOnce:false,expiresAt:null,mime:audio.mime,duration:audio.duration} : !deleted && upload ? {kind:'image',access:'available',fixture:null,
                   description:'Owner image',viewOnce:false,expiresAt:null,mime:upload.mime,width:upload.width,height:upload.height} : null, reaction: null });
+              if (!deleted && outbox.authoredAs === 'owner_written')
+                this.store.noteLiveHumanActivity(this.accountId,outbox.conversationId,acceptedAt);
             } else if (component.reaction) {
               const target = this.store.historySource(this.accountId,outbox.conversationId,component.reaction.targetMessageId,this.clock())?.message;
               const currentReaction=target?.observedReactions?.filter(r=>r.actor==='owner' || r.actor==='assistant').at(-1);

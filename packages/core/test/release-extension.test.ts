@@ -106,8 +106,8 @@ test('owner instructions preserve exact text, CAS, no-op, hash replay and accoun
 
 test('owner and imported names enforce code-point, UTF-8, control and strict object bounds', () => {
   const input = {requestId:'x',expectedRevision:0};
-  assert.ok(OwnerInstructionsInput.safeParse({...input,text:'🙂'.repeat(1000)}).success);
-  for (const value of ['a'.repeat(2001),'🙂'.repeat(1001),'x\u0000','x\u007f','x\u0085','\ud800'])
+  assert.ok(OwnerInstructionsInput.safeParse({...input,text:'🙂'.repeat(6000)}).success);
+  for (const value of ['a'.repeat(12001),'🙂'.repeat(6001),'x\u0000','x\u007f','x\u0085','\ud800'])
     assert.equal(OwnerInstructionsInput.safeParse({...input,text:value}).success,false);
   assert.ok(OwnerInstructionsInput.safeParse({...input,text:'\t\n'}).success);
   const entry = {conversationId:id,name:'🙂'.repeat(120)};
@@ -214,11 +214,12 @@ test('AI context includes only consented current sourced identity, never legacy 
   } finally {store.close();}
 });
 
-test('required quote evidence replaces optional old context without increasing the 20-message window', () => {
-  const messages = [message('quote',id),...Array.from({length:25},(_,index) => ({...message('m'+index,id),occurredAt:200+index})),
+test('required quote evidence replaces optional old context in the 50-message seed', () => {
+  const messages = [message('quote',id),...Array.from({length:55},(_,index) => ({...message('m'+index,id),
+    direction:'outbound' as const,authorship:'owner_written' as const,occurredAt:200+index})),
     {...message('trigger',id),quotedMessageId:'quote',occurredAt:300}];
   const context = buildContext(chat(id),'a',messages,[],100000,1000);
-  assert.equal(context.messages.length,20); assert.equal(context.messages.at(-1)?.id,'trigger');
+  assert.equal(context.messages.length,50); assert.equal(context.messages.at(-1)?.id,'trigger');
   assert.ok(context.messages.some(m => m.id === 'quote'));
 });
 

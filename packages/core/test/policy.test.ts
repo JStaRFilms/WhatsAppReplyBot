@@ -44,7 +44,7 @@ test('deleted source memory and view-once context are not exported', () => {
   assert.deepEqual(ctx.limitations, ['status_original_missing', 'view_once_not_exported']);
 });
 test('oversize required current input rejects rather than truncates policy', () => {
-  assert.throws(() => buildContext(chat(), 'a', [{ ...message(), text: '字'.repeat(4000) }]), /context_budget_exceeded/);
+  assert.throws(() => buildContext(chat(), 'a', [{ ...message(), text: '字'.repeat(4000) }], [], 8000), /context_budget_exceeded/);
 });
 test('model output is strict and reactions consume units', () => {
   assert.equal(actionUnits(Action.parse({ kind: 'reaction', reaction: { targetMessageId: 'm', emoji: '😂' }, reason: 'fits' })), 1);

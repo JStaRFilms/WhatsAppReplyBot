@@ -164,9 +164,9 @@ test('bounded model transcript includes real old quote evidence and queries owne
     store.saveMessage({...row('style'),direction:'outbound',authorship:'owner_written',text:'My synthetic style',occurredAt:2});
     for(let i=0;i<40;i++)store.saveMessage({...row('in-'+i,lid),occurredAt:10+i,
       quotedMessageId:i===39 ? 'wa:'+phone+':quote':null});
-    const context=flow.context(phone);assert.ok(context.messages.length<=20);assert.ok(context.messages.some(m=>m.id===quote.id));assert.deepEqual(context.styleExamples,['My synthetic style']);
+    const context=flow.context(phone);assert.equal(context.messages.length,42);assert.ok(context.messages.some(m=>m.id===quote.id));assert.deepEqual(context.styleExamples,['My synthetic style']);
     assert.equal(context.messages.at(-1)?.quotedMessageId,quote.id);assert.equal(context.messages.at(-1)?.conversationId,lid);
-    assert.ok(context.worstCaseTextTokens<=8000);
+    assert.ok(context.worstCaseTextTokens<=32000);
   }finally{store.close();}
 });
 

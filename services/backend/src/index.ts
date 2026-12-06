@@ -50,6 +50,10 @@ async function notifyQuiesced(requestId: string): Promise<void> {
 }
 const addresses = Object.entries(networkInterfaces()).flatMap(([name, entries]) =>
   (entries ?? []).filter(i => !i.internal && i.family === 'IPv4' && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(i.address)).map(i => ({ name, address: i.address })));
+const replyClient = () => new OpenRouterClient({
+  apiKey, allowRemote: true, ownerConsent: store.modelConsent(accountId),
+  appName:process.env.OPENROUTER_APP_NAME || 'Otherme', appUrl:process.env.OPENROUTER_APP_URL || 'http://localhost:8081',
+});
 const app = createApp({ store, token, accountId, profileScope, ...(accountBackgroundDraftLimit === undefined ? {} : {accountBackgroundDraftLimit}),
   ...(registry ? { profiles: { registry, activation, ...(owningLauncher ? { onQuiesced: operation => notifyQuiesced(operation.requestId) } : {}) } } : {}),
   launcher:{rootId,instanceId}, headless,
@@ -67,10 +71,8 @@ const app = createApp({ store, token, accountId, profileScope, ...(accountBackgr
     ...(typeof process !== 'undefined' ? (process.env.OTHERME_ALLOWED_ORIGINS ?? '').split(',').map(v => v.trim()).filter(v => /^https?:\/\/[^/\s]+$/.test(v)) : []),
   ],
   ...(live ? { whatsapp: { authDir: paths.auth, requireOwnerLock: registry?.requiresOwnerLock(profileScope.profileId) ?? false } } : {}),
-  ...(remote ? { remoteModel: { generate: (context,visuals) => new OpenRouterClient({
-    apiKey, allowRemote: true, ownerConsent: store.modelConsent(accountId),
-    appName:process.env.OPENROUTER_APP_NAME || 'Otherme',appUrl:process.env.OPENROUTER_APP_URL || 'http://localhost:8081',
-  }).generate(context,visuals), asrProvenance:ASR_PROVENANCE, transcribe:(bytes,guard)=>new OpenRouterClient({
+  ...(remote ? { remoteModel: { generate: (context,visuals) => replyClient().generate(context,visuals),
+    summarize: input => replyClient().summarize(input), asrProvenance:ASR_PROVENANCE, transcribe:(bytes,guard)=>new OpenRouterClient({
     apiKey,allowRemote:true,ownerConsent:store.modelConsent(accountId),audioModel:resolveAudioModel(process.env.OPENROUTER_AUDIO_MODEL),
     appName:process.env.OPENROUTER_APP_NAME || 'Otherme',appUrl:process.env.OPENROUTER_APP_URL || 'http://localhost:8081',
   }).transcribe(bytes,guard) } } : {}),

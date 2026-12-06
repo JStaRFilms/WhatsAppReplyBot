@@ -41,3 +41,37 @@ Chats shows the current reply status, such as Auto-reply or Cooldown. Draft
 status belongs in Review. Old drafts don't open automatically in Chats, and
 focusing the regular composer hides open draft details. A missing source blocks
 sending the draft, but it doesn't prevent dismissal.
+
+## Writing Profile and conversation continuity
+
+On mobile detail pages, put Back in the header beside a plain, noninteractive
+single-line title. Center the two vertically. Don't add a bottom Done button
+for a page that only needs Back. Keep actions and their confirmations beside
+the content they affect.
+
+The [Writing Profile](https://doop.design/i/e6NTcwRPrb.png?scale=1) is under
+Settings on mobile and AI instructions on desktop. Show the active WhatsApp
+profile as quiet text, without a status pill. Copy extraction prompt fetches the
+prompt from the PC. If clipboard access fails, show the prompt for manual copy.
+Count both characters and UTF-8 bytes against the 12,000-character and 24,000-byte
+limits. Put Save profile next to the editor. Keep Reload saved profile and Clear
+editor in the overflow menu. Clear editor changes only local text. If another
+client saves first, keep the unsaved edits, block Save, and put Reload saved
+profile in the warning itself.
+
+Explain that the profile is stored on the PC and the saved text goes with
+eligible AI reply requests. Warn against pasting secrets. Saving makes pending
+AI drafts outdated and cancels unsent AI replies. It doesn't change permissions
+or resume paused chats. Style examples come from up to 10 verified messages the
+owner wrote in that chat.
+
+Open [Conversation continuity](https://doop.design/i/uJuviNqHOn.png?scale=1)
+from the chat header's reply rules, not from the timeline. Use quiet session
+metadata: active or idle, the current message count, a 60-minute idle boundary,
+and a seed of up to 50 recent eligible messages. Avoid summary status pills.
+Show an ellipsized summary preview and a labeled full-row chevron to
+[expand it](https://doop.design/i/R1yjsO_80E.png?scale=1) into scrollable text
+with the covered message count and update time. Keep Reset summary and its
+inline confirmation next to the summary. Reset makes pending AI drafts outdated
+but leaves WhatsApp messages and reply rules untouched. Without a summary,
+show a plain-text explanation. Don't add long-term per-contact memories.

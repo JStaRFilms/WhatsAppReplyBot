@@ -21,15 +21,18 @@ function whatsappFixture({platform='android',capabilities,display,initial}={}){
 }
 
 test('session opts into capabilities, accepts a legacy response and preserves old-service upgrade errors',async()=>{
-  const capabilities={pcQrDisplay:true,desktopBrowser:true},calls=[];
+  const capabilities={pcQrDisplay:true,desktopBrowser:true,conversationContinuity:true},calls=[];
   const api=apiFixture(async url=>{
     calls.push(url);
-    return json({...descriptor(scope()),...(new URL(url).searchParams.get('capabilities')==='1'?{capabilities}:{})});
+    const query=new URL(url).searchParams;
+    return json({...descriptor(scope()),...(query.get('capabilities')==='1'?{capabilities:{pcQrDisplay:true,desktopBrowser:true,
+      ...(query.get('continuity')==='1'?{conversationContinuity:true}:{})}}:{})});
   });
   const current=await new api.ApiClient('http://synthetic.local','synthetic-token').session();
   assert.deepEqual(current.capabilities,capabilities);assert.equal(current.protocol,2);
   assert.equal(new URL(calls[0]).pathname,'/v1/session');
   assert.equal(new URL(calls[0]).searchParams.get('capabilities'),'1');
+  assert.equal(new URL(calls[0]).searchParams.get('continuity'),'1');
   const legacy=apiFixture(async()=>json(descriptor(scope())));
   assert.equal((await new legacy.ApiClient('http://synthetic.local','synthetic-token').session()).capabilities,undefined);
   const outdated=apiFixture(async()=>json({error:'not_found'},404));

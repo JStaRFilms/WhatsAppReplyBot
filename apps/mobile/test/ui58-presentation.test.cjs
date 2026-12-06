@@ -2,7 +2,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const {load,hooks,nodes,label,deferred}=require('./render-harness.cjs');
 const {lifecycleHooks}=require('./lifecycle-harness.cjs');
-const {contracts,apiFixture}=require('./profile-fixture.cjs');
+const {contracts,apiFixture,scope}=require('./profile-fixture.cjs');
 const {outbox}=require('./pending-fixture.cjs');
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 const copy=tree=>nodes(tree).filter(n=>n.type==='text').flatMap(n=>n.props.children).filter(v=>typeof v==='string'||typeof v==='number').join(' ');
@@ -107,15 +107,28 @@ test('ui58 draft source warning stays ordinary while editing/revision/approval g
   assert.doesNotMatch(copy(render()),/Exact proposed reply/);assert.equal(nodes(render()).filter(n=>n.type==='outbox').length,1);
   assert.equal(nodes(render()).some(n=>n.props?.label==='Send reply'),false);h.unmount();
 });
-function settingsFixture(snapshot) {
+function settingsFixture(snapshot,{wide=false,settings}={}) {
   const h=lifecycleHooks(),calls=[],app={palette,themeChoice:'light',baseUrl:'http://synthetic.invalid',status:'online',pcStatus:'authenticated',hasSavedCredential:true,client:{},sessionKey:'ui58',snapshot,
     perform:async(path,schema,payload)=>{calls.push({path,payload});return{consent:payload.consent};}};
-  const component=load('app/(tabs)/settings.tsx',{react:h.react,'react-native':{View:'view',Text:'text',TextInput:'input'},zod:require('zod'),
-    'expo-router':{useLocalSearchParams:()=>({})},'../../lib/responsive':{useWideLayout:()=>false},
-    '../../lib/app-state':{useApp:()=>app},'../../lib/theme':{fonts:{}},'../../components/ui':{Page:'page',Button:'button'},
+  if(wide)app.acceptedScope=scope();
+  const component=load('app/(tabs)/settings.tsx',{react:h.react,'react-native':{Modal:'modal',View:'view',Text:'text',TextInput:'input'},zod:require('zod'),
+    'expo-router':{useLocalSearchParams:()=>({settings})},'../../lib/responsive':{useWideLayout:()=>wide},
+    '../../lib/app-state':{useApp:()=>app},'../../lib/theme':{fonts:{}},'../../components/ui':{Page:'page',Button:'button',SecondaryHeader:'secondary-header'},
     '../../components/profile-controls':{ProfileControls:'profiles'},'../../components/whatsapp-connection':{WhatsAppConnection:'whatsapp'},'../../components/release-settings':{ReleaseSettings:'release'}});
   return{h,app,calls,render:()=>h.commit(component.default)};
 }
+test('Writing Profile opens a Back detail on mobile and stays in AI instructions on desktop',()=>{
+  const mobile=settingsFixture(null);
+  button(mobile.render(),'Writing Profile').props.onPress();
+  const detail=nodes(mobile.render()).find(n=>n.type==='modal');
+  assert.equal(nodes(detail).find(n=>n.type==='release').props.section,'instructions');
+  const header=detail.props.children.props.header.props.children;
+  assert.equal(header.props.title,'Writing Profile');assert.equal(detail.props.children.props.hideServiceStrip,true);
+  header.props.onBack();assert.equal(nodes(mobile.render()).some(n=>n.type==='modal'),false);mobile.h.unmount();
+  const desktop=settingsFixture(null,{wide:true,settings:'ai'}),tree=desktop.render();
+  assert.equal(nodes(tree).find(n=>n.type==='release').props.section,'instructions');
+  assert.equal(nodes(tree).some(n=>n.type==='modal'),false);desktop.h.unmount();
+});
 test('ui58 missing assistant data is not local preview; external AI facts remain at explicit consent',async()=>{
   const missing=settingsFixture(null);assert.doesNotMatch(copy(missing.render()),/Local preview/);missing.h.unmount();
   const demo=settingsFixture({model:'local-demo',demo:true});assert.match(copy(demo.render()),/Local preview/);assert.equal(demo.calls.length,0);demo.h.unmount();

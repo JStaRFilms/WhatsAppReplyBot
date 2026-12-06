@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppState, Text, TextInput, View } from 'react-native';
-import { OwnerInstructions, OwnerInstructionsInput, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult } from '@replybot/core/api';
+import { AppState, Clipboard, Pressable, Text, TextInput, View } from 'react-native';
+import { OwnerInstructions, OwnerInstructionsInput, OwnerInstructionsResponse, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult } from '@replybot/core/api';
 import { useApp } from '../lib/app-state';
 import { ApiError } from '../lib/api';
 import { isForeground } from '../lib/foreground';
 import { canReadPhoneContacts, readMatchedNames } from '../lib/phone-contacts';
 import { randomUUID } from '../lib/uuid';
-import { fonts } from '../lib/theme';
+import { fonts, type Palette } from '../lib/theme';
 import { Button } from './ui';
 
-export function ReleaseSettings({section: only}: {section?:'instructions'|'names'} = {}) {
-  const { palette, client, acceptedScope, discovery, snapshot, status, mutate } = useApp();
+export function ReleaseSettings({section: only, showTitle=true, colors}: {section?:'instructions'|'names';showTitle?:boolean;colors?:Palette} = {}) {
+  const { palette:theme, client, acceptedScope, discovery, snapshot, status, mutate } = useApp();
+  const palette=colors ?? theme;
   const instructionsAvailable = !!acceptedScope && discovery?.capabilities?.ownerInstructions === true;
   const namesAvailable = !!acceptedScope && discovery?.capabilities?.contactBookNames === true;
   const alive = useRef(true);
@@ -18,6 +19,11 @@ export function ReleaseSettings({section: only}: {section?:'instructions'|'names
   const [text, setText] = useState(''); const editor = useRef('');
   const [instructionsFeedback, setInstructionsFeedback] = useState('');
   const [saving, setSaving] = useState(false); const saveLock = useRef(false);
+  const [conflict, setConflict] = useState(false);
+  const [more, setMore] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const [promptFeedback, setPromptFeedback] = useState('');
+  const [manualPrompt, setManualPrompt] = useState('');
   const [names, setNames] = useState<ContactNameSettings | null>(null);
   const [namesFeedback, setNamesFeedback] = useState('');
   const [namesBusy, setNamesBusy] = useState<'toggle' | 'sync' | null>(null);
@@ -38,7 +44,7 @@ export function ReleaseSettings({section: only}: {section?:'instructions'|'names
     try {
       const data=await client.request('/v1/owner-instructions',OwnerInstructions);
       if(!current() || request!==instructionRead.current)return;
-      setInstructions(data);
+      setInstructions(data);setConflict(false);
       if(editor.current===captured){setText(data.text);editor.current=data.text;setInstructionsFeedback('');}
       else setInstructionsFeedback('Your newer edits are kept.');
     } catch(error){if(current() && request===instructionRead.current)setInstructionsFeedback(error instanceof Error?error.message:'Could not load instructions.');}
@@ -56,22 +62,45 @@ export function ReleaseSettings({section: only}: {section?:'instructions'|'names
       } else setNamesFeedback('');
     } catch(error){if(current() && request===namesRead.current)setNamesFeedback(error instanceof Error?error.message:'Could not load name settings.');}
   };
-  useEffect(()=>{if(instructionsAvailable)void loadInstructions();},[client,instructionsAvailable]);
-  useEffect(()=>{if(namesAvailable)void loadNames();},[client,namesAvailable]);
+  useEffect(()=>{if(only!=='names' && instructionsAvailable)void loadInstructions();},[client,instructionsAvailable,only]);
+  useEffect(()=>{if(only!=='instructions' && namesAvailable)void loadNames();},[client,namesAvailable,only]);
+  const copyPrompt=async()=>{
+    if(copying || status!=='online' || !current())return;
+    setCopying(true);setPromptFeedback('');setManualPrompt('');
+    try {
+      const {extractionPrompt}=await client.request('/v1/owner-instructions?extractionPrompt=1',OwnerInstructionsResponse);
+      if(!current())return;
+      if(!extractionPrompt){setPromptFeedback('This PC did not provide an extraction prompt.');return;}
+      try {
+        if(process.env.EXPO_OS==='web')await navigator.clipboard.writeText(extractionPrompt);
+        else Clipboard.setString(extractionPrompt);
+        if(current())setPromptFeedback('Extraction prompt copied.');
+      } catch {
+        if(current()){
+          setManualPrompt(extractionPrompt);
+          setPromptFeedback('Clipboard unavailable. Select and copy the prompt below.');
+        }
+      }
+    } catch {
+      if(current())setPromptFeedback('Could not load the extraction prompt. Try again.');
+    } finally {if(current())setCopying(false);}
+  };
   const saveInstructions=async()=>{
-    if(!instructions || saveLock.current || !current())return;
+    if(!instructions || conflict || saveLock.current || status!=='online' || !current())return;
     const parsed=OwnerInstructionsInput.safeParse({requestId:randomUUID(),expectedRevision:instructions.revision,text:editor.current});
-    if(!parsed.success){setInstructionsFeedback('Use plain text within 2,000 characters and 4,000 UTF-8 bytes. Nothing was saved.');return;}
-    saveLock.current=true;setSaving(true);setInstructionsFeedback('Saving instructions.');
+    if(!parsed.success){setInstructionsFeedback('Use plain text within 12,000 characters and 24,000 UTF-8 bytes. Nothing was saved.');return;}
+    saveLock.current=true;setSaving(true);setMore(false);setInstructionsFeedback('');
     instructionRead.current++;
     try {
       const saved=await mutate('/v1/owner-instructions',OwnerInstructions,parsed.data);
       if(!current())return;
       setInstructions(saved);
-      setInstructionsFeedback(editor.current===saved.text?'Instructions saved.': 'Submitted instructions saved. Your newer edits are not saved.');
-    } catch(error){if(current())setInstructionsFeedback(error instanceof ApiError && error.code==='owner_instructions_changed'
-      ? 'Saved instructions changed on another client. Your edits are kept. Reload saved instructions before saving again.'
-      : error instanceof ApiError && error.code!=='service_error' ? error.message : 'Save unconfirmed. Your edits are kept. Reload saved instructions to check; no save was retried.');}
+      setInstructionsFeedback(editor.current===saved.text?'Writing profile saved.': 'Writing profile saved. Your newer edits are not saved.');
+    } catch(error){
+      if(!current())return;
+      if(error instanceof ApiError && error.code==='owner_instructions_changed')setConflict(true);
+      else setInstructionsFeedback(error instanceof ApiError && error.code!=='service_error' ? error.message : 'Save unconfirmed. Your edits are kept. Reload the saved profile to check. No save was retried.');
+    }
     finally{if(current()){saveLock.current=false;setSaving(false);}}
   };
   const toggleNames=async()=>{
@@ -121,21 +150,40 @@ export function ReleaseSettings({section: only}: {section?:'instructions'|'names
   const heading={fontFamily:fonts.semibold,fontSize:16,color:palette.text};
   const copy={fontFamily:fonts.regular,fontSize:13,lineHeight:20,color:palette.muted};
   const section={gap:12,paddingBottom:20,borderBottomWidth:1,borderColor:palette.border};
+  const editText=(value:string)=>{editor.current=value;setText(value);};
+  const reloadProfile=()=>{setMore(false);void loadInstructions();};
   return <>
     {only!=='names' && <View style={section}>
-      <Text style={heading}>{only==='instructions' ? 'Global AI instructions' : 'About me and reply instructions'}</Text>
-      <Text style={copy}>Saved on your PC for this profile. Used for AI replies when enabled. Do not paste secrets.</Text>
+      {showTitle && <Text accessibilityRole="header" style={heading}>Writing Profile</Text>}
+      {!!discovery?.label && acceptedScope && <Text style={copy}>WhatsApp profile: {discovery.label}</Text>}
+      <Text style={copy}>Saved on your PC for this profile. Otherme sends the text you save with eligible AI reply requests. Do not paste secrets.</Text>
       {instructionsAvailable ? <>
-        <TextInput accessibilityLabel="About me and reply instructions" multiline value={text} onChangeText={value=>{editor.current=value;setText(value);}} editable={!!instructions}
+        <Button label={copying?'Loading extraction prompt…':'Copy extraction prompt'} secondary colors={palette}
+          style={{alignSelf:'flex-start'}} disabled={copying || status!=='online'} onPress={()=>{void copyPrompt();}}/>
+        {!!promptFeedback && <Text accessibilityLiveRegion="polite" style={copy}>{promptFeedback}</Text>}
+        {!!manualPrompt && <Text selectable style={copy}>{manualPrompt}</Text>}
+        <TextInput accessibilityLabel="Writing Profile editor" multiline value={text} onChangeText={editText} editable={!!instructions}
           style={{color:palette.text,fontFamily:fonts.regular,fontSize:15,minHeight:120,textAlignVertical:'top',padding:14,borderWidth:1,borderColor:palette.border,borderRadius:12,backgroundColor:palette.surface}}/>
-        <Text style={copy}>{[...text].length}/2,000 characters · 4,000-byte limit. Saving empty text clears it.</Text>
-        <View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>
-          <Button label={saving?'Saving instructions…':'Save instructions'} disabled={saving || !instructions || status!=='online'} onPress={()=>{void saveInstructions();}}/>
-          <Button label="Reload saved instructions" secondary disabled={saving || status!=='online'} onPress={()=>{void loadInstructions();}}/>
+        <Text style={copy}>{[...text].length.toLocaleString()} / 12,000 characters · {new TextEncoder().encode(text).length.toLocaleString()} / 24,000 UTF-8 bytes. Saving empty text clears your profile.</Text>
+        <View style={{flexDirection:'row',alignItems:'center',gap:8}}>
+          <Button label={saving?'Saving profile…':'Save profile'} colors={palette} disabled={saving || conflict || !instructions || status!=='online'} onPress={()=>{void saveInstructions();}}/>
+          <Pressable accessibilityRole="button" accessibilityLabel="More writing profile actions" accessibilityState={{expanded:more}}
+            onPress={()=>setMore(value=>!value)} style={{minWidth:48,minHeight:48,alignItems:'center',justifyContent:'center',backgroundColor:palette.surface,borderRadius:24}}>
+            <Text style={{color:palette.text,fontFamily:fonts.bold,fontSize:22}}>···</Text>
+          </Pressable>
         </View>
+        {more && <View style={{alignSelf:'flex-start',gap:4,padding:6,borderWidth:1,borderColor:palette.border,borderRadius:12}}>
+          {!conflict && <Button label="Reload saved profile" secondary colors={palette} disabled={saving || status!=='online'} onPress={reloadProfile}/>}
+          <Button label="Clear editor" secondary colors={palette} disabled={!instructions || saving} onPress={()=>{editText('');setMore(false);setInstructionsFeedback('');}}/>
+        </View>}
+        {conflict && <View style={{gap:8,padding:12,borderWidth:1,borderRadius:12,borderColor:palette.manual}}>
+          <Text accessibilityLiveRegion="polite" style={{...copy,color:palette.manual}}>The saved profile changed on another device. Your edits are kept here. Reloading replaces them with the saved text.</Text>
+          <Button label="Reload saved profile" secondary colors={palette} style={{alignSelf:'flex-start'}} disabled={status!=='online'} onPress={reloadProfile}/>
+        </View>}
         {!!instructionsFeedback && <Text accessibilityLiveRegion="polite" style={copy}>{instructionsFeedback}</Text>}
-      </> : <Text style={copy}>Instructions unavailable. Continue with a supported PC profile to edit them.</Text>}
-      <Text style={copy}>Changes make pending AI drafts outdated and cancel unsent AI replies. Messages already sending cannot be recalled.</Text>
+      </> : <Text style={copy}>Writing Profile unavailable. Continue with a supported PC profile to edit it.</Text>}
+      <Text style={copy}>Saving makes pending AI drafts outdated and cancels unsent AI replies. It does not change permissions or resume paused chats. Messages already sending cannot be recalled.</Text>
+      <Text style={copy}>Style examples come from up to 10 verified messages you wrote in that chat.</Text>
     </View>}
     {only!=='instructions' && <View style={section}>
       <Text style={heading}>Saved contact names</Text>

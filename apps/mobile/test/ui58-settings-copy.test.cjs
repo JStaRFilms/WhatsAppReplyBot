@@ -18,13 +18,13 @@ function fixture(native=true) {
 }
 test('ui58 instructions remove routine work commentary, retain storage/export consequences and reject byte overflow unchanged',async()=>{
   const f=fixture(),tree=await f.ready(),text=copy(tree);
-  assert.doesNotMatch(text,/Loaded saved|existing consent|approval authority|UTF-8 bytes|bounded foreground pages/);
-  for(const fact of ['Saved on your PC for this profile','Used for AI replies when enabled','Do not paste secrets','2,000 characters','4,000-byte limit','Saving empty text clears it','pending AI drafts outdated','cancel unsent AI replies','cannot be recalled'])assert.ok(text.includes(fact),'Missing '+fact);
+  assert.doesNotMatch(text,/Loaded saved|existing consent|approval authority|bounded foreground pages/);
+  for(const fact of ['Saved on your PC for this profile','eligible AI reply requests','Do not paste secrets','12,000 characters','24,000 UTF-8 bytes','Saving empty text clears your profile','pending AI drafts outdated','cancels unsent AI replies','does not change permissions or resume paused chats','cannot be recalled','up to 10 verified messages you wrote in that chat'])assert.ok(text.includes(fact),'Missing '+fact);
   assert.equal(f.calls.length,0);assert.equal(f.reads(),0);
-  label(f.render(),'About me and reply instructions').props.onChangeText('界'.repeat(8001));button(f.render(),'Save instructions').props.onPress();await settle();
-  assert.equal(f.calls.length,0);assert.match(copy(f.render()),/4,000 UTF-8 bytes/);
-  label(f.render(),'About me and reply instructions').props.onChangeText('');button(f.render(),'Save instructions').props.onPress();await settle();
-  assert.equal(f.calls.length,1);assert.equal(f.calls[0].payload.text,'');assert.equal(f.calls[0].payload.expectedRevision,3);assert.match(copy(f.render()),/Instructions saved/);f.h.unmount();
+  label(f.render(),'Writing Profile editor').props.onChangeText('界'.repeat(8001));button(f.render(),'Save profile').props.onPress();await settle();
+  assert.equal(f.calls.length,0);assert.match(copy(f.render()),/24,003\s+\/ 24,000 UTF-8 bytes/);assert.match(copy(f.render()),/Nothing was saved/);
+  label(f.render(),'Writing Profile editor').props.onChangeText('');button(f.render(),'Save profile').props.onPress();await settle();
+  assert.equal(f.calls.length,1);assert.equal(f.calls[0].payload.text,'');assert.equal(f.calls[0].payload.expectedRevision,3);assert.match(copy(f.render()),/Writing profile saved/);f.h.unmount();
 });
 test('ui58 Android consent keeps book-wide breadth and exact exported categories without automatic contact or AI actions',async()=>{
   const f=fixture(),text=copy(await f.ready());

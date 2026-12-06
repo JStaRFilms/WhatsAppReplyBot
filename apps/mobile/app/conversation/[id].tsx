@@ -105,7 +105,7 @@ export default function ConversationScreen() {
   const router = useRouter();
   const foreground = useForeground();
   const localDraftIds=useLocalDraftIds();
-  const { snapshot, palette:theme, dark, mutate, intents, refresh, history, status, reportError, composer, viewedMessages, client, discovery, mediaCache, clock } = useApp();
+  const { snapshot, palette:theme, dark, mutate, intents, refresh, history, status, reportError, composer, viewedMessages, client, discovery, mediaCache, clock, acceptedScope, sessionKey } = useApp();
   const [isDesktopWeb, setIsDesktopWeb] = useState(() => process.env.EXPO_OS === 'web' && typeof window !== 'undefined' && window.innerWidth >= 900);
   useEffect(() => {
     if (process.env.EXPO_OS !== 'web' || typeof window === 'undefined') return;
@@ -799,7 +799,8 @@ export default function ConversationScreen() {
           && !cached?.unavailableSourceIds?.includes(viewer.id) && (!current || !!current.media && !current.media.viewOnce && current.media.access!=='expired'
             && (current.media.expiresAt===null || current.media.expiresAt>clock.now()));
       }}/>}
-    <PermissionSheet conversation={c} visible={permissions} onClose={() => changePermissions(false)} desktop={isDesktopWeb} colors={palette}/>
+    <PermissionSheet key={sessionKey+':'+id} conversation={c} visible={permissions} onClose={() => changePermissions(false)} desktop={isDesktopWeb} colors={palette}
+      continuityAvailable={!readOnly && !!acceptedScope && discovery?.capabilities?.conversationContinuity === true}/>
     {isDesktopWeb && selected && reactionAnchor && focused && foreground && !viewer && <DesktopReactions anchor={reactionAnchor} message={selected} palette={palette} disabled={readOnly || busy || status!=='online'}
       recent={recentReactions} onReact={chooseReaction} onClose={()=>changeSelected(null)}/>}
     {/* Web's fade keeps the focus trap alive after close. Finish its opener return before accepting new input. */}

@@ -38,6 +38,16 @@ export function Page({ children, scroll = true, title, header, bottomInset = fal
     </KeyboardAvoidingView>
   </View>;
 }
+export function SecondaryHeader({title,onBack,disabled=false,colors}: {title:string;onBack:()=>void;disabled?:boolean;colors:Palette}) {
+  return <View style={{flexDirection:'row',alignItems:'center',gap:12,minHeight:52}}>
+    <Pressable accessibilityRole="button" disabled={disabled} onPress={onBack}
+      style={{minHeight:48,minWidth:48,justifyContent:'center',opacity:disabled ? 0.45 : 1}}>
+      <Text style={{color:colors.accent,fontFamily:fonts.semibold,fontSize:14}}>Back</Text>
+    </Pressable>
+    <Text accessibilityRole="header" numberOfLines={1}
+      style={{flex:1,minWidth:0,color:colors.text,fontFamily:fonts.semibold,fontSize:18}}>{title}</Text>
+  </View>;
+}
 export function ServiceStrip() {
   const { pcStatus, palette, snapshot, snapshotFresh, acceptedScope, profileBusy } = useApp();
   const cached=snapshot && !snapshotFresh?' · Cached data':'';

@@ -217,7 +217,8 @@ test('PermissionSheet defaults auto-reply to limit 20 and Indefinitely duration'
   const conversation={...snapshot(scope()).conversations[0],id:'chat',mode:'auto_reply'};
   const component=load('components/permission-sheet.tsx',{react:h.react,'react-native':{Modal:'modal',Pressable:'pressable',ScrollView:'scroll',Text:'text',TextInput:'input',View:'view'},
     '@replybot/core/contracts':contracts,'../lib/app-state':{useApp:()=>({palette:{},status:'online',perform:async(...args)=>{performs.push(args);return null;}})},
-    '../lib/theme':{fonts:{}},'./ui':{Button:'button',ErrorNotice:'notice'},'./date-time-field':{DateTimeField:'date'}});
+    '../lib/theme':{fonts:{}},'./ui':{Button:'button',ErrorNotice:'notice',SecondaryHeader:'secondary-header'},'./date-time-field':{DateTimeField:'date'},
+    './conversation-continuity':{ConversationContinuityDetails:'continuity'}});
   const tree=h.commit(()=>component.PermissionSheet({conversation,visible:true,onClose(){}}));
   assert.equal(button(tree,'20').props.secondary,false);
   assert.equal(button(tree,'Indefinitely').props.secondary,false);

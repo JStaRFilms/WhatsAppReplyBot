@@ -3,10 +3,13 @@ import { Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-nativ
 import { Proposal, Conversation, type Mode } from '@replybot/core/contracts';
 import { useApp } from '../lib/app-state';
 import { fonts, type Palette } from '../lib/theme';
-import { Button, ErrorNotice } from './ui';
+import { Button, ErrorNotice, SecondaryHeader } from './ui';
+import { ConversationContinuityDetails } from './conversation-continuity';
 import { DateTimeField } from './date-time-field';
 const labels={never_reply:'AI off',draft_only:'Drafts only',auto_reply:'Auto reply'};
-export function PermissionSheet({conversation,visible,onClose,desktop=false,colors}: {conversation:Conversation;visible:boolean;onClose:()=>void;desktop?:boolean;colors?:Palette}) {
+export function PermissionSheet({conversation,visible,onClose,desktop=false,colors,continuityAvailable=false}: {
+  conversation:Conversation;visible:boolean;onClose:()=>void;desktop?:boolean;colors?:Palette;continuityAvailable?:boolean;
+}) {
   const {palette:theme,perform,status}=useApp();
   const palette=colors ?? theme;
   const [proposal,setProposal]=useState<Proposal | null>(null);
@@ -15,7 +18,8 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
   const [minutes,setMinutes]=useState<number | null>(null);const [dated,setDated]=useState(false);
   const [end,setEnd]=useState(()=>new Date(Date.now()+86400000));const [riskAccepted,setRiskAccepted]=useState(false);
   const [busy,setBusy]=useState(false);const lock=useRef(false);
-  useEffect(()=>{if(visible){setMode(conversation.mode ?? 'draft_only');setProposal(null);setRiskAccepted(false);}},[visible,conversation.id]);
+  const [continuity,setContinuity]=useState(false);
+  useEffect(()=>{if(visible){setMode(conversation.mode ?? 'draft_only');setProposal(null);setRiskAccepted(false);}setContinuity(false);},[visible,conversation.id]);
   useEffect(()=>{setRiskAccepted(false);},[limit,unlimited,minutes,dated,end]);
   const units=unlimited ? null : Number(limit);
   const expiresAt=dated ? end.getTime() : minutes===null ? null : Date.now()+minutes*60000;
@@ -35,15 +39,25 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
       }
     }finally{lock.current=false;setBusy(false);}
   };
-  const close=()=>{if(!busy){setProposal(null);onClose();}};
-  return <Modal visible={visible} transparent animationType={desktop ? 'none' : 'slide'} onRequestClose={close}>
+  const close=()=>{if(!busy){setProposal(null);setContinuity(false);onClose();}};
+  const showContinuity=visible && continuityAvailable && continuity;
+  const back=showContinuity ? ()=>setContinuity(false) : close;
+  return <Modal visible={visible} transparent animationType={desktop ? 'none' : 'slide'} onRequestClose={back}>
     <View style={{flex:1,justifyContent:desktop ? 'center' : 'flex-end',paddingHorizontal:desktop ? 20 : 0,backgroundColor:'#00000088'}}>
       <Pressable style={desktop ? {position:'absolute',top:0,right:0,bottom:0,left:0} : {flex:1}} accessibilityLabel="Close permissions" onPress={close}/>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:22,gap:16,paddingBottom:desktop ? 22 : 36}}
+      <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:22,gap:16,paddingBottom:desktop ? 22 : 36}}
         style={{flexGrow:desktop ? 0 : 1,maxHeight:'85%',width:'100%',maxWidth:desktop ? 540 : 680,alignSelf:'center',backgroundColor:desktop ? palette.surface : palette.background,
           borderRadius:desktop ? 14 : 0,borderTopLeftRadius:desktop ? 14 : 22,borderTopRightRadius:desktop ? 14 : 22,borderWidth:desktop ? 1 : 0,borderColor:palette.border}}>
-        <Text accessibilityRole="header" style={{fontFamily:fonts.semibold,fontSize:20,color:palette.text}}>{desktop ? 'Reply rules' : conversation.name}</Text>
+        {showContinuity ? <>
+          <SecondaryHeader title="Conversation continuity" colors={palette} onBack={back}/>
+          <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>{conversation.name}</Text>
+          <ConversationContinuityDetails conversationId={conversation.id} colors={palette}/>
+        </> : <>
+        {desktop ? <Text accessibilityRole="header" style={{fontFamily:fonts.semibold,fontSize:20,color:palette.text}}>Reply rules</Text>
+          : <SecondaryHeader title={conversation.name} colors={palette} disabled={busy} onBack={proposal ? ()=>setProposal(null) : close}/>}
         {desktop && <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>{conversation.name} · Current mode: {labels[conversation.mode ?? 'draft_only']}</Text>}
+        {continuityAvailable && !proposal && <Button label="Conversation continuity" secondary colors={palette}
+          style={{alignSelf:'flex-start'}} disabled={busy} onPress={()=>setContinuity(true)}/>}
         <ErrorNotice/>
         {proposal ? <>
           <Text style={{fontFamily:fonts.regular,fontSize:16,lineHeight:24,color:palette.text}}>
@@ -51,7 +65,7 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
           </Text>
           {proposal.riskAccepted && <Text style={{color:palette.manual,fontFamily:fonts.regular,fontSize:13,lineHeight:19}}>AI can send incorrect messages and incur ongoing API charges. You can pause at any time.</Text>}
           <Button label={busy ? 'Applying…' : 'Confirm'} disabled={busy || status!=='online'} onPress={()=>{void apply();}}/>
-          <Button label="Back" secondary disabled={busy} onPress={()=>setProposal(null)}/>
+          {desktop && <Button label="Back" secondary disabled={busy} onPress={()=>setProposal(null)}/>}
         </> : <>
           {(['never_reply','draft_only','auto_reply'] as const).map(value=><Pressable key={value} accessibilityRole="radio" accessibilityState={{checked:mode===value}} accessibilityLabel={labels[value]} onPress={()=>setMode(value)} disabled={busy} style={{flexDirection:'row',alignItems:'center',gap:12,paddingVertical:10,minHeight:48}}>
             <View style={{width:18,height:18,borderRadius:9,borderWidth:mode===value ? 5 : 1,borderColor:mode===value ? palette.accent : palette.muted}}/>
@@ -79,7 +93,8 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
             </Pressable>}
           </>}
           <Button label={busy ? 'Saving…' : 'Save'} disabled={busy || status!=='online' || mode==='auto_reply' && (!validLimit || !validEnd || risky && !riskAccepted)} onPress={()=>{void apply();}}/>
-          <Button label="Close" secondary disabled={busy} onPress={close}/>
+          {desktop && <Button label="Close" secondary disabled={busy} onPress={close}/>}
+        </>}
         </>}
       </ScrollView>
     </View>

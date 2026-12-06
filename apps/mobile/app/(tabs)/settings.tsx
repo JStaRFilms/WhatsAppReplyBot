@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
-import { Text, TextInput, View } from 'react-native';
+import { Modal, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
-import { Page, Button } from '../../components/ui';
+import { Page, Button, SecondaryHeader } from '../../components/ui';
 import { useApp } from '../../lib/app-state';
 import { WhatsAppConnection } from '../../components/whatsapp-connection';
 import { ProfileControls } from '../../components/profile-controls';
@@ -15,6 +15,8 @@ export default function Settings() {
   const desktop = useWideLayout() && !!acceptedScope;
   const ai = desktop && settings==='ai';
   const palette = desktop && dark ? chatFirstDark : theme;
+  const [writingProfileOpen, setWritingProfileOpen] = useState(false);
+  const closeWritingProfile = () => setWritingProfileOpen(false);
   const [modelBusy, setModelBusy] = useState(false); const modelLock = useRef(false);
   const [consentResult,setConsentResult]=useState<{client:typeof client;consent:boolean} | null>(null);
   const currentClient=useRef(client);currentClient.current=client;
@@ -62,7 +64,15 @@ export default function Settings() {
       <Button label={modelBusy ? 'Applying…' : modelConsent ? 'Pause AI' : 'Enable AI'} secondary={modelConsent} disabled={modelBusy || status !== 'online'} onPress={() => { void changeModelConsent(); }}/>
     </>}
     </View>}
-    <ReleaseSettings key={sessionKey} section={desktop ? ai ? 'instructions' : 'names' : undefined}/>
+    {!desktop && <Button label="Writing Profile" secondary onPress={()=>setWritingProfileOpen(true)}/>}
+    <ReleaseSettings key={sessionKey} section={ai ? 'instructions' : 'names'} colors={ai ? palette : undefined}/>
+    {!desktop && writingProfileOpen && <Modal animationType="slide" onRequestClose={closeWritingProfile}>
+      <Page bottomInset hideServiceStrip header={<View style={{paddingHorizontal:16,borderBottomWidth:1,borderColor:palette.border}}>
+        <SecondaryHeader title="Writing Profile" colors={palette} onBack={closeWritingProfile}/>
+      </View>}>
+        <ReleaseSettings key={sessionKey} section="instructions" showTitle={false}/>
+      </Page>
+    </Modal>}
     {ai && <View style={section}>
       <Text style={{fontFamily:fonts.semibold,fontSize:16,color:palette.text}}>Daily cap across chats</Text>
       <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>If the service has an account cap, automatic drafts stop for the day when it is reached.</Text>

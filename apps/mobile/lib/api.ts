@@ -178,7 +178,7 @@ export class ApiClient {
     }
   }
   async session(signal?: AbortSignal): Promise<SessionDiscovery> {
-    const result = await this.fetchResponse('/v1/session?capabilities=1&historyMedia=1',{headers:this.headers(),signal},'json');
+    const result = await this.fetchResponse('/v1/session?capabilities=1&historyMedia=1&continuity=1',{headers:this.headers(),signal},'json');
     this.assertActive();
     const parsed = SessionDiscovery.safeParse(result);
     if (!parsed.success) throw new ApiError('client_upgrade_required');

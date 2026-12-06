@@ -11,17 +11,17 @@ const chat=(number='15550001001',extra={})=>({...snapshot(scope()).conversations
 const names=(extra={})=>({enabled:true,revision:1,lastPhoneSyncAt:null,lastPhoneImportRequestId:null,...extra});
 const button=(tree,value)=>{const result=nodes(tree).find(node=>node.props?.label===value);assert.ok(result,'Missing '+value);return result;};
 const copy=tree=>nodes(tree).filter(node=>node.type==='text').map(node=>node.props.children).flat().join(' ');
-function fixture({native=false,enabled=true,capabilities=true,readNames}={}) {
+function fixture({native=false,enabled=true,capabilities=true,readNames,clipboard}={}) {
   const h=lifecycleHooks(),calls=[],events=new Set();let serverInstructions={text:'Original saved instructions',revision:1},serverNames=names({enabled}),mutateHandler,foreground=true,contactReads=0;
   const api=apiFixture(()=>assert.fail('No network'));
-  const app={palette:{},acceptedScope:scope(),discovery:{capabilities:capabilities?{ownerInstructions:true,contactBookNames:true}:{}},snapshot:{...snapshot(scope()),conversations:[chat()]},status:'online',
-    client:{request:async(route,schema)=>{calls.push({route,read:true});return schema.parse(route==='/v1/owner-instructions'?serverInstructions:serverNames);}},
+  const app={palette:{},acceptedScope:scope(),discovery:{label:'Synthetic WhatsApp profile',capabilities:capabilities?{ownerInstructions:true,contactBookNames:true}:{}},snapshot:{...snapshot(scope()),conversations:[chat()]},status:'online',
+    client:{request:async(route,schema)=>{calls.push({route,read:true});return schema.parse(route.startsWith('/v1/owner-instructions')?serverInstructions:serverNames);}},
     mutate:async(route,schema,payload)=>{calls.push({route,payload});return schema.parse(await mutateHandler(route,payload));}};
   mutateHandler=async(route,payload)=>route==='/v1/owner-instructions'?{text:payload.text,revision:payload.expectedRevision+1}:route.endsWith('/import')?{settings:names({revision:payload.expectedRevision+1,lastPhoneSyncAt:10,lastPhoneImportRequestId:payload.requestId})}:names({enabled:payload.enabled,revision:payload.expectedRevision+1});
-  const component=load('components/release-settings.tsx',{react:h.react,'react-native':{Text:'text',TextInput:'input',View:'view',AppState:{addEventListener:(_name,fn)=>{events.add(fn);return{remove:()=>events.delete(fn)};}}},
+  const component=load('components/release-settings.tsx',{react:h.react,'react-native':{Text:'text',TextInput:'input',Pressable:'pressable',View:'view',Clipboard:native ? clipboard : undefined,AppState:{addEventListener:(_name,fn)=>{events.add(fn);return{remove:()=>events.delete(fn)};}}},
     '@replybot/core/api':core,'../lib/app-state':{useApp:()=>app},'../lib/api':api,'../lib/foreground':{isForeground:()=>foreground},
     '../lib/phone-contacts':{canReadPhoneContacts:native,readMatchedNames:async(...args)=>{contactReads++;return readNames?readNames(...args):[{conversationId:chat().id,name:'Invented name'}];}},
-    '../lib/uuid':{randomUUID:(()=>{let serial=0;return()=> 'settings-request-'+(++serial);})()},'../lib/theme':{fonts:{}},'./ui':{Button:'button'}},{});
+    '../lib/uuid':{randomUUID:(()=>{let serial=0;return()=> 'settings-request-'+(++serial);})()},'../lib/theme':{fonts:{}},'./ui':{Button:'button'}},{navigator:{clipboard},process:{env:{EXPO_OS:native?'android':'web'}}});
   const render=()=>h.commit(component.ReleaseSettings);
   return{h,app,calls,api,render,async ready(){render();await settle();return render();},
     respond:fn=>{mutateHandler=fn;},serverInstructions:value=>{serverInstructions=value;},serverNames:value=>{serverNames=value;},
@@ -29,24 +29,56 @@ function fixture({native=false,enabled=true,capabilities=true,readNames}={}) {
 }
 test('owner instructions use explicit revisioned save/reset; response alone proves saved and newer edits survive',async()=>{
   const f=fixture(),pending=deferred();let tree=await f.ready();assert.equal(f.calls.filter(c=>c.payload).length,0);
-  const editor=()=>label(f.render(),'About me and reply instructions');editor().props.onChangeText('Owner punctuation \u2014 unchanged');
-  f.respond(()=>pending.promise);button(f.render(),'Save instructions').props.onPress();tree=f.render();assert.match(copy(tree),/Saving instructions/);assert.doesNotMatch(copy(tree),/Instructions saved\./);
+  const editor=()=>label(f.render(),'Writing Profile editor');editor().props.onChangeText('Owner punctuation \u2014 unchanged');
+  f.respond(()=>pending.promise);button(f.render(),'Save profile').props.onPress();tree=f.render();assert.equal(button(tree,'Saving profile…').props.disabled,true);assert.doesNotMatch(copy(tree),/Writing profile saved\./);
   editor().props.onChangeText('Newer unsaved owner text');pending.resolve({text:'Owner punctuation \u2014 unchanged',revision:2});await settle();
   assert.equal(editor().props.value,'Newer unsaved owner text');assert.match(copy(f.render()),/newer edits are not saved/);
   assert.equal(f.calls.find(c=>c.payload).payload.text,'Owner punctuation \u2014 unchanged');
-  f.respond(async(_route,payload)=>({text:payload.text,revision:3}));editor().props.onChangeText('');button(f.render(),'Save instructions').props.onPress();await settle();
-  assert.equal(f.calls.filter(c=>c.payload).at(-1).payload.expectedRevision,2);assert.equal(f.calls.filter(c=>c.payload).at(-1).payload.text,'');assert.match(copy(f.render()),/Instructions saved/);f.h.unmount();
+  f.respond(async(_route,payload)=>({text:payload.text,revision:3}));editor().props.onChangeText('');button(f.render(),'Save profile').props.onPress();await settle();
+  assert.equal(f.calls.filter(c=>c.payload).at(-1).payload.expectedRevision,2);assert.equal(f.calls.filter(c=>c.payload).at(-1).payload.text,'');assert.match(copy(f.render()),/Writing profile saved/);f.h.unmount();
 });
 test('instruction byte/code point/control bounds reject without silent truncation; CAS conflict keeps unsaved text and offers explicit reload',async()=>{
   const f=fixture();await f.ready();
   for(const text of ['a'.repeat(12001),'界'.repeat(8001),'bad\u0001control']){
-    label(f.render(),'About me and reply instructions').props.onChangeText(text);button(f.render(),'Save instructions').props.onPress();await settle();
-    assert.equal(f.calls.filter(c=>c.payload).length,0);assert.equal(label(f.render(),'About me and reply instructions').props.value,text);
+    label(f.render(),'Writing Profile editor').props.onChangeText(text);button(f.render(),'Save profile').props.onPress();await settle();
+    assert.equal(f.calls.filter(c=>c.payload).length,0);assert.equal(label(f.render(),'Writing Profile editor').props.value,text);
   }
-  label(f.render(),'About me and reply instructions').props.onChangeText('Keep my unsaved edits');
-  f.respond(async()=>{throw new f.api.ApiError('owner_instructions_changed');});button(f.render(),'Save instructions').props.onPress();await settle();
-  assert.match(copy(f.render()),/Your edits are kept/);assert.equal(label(f.render(),'About me and reply instructions').props.value,'Keep my unsaved edits');
-  f.serverInstructions({text:'Other client saved text',revision:2});button(f.render(),'Reload saved instructions').props.onPress();await settle();assert.equal(label(f.render(),'About me and reply instructions').props.value,'Other client saved text');f.h.unmount();
+  label(f.render(),'Writing Profile editor').props.onChangeText('Keep my unsaved edits');
+  f.respond(async()=>{throw new f.api.ApiError('owner_instructions_changed');});button(f.render(),'Save profile').props.onPress();await settle();
+  const warning=nodes(f.render()).find(n=>n.type==='view' && n.props.children?.[0]?.props?.accessibilityLiveRegion==='polite');
+  assert.match(copy(warning),/Your edits are kept/);assert.equal(label(f.render(),'Writing Profile editor').props.value,'Keep my unsaved edits');
+  const blocked=button(f.render(),'Save profile');assert.equal(blocked.props.disabled,true);blocked.props.onPress();
+  assert.equal(f.calls.filter(c=>c.payload).length,1);
+  f.serverInstructions({text:'Other client saved text',revision:2});button(warning,'Reload saved profile').props.onPress();await settle();
+  assert.equal(label(f.render(),'Writing Profile editor').props.value,'Other client saved text');assert.equal(button(f.render(),'Save profile').props.disabled,false);f.h.unmount();
+});
+test('writing profile overflow keeps clear local and reload explicit',async()=>{
+  const f=fixture(),tree=await f.ready(),more='More writing profile actions';
+  assert.match(copy(tree),/WhatsApp profile:\s+Synthetic WhatsApp profile/);
+  assert.equal(label(tree,more).props.accessibilityState.expanded,false);
+  assert.equal(nodes(tree).some(n=>['Clear editor','Reload saved profile'].includes(n.props?.label)),false);
+  label(tree,more).props.onPress();assert.equal(label(f.render(),more).props.accessibilityState.expanded,true);
+  button(f.render(),'Clear editor').props.onPress();
+  assert.equal(label(f.render(),'Writing Profile editor').props.value,'');assert.equal(f.calls.length,2);
+  label(f.render(),more).props.onPress();button(f.render(),'Reload saved profile').props.onPress();await settle();
+  assert.equal(label(f.render(),'Writing Profile editor').props.value,'Original saved instructions');assert.equal(f.calls.filter(c=>c.read).length,3);f.h.unmount();
+});
+test('extraction prompt is fetched on demand and copied on web and Android, or offered for manual copy',async()=>{
+  for(const mode of ['web','android','blocked','missing']){
+    const copied=[],prompt='Synthetic extraction prompt',write=text=>{copied.push(text);};
+    const clipboard=mode==='blocked'?{writeText:async()=>{throw new Error('Clipboard blocked');}}:mode==='missing'?undefined:{writeText:write,setString:write};
+    const f=fixture({native:mode==='android',clipboard});await f.ready();
+    f.serverInstructions({text:'Server text not to copy or load',revision:2,extractionPrompt:prompt});
+    assert.equal(f.calls.some(c=>c.route.includes('extractionPrompt')),false);
+    button(f.render(),'Copy extraction prompt').props.onPress();await settle();
+    assert.deepEqual(f.calls.at(-1),{route:'/v1/owner-instructions?extractionPrompt=1',read:true});
+    const tree=f.render();assert.equal(label(tree,'Writing Profile editor').props.value,'Original saved instructions');
+    if(mode==='blocked' || mode==='missing'){
+      assert.deepEqual(copied,[]);assert.match(copy(tree),/Clipboard unavailable/);
+      assert.ok(nodes(tree).some(n=>n.type==='text' && n.props.selectable && n.props.children===prompt));
+    }else{assert.deepEqual(copied,[prompt]);assert.match(copy(tree),/Extraction prompt copied/);}
+    f.h.unmount();
+  }
 });
 test('missing capabilities disable extension controls; browser never reads native contacts; offline settings cannot claim synchronization',async()=>{
   const unsupported=fixture({capabilities:false});const tree=await unsupported.ready();assert.equal(unsupported.calls.length,0);assert.match(copy(tree),/unavailable/);assert.equal(nodes(tree).filter(n=>n.type==='input').length,0);unsupported.h.unmount();
@@ -81,10 +113,10 @@ test('denied permission and revision conflict leave earlier sync visible without
   const f=fixture({native:true});await f.ready();f.respond(async()=>{throw new f.api.ApiError('contact_names_changed');});button(f.render(),'Sync matched names').props.onPress();await settle();assert.match(copy(f.render()),/Reload and choose Sync matched names again explicitly/);assert.equal(f.calls.filter(c=>c.payload).length,1);f.h.unmount();
 });
 test('profile unmount drops unsaved instructions and ignores late save, with no cross-profile editor storage',async()=>{
-  const f=fixture(),ack=deferred();await f.ready();label(f.render(),'About me and reply instructions').props.onChangeText('Profile A unsaved private preferences');
-  f.respond(()=>ack.promise);button(f.render(),'Save instructions').props.onPress();f.h.unmount();
+  const f=fixture(),ack=deferred();await f.ready();label(f.render(),'Writing Profile editor').props.onChangeText('Profile A unsaved private preferences');
+  f.respond(()=>ack.promise);button(f.render(),'Save profile').props.onPress();f.h.unmount();
   const next=fixture();next.serverInstructions({text:'Profile B instructions',revision:0});await next.ready();ack.resolve({text:'Profile A unsaved private preferences',revision:2});await settle();
-  assert.equal(label(next.render(),'About me and reply instructions').props.value,'Profile B instructions');next.h.unmount();
+  assert.equal(label(next.render(),'Writing Profile editor').props.value,'Profile B instructions');next.h.unmount();
 });
 test('international matching is exact, ignores saved WhatsApp/group/LID/other-account chats and rejects conflicting names',async()=>{
   const targets=[chat(),chat('15550001002'),chat('15550001003',{nameSource:'wa_saved'}),chat('15550001004',{kind:'group'}),chat('15550001005',{contactId:'15550001005@lid'}),chat('15550001006',{accountId:'another'})];

@@ -105,6 +105,43 @@ confirming the service port is vacant. Headless mode can also recover an old emp
 lock. A live or unverified holder still blocks startup. Use SIGTERM for a graceful
 stop; an unexpected backend exit returns failure so systemd can restart it.
 
+The web and mobile clients validate a new service address before disconnecting
+the current account. Session and snapshot refreshes retry HTTP 408, 502, 503
+and 504 responses up to twice, even when a proxy returns a JSON error.
+These retries never resend messages or repeat other actions.
+If a chat history request loses its connection, the open chat tries again on
+the next successful inbox refresh even when the last message is unchanged.
+On desktop, the X in the chat header returns to the inbox during loading or
+after the conversation opens.
+
+### Planned HTTPS access at `otherme.jstarstudios.com`
+
+Keep Tailscale Serve running throughout rollout. Both routes should reach the
+same headless process at `127.0.0.1:3210`. Keep the existing systemd restart
+policy and leave port 3210 closed on public interfaces.
+
+1. Before opening public access, test failed-auth rate limits at the proxy and
+   require a separate revocable credential per device. The current shared owner
+   token cannot revoke a lost phone independently. Implement and verify that
+   change first. Preserve the app's Authorization header and profile checks.
+   Avoid logging chat paths, request bodies or credentials.
+2. Add `https://otherme.jstarstudios.com` to `OTHERME_ALLOWED_ORIGINS` alongside
+   the existing Tailscale origin. Verify headless mode rejects local provisioning.
+   Schedule the service restart when no sends are pending.
+3. Point the subdomain's A record at the verified VPS public IPv4 address. Add
+   AAAA only if public IPv6 works. Bind [Caddy](https://caddyserver.com/docs/automatic-https)
+   to the public interfaces on ports 80 and 443 so it leaves Tailscale's listeners
+   alone. Redirect HTTP to HTTPS. [Proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)
+   the web app and API to loopback, deny public access to `/v1/local-provision`
+   and `/v1/launcher`, and keep API responses out of shared caches.
+4. With Tailscale off, verify certificate trust and that anonymous session and
+   snapshot requests return 401. Connect a browser and phone with separate
+   credentials. Check chat loading, media, reconnect and receipt updates with
+   a test account. Compare session, snapshot and history timings on both routes.
+5. For rollback, disable the public proxy route first, remove the public DNS
+   record and origin, and reconnect through the saved Tailscale address.
+   Verify the private route still works before ending the maintenance window.
+
 ## Batch 1 selected UI source evidence
 
 The selected charcoal/blue and light layouts now cover Chats, Conversation,

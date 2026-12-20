@@ -112,13 +112,16 @@ export class ApiClient {
       const response = await wait(fetch(this.baseUrl.replace(/\/$/,'')+path,{...init,signal:abort.signal}));
       check();
       if (!response.ok) {
-        const upgradeRequired = response.status === 426 || (path.split('?')[0] === '/v1/session' && response.status === 404);
+        const endpoint = path.replace(/\?.*$/, '');
+        const upgradeRequired = response.status === 426 || (endpoint === '/v1/session' && response.status === 404);
         let code = upgradeRequired ? 'client_upgrade_required' : 'service_error';
         const parsed = Failure.safeParse(await wait(response.json().catch(()=>null)));
         check();
         if (parsed.success && !upgradeRequired) code = parsed.data.error;
         // A proxy error page is not an authoritative rejection from Otherme.
-        const gatewayFailure = !parsed.success && [408, 502, 503, 504].includes(response.status);
+        const refreshRead = readOnly && (endpoint === '/v1/session' || endpoint === '/v1/snapshot'
+          || endpoint.endsWith('/history') || endpoint.endsWith('/history-page'));
+        const gatewayFailure = (refreshRead || !parsed.success) && [408, 502, 503, 504].includes(response.status);
         if (gatewayFailure || readOnly && (response.status === 429 || code === 'service_stopping')) throw interrupted();
         const error = new ApiError(code);
         if (code === 'profile_scope_changed' || code === 'profile_transition_in_progress' || code === 'client_upgrade_required') {

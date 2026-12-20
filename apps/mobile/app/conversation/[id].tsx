@@ -19,7 +19,7 @@ import { DesktopReactions, type ReactionAnchor } from '../../components/desktop-
 import { PauseControls } from '../../components/pause-controls';
 import { PermissionSheet } from '../../components/permission-sheet';
 import { useApp } from '../../lib/app-state';
-import { ApiError } from '../../lib/api';
+import { ApiError, ReadError } from '../../lib/api';
 import { intentVisible, type PendingIntent } from '../../lib/pending-intents';
 import { releaseMedia, releaseImage } from '../../lib/media-lease';
 import { OutgoingStatus } from '../../components/outgoing-status';
@@ -269,7 +269,16 @@ export default function ConversationScreen() {
   const [readyVersion, setReadyVersion] = useState<string | null>(null);
   const historyVersion=group?.revision ?? snapshot?.historyVersions[id] ?? 0;
   const version = JSON.stringify([id,draftId,historyVersion,last?.id,last?.text,last?.reaction,last?.media?.access]);
+  const retryHistory = useRef(false);
+  const [historyAttempt, setHistoryAttempt] = useState(0);
   useEffect(() => {
+    if (retryHistory.current && focused && foreground && status==='online' && !paging) {
+      retryHistory.current=false;
+      setHistoryAttempt(attempt=>attempt+1);
+    }
+  }, [snapshot, focused, foreground, status, paging]);
+  useEffect(() => {
+    retryHistory.current=false;
     if (!id || status !== 'online' || paging || loadedVersion.current===version && history.get(id) && !history.get(id)?.stale) return;
     let active = true;
     const previous = pendingHistory.current;
@@ -285,13 +294,17 @@ export default function ConversationScreen() {
       const request = selectedDraft && pendingLocation.current?.source===selectedDraft.triggerMessageId && !currentPage?.messages.some(message=>message.id===selectedDraft.triggerMessageId)
         && discovery?.capabilities?.historyPaging ? history.around(id,selectedDraft.triggerMessageId)
         : followTail && currentPage && discovery?.capabilities?.historyPaging && typeof history.latest==='function' ? history.latest(id)
-        : history.load(id, loadedVersion.current !== version);
+        : history.load(id, loadedVersion.current !== version || !!currentPage?.stale);
       pendingHistory.current = { history, version, request };
       await request;
       if (active) { loadedVersion.current = version; setReadyVersion(version); setHistoryError(null); }
-    })().catch(e => { if (active) { setHistoryError(e instanceof Error ? e.message : 'Could not load messages.'); } });
+    })().catch(e => {
+      if (!active) return;
+      retryHistory.current = e instanceof ReadError;
+      setHistoryError(e instanceof Error ? e.message : 'Could not load messages.');
+    });
     return () => { active = false; };
-  }, [id, history, version, status, paging]);
+  }, [id, history, version, status, paging, historyAttempt]);
   useEffect(()=>{
     if(!draftReady||status!=='online'||!id||readOnly)return;
     const hasText=occupied;
@@ -637,11 +650,15 @@ export default function ConversationScreen() {
       {isDesktopWeb && c && <Button compact colors={palette} secondary label={c.mode==='never_reply' || c.excluded || c.kind!=='direct' ? 'AI off'
         : c.mode==='auto_reply' ? 'Auto-reply' : c.mode==='draft_only' ? 'Draft only' : 'Default draft'} onPress={()=>changePermissions(true)}/>}
       {isDesktopWeb && showControls && <PauseControls conversation={c} menuOnly={!!c.pause?.handover} onDialogVisibilityChange={pauseDialogVisibility}/>}
+      {isDesktopWeb && <Pressable accessibilityRole="button" accessibilityLabel="Close chat" onPress={() => router.dismissTo('/(tabs)')}
+        style={{width:40,height:40,alignItems:'center',justifyContent:'center'}}>
+        <X color={palette.text} size={20}/>
+      </Pressable>}
       {!isDesktopWeb && c && <Pressable accessibilityRole="button" accessibilityLabel="Contact permissions" onPress={() => changePermissions(true)}
         style={{ width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' }}><SlidersHorizontal color={palette.muted} size={20}/></Pressable>}
     </View>
   </View>;
-  if (!c) return <Page header={header} bottomInset><Text style={{ color: palette.muted, fontFamily: fonts.regular }}>Conversation unavailable. Connect to the service first.</Text></Page>;
+  if (!c) return <Page header={header} bottomInset><Text style={{ color: palette.muted, fontFamily: fonts.regular }}>{status==='connecting' ? 'Loading conversation…' : 'Conversation unavailable. Connect to the service first.'}</Text></Page>;
   const attachmentPicker = <AttachmentPicker key={'attachments:'+id} desktop={isDesktopWeb} colors={palette}
     audioDisabled={!!text.trim() || !!attachment} onPickAudio={()=>voice.current?.pickAudio()}
     disabled={!!viewer || readOnly || busy || !!audioClip || !draftReady || status!=='online'} onPick={image=>{

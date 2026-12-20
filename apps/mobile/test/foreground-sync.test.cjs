@@ -64,6 +64,40 @@ test('transport read retries stop at three; authentication is not retried',async
   await f.render().refresh();assert.equal(f.render().error,null);assert.equal(f.render().pcStatus,'authenticated');
 });
 
+test('an invalid replacement address leaves the current connection usable',async()=>{
+  const f=providerFixture(),connected=await f.connect(),before=f.calls.length;
+  for(const url of ['bad address','ftp://synthetic.local','https://synthetic.local?demo','https://synthetic.local/#chat']) {
+    await f.render().connect(url,'new-token');
+    assert.match(f.render().error,/HTTP or HTTPS/);
+    assert.equal(f.render().snapshot,connected.snapshot);
+    assert.equal(f.render().hasSavedCredential,true);
+  }
+  assert.equal(f.calls.length,before);
+  await f.render().refresh();
+  assert.equal(f.calls.at(-1).headers.Authorization,'Bearer synthetic-token');
+  assert.equal(f.render().status,'online');
+});
+
+test('JSON gateway errors on legacy and paged history are retryable read failures',async()=>{
+  const {ApiClient,ReadError}=apiFixture(async()=>json({error:'Bad Gateway'},502));
+  const client=new ApiClient('https://synthetic.local','synthetic-token',scope());
+  for(const endpoint of ['history','history-page?limit=50']) {
+    await assert.rejects(client.request('/v1/conversations/chat/'+endpoint,z.unknown()),ReadError);
+  }
+});
+
+test('session and snapshot reads recover when a gateway returns JSON errors',async()=>{
+  const f=providerFixture(),a=scope();await f.connect(a);
+  let reads=0;
+  f.respond(async({path})=>{
+    if(++reads===1 || reads===3)return json({error:'Bad Gateway'},502);
+    return json(path==='/v1/session'?descriptor(a):snapshot(a,5));
+  });
+  await f.render().refresh();
+  assert.equal(f.render().snapshot.conversations[0].workflowVersion,5);
+  assert.equal(f.render().snapshotFresh,true);
+});
+
 test('a proxy outage marks cached data stale, recovers on read retry and never replays mutations',async()=>{
   const f=providerFixture(),a=scope();await f.connect(a);
   let snapshotReads=0;

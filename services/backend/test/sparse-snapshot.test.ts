@@ -60,7 +60,10 @@ test('large snapshot benchmark covers permitted hours, JSON serialization and gz
   const app = createApp({ store, accountId, token: 'synthetic', seed: false, now: () => now });
   const poll = (encoding: string) => app.inject({ url: '/v1/snapshot', headers: { authorization: 'Bearer synthetic', 'accept-encoding': encoding } });
   try {
+    const hourFormats = t.mock.getter(Intl.DateTimeFormat.prototype, 'format');
     assert.equal((await poll('gzip')).statusCode, 200, 'warm synthetic snapshot');
+    assert.equal(hourFormats.mock.callCount(), 1, 'one timezone conversion for 3437 contacts at the same instant');
+    hourFormats.mock.restore();
     const start = performance.now();
     const plain = await poll('gzip;q=0');
     const elapsedPlain = performance.now() - start;

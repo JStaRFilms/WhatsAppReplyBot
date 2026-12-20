@@ -328,6 +328,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const connect = async (url: string, enteredToken?: string) => {
     const previous=credentials.current;
     const normalized=url.trim().replace(/\/$/,'');
+    if (/[?#]/.test(normalized) || !z.url({protocol:/^https?$/}).safeParse(normalized).success) {
+      setError('Use an HTTP or HTTPS service address without a query or fragment.');
+      return;
+    }
     if(!enteredToken?.trim() && previous?.url===normalized) {
       setStatus('connecting');setPcStatus('connecting');pollBudget.current=30;setPolling(true);
       await startRead();return;
@@ -339,8 +343,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     replaceBinding(null);highRevision.current=-1;latestDiscovery.current=null;setDiscovery(null);setOperation(null);
     setStatus('connecting');setPcStatus('connecting');setError(null);setReadError(null);setProfileNotice(null);setProfileBusy(false);setPolling(false);
     try {
-      const parsedUrl=new URL(normalized);
-      if (!['http:','https:'].includes(parsedUrl.protocol)) throw new Error('Use an HTTP or HTTPS service address.');
       const secret=enteredToken?.trim() || await ApiClient.provision(normalized);
       if (connectionEpoch.current !== epoch) return;
       credentials.current={url:normalized,token:secret};setBaseUrl(normalized);

@@ -21,8 +21,11 @@ test('history, unknown sources and manual control cannot trigger automatic work'
 });
 test('overnight hours respect timezone and invalid zones fail closed', () => {
   const c = { ...chat(), hours: { timezone: 'UTC', start: 22, end: 6 } };
-  assert.equal(inPermittedHours(c, Date.UTC(2026, 9, 14, 23)), true);
-  assert.equal(inPermittedHours(c, Date.UTC(2026, 9, 14, 12)), false);
+  const at = Date.UTC(2026, 9, 14, 23);
+  assert.equal(inPermittedHours(c, at), true);
+  assert.equal(inPermittedHours({ ...c, hours: { ...c.hours, start: 9, end: 17 } }, at), false);
+  assert.equal(inPermittedHours({ ...c, hours: { ...c.hours, timezone: 'America/New_York' } }, at), false);
+  assert.equal(inPermittedHours(c, Date.UTC(2026, 9, 15, 6)), false);
   assert.equal(inPermittedHours({ ...c, hours: { ...c.hours, timezone: 'bad-zone' } }, 100), false);
 });
 test('context isolates contacts/accounts and learns only verified owner examples', () => {

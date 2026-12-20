@@ -10,7 +10,7 @@ The existing Android/browser client discovers the current profile, accepts it ex
 
 History/contact/message batches yield real I/O after32 items or8ms at an item boundary and recheck socket/generation/stop/seal ownership. Small history windows use the existing message_paging index.
 
-Snapshot assembly creates a synchronous request-local HistoryRead from bulk conversation, alias, revision and populated-history reads. It reuses group membership/latest rows and reads physical outboxes once for effective-policy listing. The object is discarded before any write or await. Standalone mutation/source checks remain fresh. There is no persistent or cross-request authority cache.
+Snapshot assembly creates a synchronous request-local HistoryRead from bulk conversation, alias, revision and populated-history reads. It reuses group membership/latest rows and reads physical outboxes once for effective-policy listing. The object is discarded before any write or await. Hours checks reuse the last exact timestamp-to-local-hour conversion per timezone. Each conversation's schedule is still evaluated independently. Standalone mutation/source checks remain fresh. There is no persistent or cross-request authority cache.
 
 ## Data flow
 

@@ -7,7 +7,7 @@ const settle=()=>new Promise(resolve=>setImmediate(resolve));
 const api=apiFixture(()=>assert.fail('No external transport'));
 const {groupMessageReactions}=load('lib/message-reactions.ts');
 const message=(id='source',extra={})=>({id,accountId:scope().accountId,conversationId:'chat',transportId:'wa-'+id,direction:'inbound',authorship:'contact_written',source:'live',occurredAt:100,text:'Synthetic source',quotedMessageId:null,statusReply:false,statusContext:null,media:null,reaction:null,...extra});
-function fixture(rows=[message()]){
+function fixture(rows=[message()],width=390){
   const activity={foreground:true,blur:undefined};
   const h=hooks(),read=deferred(),mutation=deferred(),calls=[],errors=[],storage=memoryStorage();let cached={messages:rows,hasNewer:false},serial=0;
   const client={baseUrl:'http://synthetic.invalid',scope:scope(),assertActive(){},request:async(path,schema,body)=>{calls.push({path,body});return schema.parse(await mutation.promise);}};
@@ -18,7 +18,7 @@ function fixture(rows=[message()]){
   const app={snapshot:{accountId:scope().accountId,conversations:[{id:'chat',accountId:scope().accountId,kind:'direct',mode:'draft_only',control:'manual',name:'Synthetic'}],lastMessages:[rows.at(-1)],historyVersions:{chat:1},drafts:[],outbox:[]},palette:{},history,intents,client,status:'online',discovery:{capabilities:{historyPaging:true}},composer:async()=>{},reportError:error=>errors.push(error),mediaCache:{setViewerOpen(){},revalidate:async()=>{}},clock:{now:()=>Date.now()}};
   const component=load('app/conversation/[id].tsx',{
     react:h.react,'react-native':{View:'view',Text:'text',Pressable:'pressable',TextInput:'input',ScrollView:'scroll',Modal:'modal',ActivityIndicator:'spinner'},
-    'expo-router':{useLocalSearchParams:()=>({id:'chat'}),useFocusEffect:fn=>h.react.useEffect(()=>{const cleanup=fn();activity.blur=cleanup;return cleanup;},[]),useRouter:()=>({})},'lucide-react-native':{},'expo-image':{Image:'image'},
+    'expo-router':{useLocalSearchParams:()=>({id:'chat'}),useFocusEffect:fn=>h.react.useEffect(()=>{const cleanup=fn();activity.blur=cleanup;return cleanup;},[]),useRouter:()=>({dismissTo:route=>calls.push({route})})},'lucide-react-native':{},'expo-image':{Image:'image'},
     '../../lib/uuid':{randomUUID:()=> 'composer-'+(++serial)},'@replybot/core/contracts':contracts,
     '../../components/voice-composer':{VoiceComposer:'voice'},'../../components/attachment-picker':{AttachmentPicker:'attachments'},'../../components/ui':{Page:'page',Button:'button'},
     '../../components/avatar':{Avatar:'avatar'},'../../components/chat-badge':{ChatBadge:'badge'},'../../components/media-viewer':{MediaViewer:'viewer'},'../../components/message-bubble':{MessageBubble:'bubble'},
@@ -27,12 +27,36 @@ function fixture(rows=[message()]){
     '../../components/outgoing-status':{OutgoingStatus:'status',OutboxStatus:'outbox-status'},'../../lib/local-drafts':{useLocalDraftIds:()=>[],useLocalDraft:()=>({text:'',setText(){},ready:true})},
     '../../lib/theme':{fonts:{}},'../../lib/history-cache':{},'../../lib/conversation-scroll':{useConversationScroll:()=>scrolling},
     '../../lib/composer-focus':{useComposerFocus:()=>({input:{current:null},focus(){},clear(){}})},'../../lib/foreground':{isForeground:()=>activity.foreground,useForeground:()=>activity.foreground},
-  },{setTimeout,clearTimeout,requestAnimationFrame:fn=>fn()});
+  },{window:{innerWidth:width,addEventListener(){},removeEventListener(){}},setTimeout,clearTimeout,requestAnimationFrame:fn=>fn()});
   return{h,app,intents,storage,read,mutation,calls,errors,scrolling,activity,render:()=>h.render(component.default),cache:value=>{cached=value;}};
 }
 const outgoing=tree=>nodes(tree).filter(n=>n.props?.accessibilityLabel==='Pending outgoing message');
 const bubble=tree=>nodes(tree).find(n=>n.type==='bubble');
 const allText=tree=>nodes(tree).filter(n=>n.type==='text').map(n=>n.props.children).filter(v=>typeof v==='string');
+test('desktop can close an open or still connecting chat and return to Chats',()=>{
+  const f=fixture(undefined,1280);
+  label(f.render().props.header,'Close chat').props.onPress();
+  assert.equal(f.calls.at(-1).route,'/(tabs)');
+  f.app.snapshot=null;f.app.status='connecting';
+  const page=f.render();
+  label(page.props.header,'Close chat').props.onPress();
+  assert.equal(f.calls.at(-1).route,'/(tabs)');
+  assert.ok(allText(page).includes('Loading conversation…'));
+});
+test('a fresh snapshot retries a failed history read even when the version is unchanged',async()=>{
+  const f=fixture();let reads=0;
+  f.app.history.load=async()=>{if(++reads===1)throw new api.ReadError('History interrupted');};
+  const render=async()=>{f.render();f.h.flush();await settle();};
+  await render();await render();
+  assert.equal(reads,1);
+  f.app.snapshot={...f.app.snapshot};
+  await render();await render();
+  assert.equal(reads,2);
+  assert.ok(!allText(f.render()).includes('History interrupted'));
+  f.app.snapshot={...f.app.snapshot};
+  await render();await render();
+  assert.equal(reads,2);
+});
 test('ui61 actual voice caller distinguishes route blur even while a picker has backgrounded the app',()=>{
   const f=fixture();f.render();f.h.flush();f.activity.foreground=false;
   let voice=nodes(f.render()).find(node=>node.type==='voice');assert.equal(voice.props.active,false);assert.equal(voice.props.inactiveReason,'background');

@@ -1,13 +1,17 @@
 import { z } from 'zod';
 import { randomUUID } from './uuid';
 import { Conversation, Draft, Outbox, Message, ImageUpload, AudioUpload, TranscriptRetry } from '@replybot/core/contracts';
-import { ProfileScope, ProfileOperation, SessionDiscovery, MediaSource, DismissAllDraftsResult, MessageMutationResult, type MediaVariant } from '@replybot/core/api';
+import { ProfileScope, ProfileOperation, SessionDiscovery, HistoryPage, MessageSearchInput, MessageSearchPage, MessageSearchSource, MediaSource, DismissAllDraftsResult, MessageMutationResult, type MediaVariant } from '@replybot/core/api';
 export const PauseResult = z.object({ acknowledged: z.literal(true), conversation: Conversation });
 export const DecisionResult = z.object({ draft: Draft.nullable().optional(), outbox: Outbox.nullable().optional(), simulated: z.boolean().optional() });
 export const SendResult = z.object({ simulated: z.boolean(), outbox: Outbox });
 export const Messages = z.array(Message);
 export const History=z.object({messages:Messages,watermark:z.number().int().nonnegative()});
 export type History=z.infer<typeof History>;
+const searchPath = '/v1/message-search';
+const openSearchPath = '/v1/message-search/open';
+const searchErrors = new Set(['profile_scope_changed','profile_transition_in_progress','client_upgrade_required',
+  'owner_auth_required','message_not_found','invalid_search_cursor','search_source_changed','invalid_search_input']);
 const Failure = z.object({ error: z.string() });
 const labels: Record<string, string> = {
   composer_has_text: 'Send or clear your draft first.',
@@ -41,6 +45,10 @@ const labels: Record<string, string> = {
   profile_transition_in_progress: 'An account change is still in progress. No action was retried.',
   launcher_restart_required: 'Start the service with the Otherme launcher before changing accounts.',
   profile_busy: 'A send is still in progress. Wait for its outcome before changing accounts.',
+  invalid_search_input: 'Check your search and try again.',
+  invalid_search_cursor: 'Search results changed. Search again.',
+  search_source_changed: 'This message changed or is no longer available.',
+  search_unavailable: 'Message search is unavailable. Try again later.',
   message_not_found: 'That message is no longer available.',
   invalid_message_target: 'Only your own non-deleted text messages can be edited, and only your own messages can be deleted.',
   whatsapp_message_key_unavailable: 'This message does not have a stored WhatsApp key for editing or deleting.',
@@ -114,7 +122,8 @@ export class ApiClient {
     const cancel = () => abort.abort();
     init.signal?.addEventListener('abort',cancel,{once:true});
     if(init.signal?.aborted) abort.abort();
-    const readOnly = init.method === undefined || init.method === 'GET';
+    const searchRead = init.method === 'POST' && (path === searchPath || path === openSearchPath);
+    const readOnly = init.method === undefined || init.method === 'GET' || searchRead;
     this.requests.set(abort,readOnly);
     const timeout = setTimeout(()=>abort.abort(),path.endsWith('/transcript-retry') && init.method==='POST' ? 100000 : expectedVersion ? 45000 : path === '/v1/snapshot' ? 20000 : 10000);
     const interrupted = () => readOnly
@@ -143,10 +152,11 @@ export class ApiClient {
         check();
         if (parsed.success && !upgradeRequired) code = parsed.data.error;
         // A proxy error page is not an authoritative rejection from Otherme.
-        const refreshRead = readOnly && (endpoint === '/v1/session' || endpoint === '/v1/snapshot'
+        const refreshRead = readOnly && (searchRead || endpoint === '/v1/session' || endpoint === '/v1/snapshot'
           || endpoint.endsWith('/history') || endpoint.endsWith('/history-page'));
         const gatewayFailure = (refreshRead || !parsed.success) && [408, 502, 503, 504].includes(response.status);
         if (gatewayFailure || readOnly && (response.status === 429 || code === 'service_stopping')) throw interrupted();
+        if (searchRead && !searchErrors.has(code)) code = 'search_unavailable';
         const error = new ApiError(code);
         if (code === 'profile_scope_changed' || code === 'profile_transition_in_progress' || code === 'client_upgrade_required') {
           this.invalidScope?.(error);this.revoke();
@@ -204,8 +214,28 @@ export class ApiClient {
       throw error;
     }
   }
+  private async searchRead<T>(path: typeof searchPath | typeof openSearchPath, input: MessageSearchInput | MessageSearchSource,
+    schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+    this.requireScope();
+    const body = (path === searchPath ? MessageSearchInput : MessageSearchSource).safeParse(input);
+    if (!body.success) throw new ApiError('invalid_search_input');
+    if (signal?.aborted) throw new ReadError(labels.search_unavailable);
+    const result = await this.fetchResponse(path,{
+      method:'POST', headers:this.headers('application/json'), body:JSON.stringify(body.data), signal, redirect:'error',
+    },'json');
+    this.assertActive();
+    const parsed = schema.safeParse(result);
+    if (!parsed.success || signal?.aborted) throw new ReadError(labels.search_unavailable);
+    return parsed.data;
+  }
+  searchMessages(input: MessageSearchInput, signal?: AbortSignal): Promise<MessageSearchPage> {
+    return this.searchRead(searchPath,input,MessageSearchPage,signal);
+  }
+  openSearchSource(source: MessageSearchSource, signal?: AbortSignal): Promise<HistoryPage> {
+    return this.searchRead(openSearchPath,source,HistoryPage,signal);
+  }
   async session(signal?: AbortSignal): Promise<SessionDiscovery> {
-    const result = await this.fetchResponse('/v1/session?capabilities=1&historyMedia=1&continuity=1&writingGuidance=1',{headers:this.headers(),signal},'json');
+    const result = await this.fetchResponse('/v1/session?capabilities=1&historyMedia=1&continuity=1&writingGuidance=1&messageSearch=1',{headers:this.headers(),signal},'json');
     this.assertActive();
     const parsed = SessionDiscovery.safeParse(result);
     if (!parsed.success) throw new ApiError('client_upgrade_required');

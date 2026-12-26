@@ -15,7 +15,7 @@ export type ProfileOperation = z.infer<typeof ProfileOperation>;
 export const PcDisplay = z.object({ requestId: z.string().min(1).max(96), state: z.enum(['requested', 'ready', 'unavailable', 'expired']) }).strict();
 export type PcDisplay = z.infer<typeof PcDisplay>;
 export const SessionDiscovery = z.object({ protocol: z.literal(2), scope: ProfileScope, label: z.string(), transition: ProfileOperation.nullable(),
-  capabilities: z.object({ pcQrDisplay: z.boolean().optional(), desktopBrowser: z.boolean().optional(), ownerInstructions: z.boolean().optional(), contactBookNames: z.boolean().optional(), historyPaging: z.boolean().optional(), privateMediaCache: z.boolean().optional(), conversationContinuity: z.boolean().optional(), writingGuidance: z.boolean().optional() }).strict().optional(),
+  capabilities: z.object({ pcQrDisplay: z.boolean().optional(), desktopBrowser: z.boolean().optional(), ownerInstructions: z.boolean().optional(), contactBookNames: z.boolean().optional(), historyPaging: z.boolean().optional(), privateMediaCache: z.boolean().optional(), conversationContinuity: z.boolean().optional(), writingGuidance: z.boolean().optional(), messageSearch: z.boolean().optional() }).strict().optional(),
 }).strict();
 export type SessionDiscovery = z.infer<typeof SessionDiscovery>;
 export const ProfileList = z.object({ profiles: z.array(ProfileDescriptor) }).strict();
@@ -128,6 +128,28 @@ export const HistoryPage = z.object({
   hasOlder: z.boolean(), hasNewer: z.boolean(), latestMessageId: z.string().nullable(),
 }).strict();
 export type HistoryPage = z.infer<typeof HistoryPage>;
+const SearchCursor = z.string().min(1).max(2048);
+const SearchId = z.string().min(1).max(512);
+export const MessageSearchInput = z.object({
+  query: z.string().trim().min(1).pipe(plainText(128, 512)),
+  conversationId: SearchId.optional(), cursor: SearchCursor.optional(),
+}).strict();
+export type MessageSearchInput = z.infer<typeof MessageSearchInput>;
+export const MessageSearchSource = z.object({
+  conversationId: SearchId, memberId: SearchId, messageId: SearchId,
+  sourceEpoch: Revision, sourceVersion: z.string().min(1).max(512),
+}).strict();
+export type MessageSearchSource = z.infer<typeof MessageSearchSource>;
+export const MessageSearchHit = MessageSearchSource.extend({
+  occurredAt: Message.shape.occurredAt, direction: Message.shape.direction, authorship: Message.shape.authorship,
+  snippet: plainText(240, 960),
+});
+export type MessageSearchHit = z.infer<typeof MessageSearchHit>;
+export const MessageSearchPage = z.object({
+  hits: z.array(MessageSearchHit).max(20), nextCursor: SearchCursor.nullable(),
+  partial: z.boolean(), // Incomplete coverage, independent of pagination.
+}).strict();
+export type MessageSearchPage = z.infer<typeof MessageSearchPage>;
 export const MediaVariant = z.enum(['preview','image','video']);
 export type MediaVariant = z.infer<typeof MediaVariant>;
 export const MediaSource = z.object({

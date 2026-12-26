@@ -20,7 +20,7 @@ The mobile and desktop client requests `tasks=1` alongside `capabilities=1` at s
 - `POST /v1/tasks/list` reads one group at a time, up to 20 items per page. The cursor continues the same account, group and server-time boundary.
 - `POST /v1/tasks` creates, updates, completes, reopens or deletes. Changes to existing items require the expected revision. A retry of an uncertain save must use the original request ID and payload. The receipt contains only the task ID, revision and deletion flag. Replaying a request cannot restore erased text.
 
-SQLite `owner_tasks` holds the account and task IDs, canonical chat and contact, physical member, message and transport IDs, identity generation, evidence fingerprint, owner text, optional deadline, completion and creation times, and revision. The fingerprint must survive restarts. Do not copy message excerpts into tasks or task text into general snapshots, assistant history, prompts, draft storage, logs or request receipts.
+SQLite `owner_tasks` holds the account and task IDs, canonical chat and contact, physical member, message and transport IDs, identity generation, evidence fingerprint, owner text, optional deadline, completion and creation times, and revision. The fingerprint must survive restarts. Each deletion changes an opaque account-level value in the next snapshot so Review can discard stale text without receiving task IDs or content. Do not copy message excerpts into tasks or task text into general snapshots, assistant history, prompts, draft storage, logs or request receipts.
 
 ## When a source changes
 

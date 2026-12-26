@@ -246,7 +246,7 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     const read = options.store.historyRead(accountId,base.conversations);
     const effective = flow.effectiveConversations(read,base.outbox,at);
     // Store reads already validate persisted records. Rebuild projections on every poll.
-    return { ...base, profileScope:scope, serverTime:at, demo: !whatsapp, connection: whatsapp?.snapshot().state ?? 'disconnected', model: options.remoteModel ? 'openai/gpt-6-luna' : 'local-demo',
+    return { ...base, taskErasureVersion:options.store.tasks.erasureVersion(accountId), profileScope:scope, serverTime:at, demo: !whatsapp, connection: whatsapp?.snapshot().state ?? 'disconnected', model: options.remoteModel ? 'openai/gpt-6-luna' : 'local-demo',
       modelConsent: options.store.modelConsent(accountId), unreadCounts:options.store.unreadCounts(accountId,read,at),historyVersions:options.store.historyVersions(accountId,read),
       conversations:base.conversations.map(c=>options.store.historyGroup(accountId,c.id,read).id===c.id ? flow.effectiveConversation(c.id,read,at):c),
       historyGroups:effective.map(c=>({...options.store.historyGroup(accountId,c.id,read),aiBlocked:!aiAccess(c,accountId) || c.control==='manual' || !inPermittedHours(c,at)})),

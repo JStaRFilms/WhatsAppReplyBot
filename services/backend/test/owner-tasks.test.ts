@@ -49,6 +49,21 @@ test('requires matching raw text, chat, timestamp, direction and transport, incl
   assert.throws(()=>store.tasks.create('a',token,'stale',null,3001),changed);
 });
 
+test('an alias conflict signals task erasure without changing the source epoch or another account',t=>{
+  const store=fixture();t.after(()=>store.close());
+  store.saveWaAlias('a',lid,phone);
+  const m=normalizeWhatsApp(envelope,'a',phone,'backfill');assert.ok(m);
+  store.saveMessage(m);store.saveWaMessage('a',phone,key.id,encode());
+  const task=store.tasks.create('a',store.tasks.source('a',input(m),3000),'private',null,3000);
+  const epoch=store.historyGroup('a',phone).sourceEpoch;
+  const before=store.tasks.erasureVersion('a'),other=store.tasks.erasureVersion('b');
+  store.saveWaMessage('a',lid,key.id,encode({...envelope,message:{conversation:'different'}}));
+  assert.equal(store.historyGroup('a',phone).sourceEpoch,epoch);
+  assert.notEqual(store.tasks.erasureVersion('a'),before);
+  assert.equal(store.tasks.erasureVersion('b'),other);
+  assert.equal(store.tasks.get('a',task.id,3001),undefined);
+});
+
 test('verified alias member, not the canonical chat, owns the displayed message',t=>{
   const store=fixture();t.after(()=>store.close());
   const raw={...envelope,key:{...key,remoteJid:lid,fromMe:true}};

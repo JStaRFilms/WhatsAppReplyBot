@@ -225,6 +225,7 @@ export const MediaSource = z.object({
 export type MediaSource = z.infer<typeof MediaSource>;
 export const ClientSnapshot = Snapshot.extend({
   historyGroups: z.array(HistoryGroup).optional(),
+  taskErasureVersion: z.string().optional(),
   profileScope: ProfileScope.default({ profileId: 'original', accountId: 'whatsapp-owner', revision: 0 }),
   serverTime:z.number().default(0),
   lastMessages: z.array(Message), latestTenIds: z.array(z.string()), modelConsent: z.boolean(), unreadCounts: z.record(z.string(),z.number().int().nonnegative()).default({}),

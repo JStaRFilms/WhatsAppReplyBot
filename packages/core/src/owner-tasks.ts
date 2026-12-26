@@ -40,10 +40,20 @@ export class OwnerTaskStore {
         due_at INTEGER, completed_at INTEGER, created_at INTEGER NOT NULL, revision INTEGER NOT NULL,
         PRIMARY KEY(account_id,id), UNIQUE(account_id,message_id,text),
         FOREIGN KEY(account_id,message_id) REFERENCES messages(account_id,id) ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS task_erasures (account_id TEXT PRIMARY KEY, version TEXT NOT NULL);
+      CREATE TRIGGER IF NOT EXISTS task_erased AFTER DELETE ON owner_tasks BEGIN
+        INSERT INTO task_erasures VALUES(OLD.account_id,hex(randomblob(16)))
+          ON CONFLICT(account_id) DO UPDATE SET version=excluded.version;
+      END;
       CREATE INDEX IF NOT EXISTS tasks_dated ON owner_tasks(account_id,due_at,id) WHERE completed_at IS NULL;
       CREATE INDEX IF NOT EXISTS tasks_undated ON owner_tasks(account_id,created_at,id) WHERE completed_at IS NULL AND due_at IS NULL;
       CREATE INDEX IF NOT EXISTS tasks_done ON owner_tasks(account_id,completed_at,id) WHERE completed_at IS NOT NULL;
       CREATE INDEX IF NOT EXISTS tasks_event ON owner_tasks(account_id,conversation_id,transport_id);`);
+  }
+
+  // Covers explicit deletes, evidence invalidation and foreign-key cascades alike.
+  erasureVersion(account:string):string {
+    return String(this.db.prepare('SELECT version FROM task_erasures WHERE account_id=?').get(account)?.version ?? '');
   }
 
   private ownerProvenance(m:Message,members:string[]) {

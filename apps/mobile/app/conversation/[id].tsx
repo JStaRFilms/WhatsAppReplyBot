@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TextInput, View, type TextInputKeyPressEvent } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Modal, Pressable, ScrollView, Text, TextInput, View, type TextInputKeyPressEvent } from 'react-native';
 import { useLocalSearchParams, useFocusEffect, useRouter } from 'expo-router';
 import { ChevronDown, ChevronLeft, Image as ImageIcon, Mic, Search, SlidersHorizontal, Smile, WandSparkles, X } from 'lucide-react-native';
 import { randomUUID } from '../../lib/uuid';
@@ -12,6 +12,7 @@ import { Page, Button } from '../../components/ui';
 import { Avatar } from '../../components/avatar';
 import { ChatBadge } from '../../components/chat-badge';
 import { MediaViewer } from '../../components/media-viewer';
+import { TaskSourceForm, sameTaskMessage, taskMessage } from '../../components/task-source';
 import { MessageBubble } from '../../components/message-bubble';
 import { DraftCard } from '../../components/draft-card';
 import { DesktopDraftDock } from '../../components/desktop-draft-dock';
@@ -105,9 +106,11 @@ function outboxParts(box: Outbox, messages: readonly Message[], simulated?: bool
 export default function ConversationScreen() {
   const { id, draftId, from, nav } = useLocalSearchParams<{ id: string; draftId?: string; from?: string; nav?: string }>();
   const router = useRouter();
-  const foreground = useForeground();
+  const [selectedTaskScope,setSelectedTaskScope]=useState<string | null>(null);
+  const invalidateTask=useCallback(()=>setSelectedTaskScope(null),[]);
+  const foreground = useForeground(invalidateTask);
   const localDraftIds=useLocalDraftIds();
-  const { snapshot, palette:theme, dark, mutate, intents, refresh, history, status, reportError, composer, viewedMessages, client, discovery, mediaCache, clock, acceptedScope, sessionKey } = useApp();
+  const { snapshot, snapshotFresh, palette:theme, dark, mutate, intents, refresh, history, status, reportError, composer, viewedMessages, client, discovery, mediaCache, clock, acceptedScope, sessionKey } = useApp();
   const [isDesktopWeb, setIsDesktopWeb] = useState(() => process.env.EXPO_OS === 'web' && typeof window !== 'undefined' && window.innerWidth >= 900);
   useEffect(() => {
     if (process.env.EXPO_OS !== 'web' || typeof window === 'undefined') return;
@@ -163,7 +166,7 @@ export default function ConversationScreen() {
   const composerState=useRef<{id:string;hasText:boolean} | null>(null);
   const [composerRetry,setComposerRetry]=useState(0);
   const [quote, setQuote] = useState<Message | null>(null); const [selected, setSelected] = useState<Message | null>(null);
-  const [selectedMode, setSelectedMode] = useState<'actions' | 'edit' | 'delete'>('actions');
+  const [selectedMode, setSelectedMode] = useState<'actions' | 'edit' | 'delete' | 'task'>('actions');
   const [editDraftText, setEditDraftText] = useState('');
   const [mutating, setMutating] = useState(false);
   const [mutationError, setMutationError] = useState<string | null>(null);
@@ -237,7 +240,7 @@ export default function ConversationScreen() {
     dialogScope[kind]=open;dialogScope.revision++;cancelViewed();setDialogChange(value=>value+1);
   },[dialogScope,cancelViewed]);
   const pauseDialogVisibility=useCallback((open:boolean)=>setDialogVisible('pause',open),[setDialogVisible]);
-  const changeSelected=(message:Message | null,anchor:ReactionAnchor | null=null)=>{setDialogVisible('reaction',message!==null);setSelected(message);setReactionAnchor(anchor);if(message===null){setSelectedMode('actions');setMutationError(null);setEditDraftText('');setReactionPicker(false);setReactionEmoji('');}};
+  const changeSelected=(message:Message | null,anchor:ReactionAnchor | null=null)=>{setDialogVisible('reaction',message!==null);setSelected(message);setSelectedTaskScope(message ? taskScope : null);setReactionAnchor(anchor);if(message===null){setSelectedMode('actions');setMutationError(null);setEditDraftText('');setReactionPicker(false);setReactionEmoji('');}};
   const changePermissions=(open:boolean)=>{
     if(open && isDesktopWeb)setOpenDraftId(null);
     setDialogVisible('permissions',open);setPermissions(open);
@@ -259,7 +262,7 @@ export default function ConversationScreen() {
     setViewer(null);viewerOpen.current=false;pickerBusy.current=false;mediaCache?.setViewerOpen(false);
     quoteFocusRevision.current=null;
     setReactionPicker(false);setReactionEmoji('');setReactionAnchor(null);setSelectedMode('actions');setEditDraftText('');setMutationError(null);setMutating(false);setDismissingAll(false);
-    setEmojiOpen(false); setSelection(undefined); setQuote(null); setSelected(null);setPermissions(false);
+    setEmojiOpen(false); setSelection(undefined); setQuote(null); setSelected(null);setSelectedTaskScope(null);setPermissions(false);
     setAttachment(null);setPicking(false);setAudioClip(null);setAudioBusy(false);
     setDraftFeedback(null);setResolvedDraftIds([]);setDrafting(false);setDraftUnconfirmed(false);draftUnknownScope.current=null;draftRequest.current=null;turns.current.clear();draftOffsets.current.clear();knownMedia.current.clear();
     composerState.current=null; seenMessage.current=null;
@@ -267,8 +270,8 @@ export default function ConversationScreen() {
   }, [id,history,client,cancelViewed]);
   useFocusEffect(useCallback(() => {
     focusedRef.current = true; setFocused(true);
-    return () => { focusedRef.current = false; setFocused(false); typing.clear(); cancelViewed(); };
-  }, [id, history, typing.clear, cancelViewed]));
+    return () => { focusedRef.current = false; setFocused(false); invalidateTask(); typing.clear(); cancelViewed(); };
+  }, [id, history, typing.clear, cancelViewed, invalidateTask]));
   useEffect(() => { if (c?.control === 'assistant_allowed') setPauseState('idle'); }, [c?.control]);
   const last = snapshot?.lastMessages.find(m => group ? m.id===group.lastMessageId : m.conversationId === id);
   const loadedVersion = useRef<string | null>(null);
@@ -372,6 +375,30 @@ export default function ConversationScreen() {
     if(available)setDraftFeedback({text:'A current draft is available. The earlier request outcome is still unconfirmed.',draft:available});
   },[snapshot,id,c,draftUnconfirmed,draftFeedback]);
   const currentScreen = () => alive.current && activeId.current===id && activeClient.current===client;
+  const taskMembers=discovery?.capabilities?.tasks && c && snapshot ? snapshot.conversations
+    .filter(member=>memberIds.includes(member.id) && member.accountId===c.accountId && member.kind==='direct')
+    .map(member=>[member.id,member.contactId]) : [];
+  const taskScope=discovery?.capabilities?.tasks===true && snapshotFresh && status==='online' && acceptedScope
+    && snapshot?.accountId===acceptedScope.accountId && sameScope(acceptedScope,snapshot.profileScope) && sameScope(acceptedScope,discovery.scope)
+    && c?.kind==='direct' && c.accountId===acceptedScope.accountId && !!c.contactId && !readOnly && memberIds.includes(id)
+    && focused && foreground && !covered && !target && !viewer && cached && !cached.stale && !historyError
+    && (!group || cached.sourceEpoch===group.sourceEpoch)
+    ? JSON.stringify([sessionKey,id,nav,draftId,from,c.contactId,taskMembers,group?.sourceEpoch]) : null;
+  const eligibleTask=(m:Message)=>!!taskScope && m.accountId===c?.accountId && memberIds.includes(m.conversationId)
+    && !cached?.unavailableSourceIds?.includes(m.id) && taskMessage(m)
+    && taskMembers.some(([memberId])=>memberId===m.conversationId);
+  const taskAvailable=selected && selectedTaskScope===taskScope && eligibleTask(selected)
+    && messages.some(m=>sameTaskMessage(m,selected));
+  useLayoutEffect(()=>{
+    if(selectedMode==='task' && !taskAvailable)changeSelected(null);
+    else if(selectedTaskScope && !taskAvailable)setSelectedTaskScope(null);
+  },[selectedMode,selectedTaskScope,taskAvailable]);
+  const openTask=(message:Message)=>{
+    if(!currentScreen() || !focusedRef.current || !isForeground() || search?.current()===false || history.get(id)!==cached)return;
+    typing.clear();
+    selectMessage(message);
+    setSelectedMode('task');
+  };
   const closeViewer=()=>{
     if(!currentScreen())return;
     viewerOpen.current=false;mediaCache?.setViewerOpen(false);voice.current?.setViewerBlocked(false);setViewer(null);scrolling.restore?.();
@@ -785,7 +812,8 @@ export default function ConversationScreen() {
               // The card follows this measured sibling with no intervening margin. Keep its editor mounted when the source first arrives.
               if(draft)draftOffsets.current.set(draft.id,y+height);finishLocation(source);
             }}>{m ? cached?.unavailableSourceIds?.includes(source) ? <Text style={{color:palette.muted,padding:8}}>Original source unavailable. Its verified copies conflict.</Text> : <MessageBubble wide={isDesktopWeb} colors={palette} onReact={isDesktopWeb ? openDesktopReaction : undefined} message={projectReaction(m,projected)} active={focused && foreground && !viewer && !covered} visible={scrolling.visibleIds?.includes(m.id) ?? false}
-              retainPreview={scrolling.previewIds?.includes(m.id) ?? false} onOpenMedia={openViewer} quoted={messages.find(q=>q.id===m.quotedMessageId)} onSelect={selectMessage} onQuote={quoteMessage} onEdit={readOnly ? undefined : openEditMessage} onDelete={readOnly ? undefined : openDeleteMessage} onQuoteSource={source=>{void locateSource(source);}}/>
+              retainPreview={scrolling.previewIds?.includes(m.id) ?? false} onOpenMedia={openViewer} quoted={messages.find(q=>q.id===m.quotedMessageId)} onSelect={selectMessage} onQuote={quoteMessage}
+              onAddTask={isDesktopWeb && readyVersion===version && eligibleTask(m) ? openTask : undefined} onEdit={readOnly ? undefined : openEditMessage} onDelete={readOnly ? undefined : openDeleteMessage} onQuoteSource={source=>{void locateSource(source);}}/>
               : <View style={{padding:8,gap:4}}><Text style={{color:palette.muted,fontSize:12}}>Original message not loaded.</Text><Button label="View original source" secondary disabled={paging || status!=='online'} onPress={()=>{void locateSource(source,draft?.id);}}/></View>}</View>
             {retry && <View style={{padding:8,gap:6}}>
               {retryStatus[retry.attemptId] ? <Text style={{color:palette.muted}}>{retryStatus[retry.attemptId]}</Text>
@@ -915,20 +943,23 @@ export default function ConversationScreen() {
     {isDesktopWeb && selected && reactionAnchor && focused && foreground && !viewer && <DesktopReactions anchor={reactionAnchor} message={selected} palette={palette} disabled={readOnly || busy || status!=='online'}
       recent={recentReactions} onReact={chooseReaction} onClose={()=>changeSelected(null)}/>}
     {/* Web's fade keeps the focus trap alive after close. Finish its opener return before accepting new input. */}
-    <Modal transparent visible={selected !== null && !reactionAnchor} animationType={process.env.EXPO_OS==='web'?'none':'fade'} onRequestClose={() => changeSelected(null)}
+    <Modal transparent visible={selected !== null && !reactionAnchor && (selectedMode!=='task' || !!taskAvailable)} animationType={process.env.EXPO_OS==='web'?'none':'fade'} onRequestClose={() => changeSelected(null)}
       onDismiss={process.env.EXPO_OS==='web'?()=>{
         const revision=quoteFocusRevision.current;quoteFocusRevision.current=null;
         if(revision!==null && revision===composeRevision.current)typing.focus();
       }:undefined}>
-      <View style={{ flex: 1, justifyContent: process.env.EXPO_OS === 'web' ? 'center' : 'flex-end', alignItems: process.env.EXPO_OS === 'web' ? 'center' : 'stretch', paddingHorizontal: process.env.EXPO_OS === 'web' ? 16 : 0, backgroundColor: '#00000088' }}>
+      <KeyboardAvoidingView enabled={process.env.EXPO_OS!=='web'} behavior="height" style={{ flex: 1, justifyContent: process.env.EXPO_OS === 'web' ? 'center' : 'flex-end', alignItems: process.env.EXPO_OS === 'web' ? 'center' : 'stretch', paddingHorizontal: process.env.EXPO_OS === 'web' ? 16 : 0, backgroundColor: '#00000088' }}>
         <Pressable style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }} onPress={() => changeSelected(null)}/>
-        <View style={{ width: '100%', maxWidth: process.env.EXPO_OS === 'web' ? 440 : undefined, padding: 22, gap: 12, backgroundColor: palette.background, borderRadius: process.env.EXPO_OS === 'web' ? 22 : 0, borderTopLeftRadius: 22, borderTopRightRadius: 22, borderWidth: process.env.EXPO_OS === 'web' ? 1 : 0, borderColor: palette.border }}>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:22,gap:12}}
+          style={{ flexGrow:0, maxHeight:'95%', width: '100%', maxWidth: process.env.EXPO_OS === 'web' ? 440 : undefined, backgroundColor: palette.background, borderRadius: process.env.EXPO_OS === 'web' ? 22 : 0, borderTopLeftRadius: 22, borderTopRightRadius: 22, borderWidth: process.env.EXPO_OS === 'web' ? 1 : 0, borderColor: palette.border }}>
           {selected && <View style={{ padding: 10, borderLeftWidth: 3, borderColor: palette.accent, backgroundColor: palette.surface, borderRadius: 8 }}>
-            <Text style={{ fontFamily: fonts.semibold, color: palette.accent, fontSize: 12 }}>{selected.direction === 'outbound' ? 'You' : (c?.name ?? 'Contact')}</Text>
+            <Text style={{ fontFamily: fonts.semibold, color: palette.accent, fontSize: 12 }}>{selected.direction === 'outbound' ? 'You' : (c?.name ?? 'Contact')}{selectedMode==='task' && ' · '+new Date(selected.occurredAt).toLocaleString()}</Text>
             <Text numberOfLines={2} style={{ fontFamily: fonts.regular, color: palette.muted, fontSize: 13 }}>{selected.text || selected.media?.kind || 'Attachment'}</Text>
           </View>}
           {!!mutationError && <Text accessibilityRole="alert" style={{ color: palette.danger, fontFamily: fonts.regular, fontSize: 13 }}>{mutationError}</Text>}
-          {selectedMode === 'edit' && selected ? <>
+          {selectedMode==='task' ? selected && taskAvailable && <TaskSourceForm key={selectedGesture.current}
+            message={selected} conversationId={id} contactId={c.contactId} colors={palette} onClose={()=>changeSelected(null)}/>
+          : selectedMode === 'edit' && selected ? <>
             <TextInput accessibilityLabel="Edit message text" value={editDraftText} onChangeText={setEditDraftText} multiline maxLength={4000} autoFocus
               placeholder="Edit message" placeholderTextColor={palette.muted}
               style={{ color: palette.text, fontFamily: fonts.regular, fontSize: 16, minHeight: 88, maxHeight: 180, textAlignVertical: 'top', padding: 12, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, borderRadius: 12 }}/>
@@ -952,6 +983,7 @@ export default function ConversationScreen() {
                 style={{flex:1,color:palette.text,fontFamily:fonts.regular,fontSize:16}}/>
               <Button label="React" disabled={!reactionEmoji || busy || status!=='online'} onPress={()=>chooseReaction(reactionEmoji)}/>
             </View>}
+            {selected && taskAvailable && readyVersion===version && <Button label="Add task" secondary onPress={()=>openTask(selected)}/>}
             {selected && (selected.observedReactions ? selected.observedReactions.some(r => (r.actor === 'owner' || r.actor === 'assistant') && !!r.emoji) : !!selected.reaction) && (
               <Button label="Remove my reaction" secondary disabled={readOnly || busy || status !== 'online'} onPress={() => chooseReaction('')}/>
             )}
@@ -963,8 +995,8 @@ export default function ConversationScreen() {
             )}
             <Button label="Cancel" secondary onPress={() => changeSelected(null)}/>
           </>}
-        </View>
-      </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </Modal>
   </Page>;
 }

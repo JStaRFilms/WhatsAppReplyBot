@@ -1,6 +1,8 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {load,hooks,nodes,label,deferred}=require('./render-harness.cjs');
+const {lifecycleHooks}=require('./lifecycle-harness.cjs');
+const {createHash}=require('node:crypto');
 const {core,contracts,apiFixture,scope}=require('./profile-fixture.cjs');
 const {pendingModule,memoryStorage,outbox}=require('./pending-fixture.cjs');
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
@@ -16,7 +18,15 @@ function fixture(rows=[message()],width=390){
   const scrolling={position:{following:false,offset:0,height:400,contentHeight:1000,editor:null},positioned:true,atBottom:false,showLatest:true,visibleIds:['source'],visibilityRevision:0,settled:true,
     scroll:{current:null},content:{current:null},editorSpace:0,latest:()=>{calls.push({path:'scroll-latest'});scrolling.position.following=true;},preserve:()=>calls.push({path:'preserve'}),restore:()=>calls.push({path:'restore'}),retainRows(){},hasCurrentGeometry:()=>true,isVisibilityCurrent:()=>true};
   const app={snapshot:{accountId:scope().accountId,conversations:[{id:'chat',accountId:scope().accountId,kind:'direct',mode:'draft_only',control:'manual',name:'Synthetic'}],lastMessages:[rows.at(-1)],historyVersions:{chat:1},drafts:[],outbox:[]},palette:{},history,intents,client,status:'online',discovery:{capabilities:{historyPaging:true}},composer:async()=>{},reportError:error=>errors.push(error),mediaCache:{setViewerOpen(){},revalidate:async()=>{}},clock:{now:()=>Date.now()}};
+  const sourceHooks=lifecycleHooks();
+  const task=load('components/task-source.tsx',{
+    react:sourceHooks.react,'react-native':{Text:'text'},'../lib/app-state':{useApp:()=>app},
+    '../lib/foreground':{isForeground:()=>activity.foreground},'../lib/theme':{fonts:{}},
+    './ui':{Button:'button'},'./task-editor':{TaskEditor:'editor'},
+    '@noble/hashes/sha2':require('@noble/hashes/sha2'),'@noble/hashes/utils':require('@noble/hashes/utils'),
+  },{AbortController});
   const component=load('app/conversation/[id].tsx',{
+    '../../components/task-source':task,
     react:h.react,'react-native':{View:'view',Text:'text',Pressable:'pressable',TextInput:'input',ScrollView:'scroll',Modal:'modal',ActivityIndicator:'spinner'},
     'expo-router':{useLocalSearchParams:()=>({id:'chat'}),useFocusEffect:fn=>h.react.useEffect(()=>{const cleanup=fn();activity.blur=cleanup;return cleanup;},[]),useRouter:()=>({dismissTo:route=>calls.push({route})})},'lucide-react-native':{},'expo-image':{Image:'image'},
     '../../lib/uuid':{randomUUID:()=> 'composer-'+(++serial)},'@replybot/core/contracts':contracts,
@@ -28,8 +38,84 @@ function fixture(rows=[message()],width=390){
     '../../lib/theme':{fonts:{}},'../../lib/history-cache':{},'../../lib/conversation-scroll':{useConversationScroll:()=>scrolling},
     '../../lib/composer-focus':{useComposerFocus:()=>({input:{current:null},focus(){},clear(){}})},'../../lib/foreground':{isForeground:()=>activity.foreground,useForeground:()=>activity.foreground},
   },{window:{innerWidth:width,addEventListener(){},removeEventListener(){}},setTimeout,clearTimeout,requestAnimationFrame:fn=>fn()});
-  return{h,app,intents,storage,read,mutation,calls,errors,scrolling,activity,render:()=>h.render(component.default),cache:value=>{cached=value;}};
+  return{h,task,sourceHooks,app,intents,storage,read,mutation,calls,errors,scrolling,activity,render:()=>h.render(component.default),cache:value=>{cached=value;}};
 }
+async function taskFixture(width=390,extra={}){
+  const m=message('source',{conversationId:'alias',reaction:'👍',...extra});
+  const f=fixture([m],width);
+  const {app}=f;
+  app.snapshotFresh=true;app.sessionKey='active';app.acceptedScope=app.discovery.scope=app.snapshot.profileScope=scope();
+  app.discovery.capabilities.tasks=true;
+  const chat=app.snapshot.conversations[0];
+  Object.assign(chat,{contactId:'canonical',excluded:true,mode:'never_reply'});
+  app.snapshot.conversations.push({...chat,id:'alias',contactId:'original'});
+  app.snapshot.historyGroups=[{id:'chat',sourceEpoch:1,revision:1,memberIds:['chat','alias'],aiBlocked:true}];
+  f.cache({messages:[m],sourceEpoch:1});
+  f.render();f.h.flush();f.read.resolve();await settle();
+  const render=()=>{f.render();f.h.flush();return f.render();};
+  const action=()=>nodes(render()).find(n=>n.props?.label==='Add task');
+  const form=()=>nodes(render()).find(n=>n.type===f.task.TaskSourceForm);
+  const open=()=>{
+    const row=bubble(render()).props;
+    if(width>=900)row.onAddTask(row.message);
+    else {row.onSelect(row.message);action().props.onPress();}
+    return form();
+  };
+  return {...f,m,render,action,form,open,chat};
+}
+
+test('Add task uses canonical contact, physical member and exact human evidence even in excluded Never reply chats',async()=>{
+  for(const [width,extra] of [[390,{}],[1200,{direction:'outbound',authorship:'owner_written',editedAt:101}]]){
+    const f=await taskFixture(width,extra);
+    const {m,app,sourceHooks}=f;
+    const input={conversationId:'chat',memberId:'alias',contactId:'canonical',messageId:m.id,
+      displayVersion:createHash('sha256').update(JSON.stringify([m.id,m.text,m.editedAt ?? null,m.occurredAt,m.direction,m.authorship])).digest('hex')};
+    const verified={...input,sourceVersion:'v1'};
+    let calls=0;
+    app.client.taskSource=async data=>{calls++;assert.deepEqual({...data},input);return verified;};
+    const form=f.open(),render=()=>sourceHooks.commit(()=>form.type(form.props));
+    assert.notEqual(render().type,'editor');await settle();
+    const editor=render();assert.equal(editor.type,'editor');assert.equal(editor.props.target.source,verified);
+    assert.equal(calls,1);editor.props.onSaved();assert.equal(f.form(),undefined);sourceHooks.unmount();
+  }
+});
+
+test('task actions reject ineligible messages, unsupported services and stale action sheets',async()=>{
+  const f=await taskFixture(1200);
+  for(const patch of [{media:{}},{statusReply:true},{deleted:true},{text:'  '},{text:'[Source unavailable]'},{source:'unknown'},
+    {contentState:'partial'},{authorship:'unknown'},{authorship:'owner_written'},{direction:'outbound',authorship:'assistant_written'},
+    {direction:'outbound',authorship:'owner_edited_assistant'}])assert.equal(f.task.taskMessage({...f.m,...patch}),false);
+  f.app.discovery.capabilities.tasks=false;
+  assert.equal(bubble(f.render()).props.onAddTask,undefined);
+  f.app.discovery.capabilities.tasks=true;f.chat.kind='group';
+  assert.equal(bubble(f.render()).props.onAddTask,undefined);
+  const narrow=await taskFixture();
+  bubble(narrow.render()).props.onSelect(narrow.m);assert.ok(narrow.action());
+  narrow.cache({messages:[{...narrow.m,text:'Changed'}],sourceEpoch:1});
+  assert.equal(narrow.action(),undefined);
+});
+
+test('task form is discarded on blur, background, stale scope, identity change or evidence loss',async()=>{
+  for(const invalidate of [f=>f.activity.blur(),f=>f.activity.foreground=false,f=>f.app.snapshotFresh=false,
+    f=>f.app.discovery.scope={...scope(),revision:99},f=>f.chat.contactId='other',f=>f.app.snapshot.historyGroups[0].sourceEpoch++,
+    f=>f.cache({messages:[],sourceEpoch:1}),f=>f.cache({messages:[{...f.m,transportId:'new'}],sourceEpoch:1})]){
+    const f=await taskFixture();assert.ok(f.open());invalidate(f);assert.equal(f.form(),undefined);
+    assert.equal(nodes(f.render()).find(n=>n.type==='modal').props.visible,false);
+  }
+});
+
+test('a late preflight or mismatched echo cannot open the task editor',async()=>{
+  for(const field of ['contactId','memberId','messageId','conversationId','displayVersion',null]){
+    const f=await taskFixture(),pending=deferred();let signal;
+    f.app.client.taskSource=async(input,s)=>{signal=s;await pending.promise;return {...input,sourceVersion:'v1',...(field?{[field]:'wrong'}:{})};};
+    const form=f.open(),render=()=>f.sourceHooks.commit(()=>form.type(form.props));
+    render();
+    if(!field){form.props.onClose();assert.equal(f.form(),undefined);f.sourceHooks.unmount();assert.ok(signal.aborted);}
+    pending.resolve();await settle();
+    if(field){assert.notEqual(render().type,'editor');f.sourceHooks.unmount();}
+  }
+});
+
 const outgoing=tree=>nodes(tree).filter(n=>n.props?.accessibilityLabel==='Pending outgoing message');
 const bubble=tree=>nodes(tree).find(n=>n.type==='bubble');
 const allText=tree=>nodes(tree).filter(n=>n.type==='text').map(n=>n.props.children).filter(v=>typeof v==='string');

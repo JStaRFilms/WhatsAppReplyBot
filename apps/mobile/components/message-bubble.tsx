@@ -1,6 +1,6 @@
 import { memo, useMemo, useRef, useState } from 'react';
 import { Animated, PanResponder, Platform, Pressable, Text, View } from 'react-native';
-import { Pencil, Reply, Smile, SmilePlus, Trash2 } from 'lucide-react-native';
+import { ListPlus, Pencil, Reply, Smile, SmilePlus, Trash2 } from 'lucide-react-native';
 import type { Message } from '@replybot/core/contracts';
 import { useApp } from '../lib/app-state';
 import { fonts, type Palette } from '../lib/theme';
@@ -13,7 +13,7 @@ const web = Platform.OS === 'web';
 const webSwipeStyle: { touchAction?: 'pan-y' } = web ? { touchAction: 'pan-y' } : {};
 const webNoOutline = web ? ({ outlineStyle: 'none', outlineWidth: 0 } as Record<string, unknown>) : undefined;
 const time = new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit'});
-export const MessageBubble = memo(function MessageBubble({ message, quoted, onSelect, onQuote, onEdit, onDelete, onQuoteSource, onOpenMedia, visible=false, retainPreview=false, active=true, wide=false, colors, onReact }: { message: Message; active?:boolean; visible?:boolean; retainPreview?:boolean; onOpenMedia?:(message:Message)=>void; onQuoteSource?:(id:string)=>void; quoted?: Message; onSelect: (message: Message) => void; onQuote: (message: Message) => void; onEdit?: (message: Message) => void; onDelete?: (message: Message) => void; wide?:boolean; colors?:Palette; onReact?:(message:Message,anchor:ReactionAnchor)=>void }) {
+export const MessageBubble = memo(function MessageBubble({ message, quoted, onSelect, onQuote, onAddTask, onEdit, onDelete, onQuoteSource, onOpenMedia, visible=false, retainPreview=false, active=true, wide=false, colors, onReact }: { message: Message; active?:boolean; visible?:boolean; retainPreview?:boolean; onOpenMedia?:(message:Message)=>void; onQuoteSource?:(id:string)=>void; quoted?: Message; onSelect: (message: Message) => void; onQuote: (message: Message) => void; onAddTask?: (message: Message) => void; onEdit?: (message: Message) => void; onDelete?: (message: Message) => void; wide?:boolean; colors?:Palette; onReact?:(message:Message,anchor:ReactionAnchor)=>void }) {
   const { palette:theme, snapshot } = useApp(); const palette=colors ?? theme; const owner = message.direction === 'outbound';
   const deleted = message.deleted === true;
   const media = deleted ? null : message.media;
@@ -121,6 +121,13 @@ export const MessageBubble = memo(function MessageBubble({ message, quoted, onSe
         {wide ? <Smile size={17} color={palette.muted} strokeWidth={1.8}/> : <SmilePlus size={16} color={palette.muted} strokeWidth={2}/>}
       </Pressable>
       </View>
+      {wide && onAddTask && <Pressable accessibilityRole="button" accessibilityLabel="Add task"
+        onFocus={() => setActionFocused(true)} onBlur={() => setActionFocused(false)}
+        onPress={() => { setTapped(false); onAddTask(message); }}
+        style={state => ({ width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center',
+          backgroundColor: (state.pressed || ('hovered' in state && Boolean(state.hovered))) ? palette.accentSoft : 'transparent' })}>
+        <ListPlus size={17} color={palette.muted} strokeWidth={2}/>
+      </Pressable>}
       {canEdit && <Pressable accessibilityRole="button" accessibilityLabel="Edit message"
         onFocus={() => setActionFocused(true)} onBlur={() => setActionFocused(false)}
         onPress={() => { setTapped(false); onEdit(message); }}

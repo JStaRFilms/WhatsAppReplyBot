@@ -101,7 +101,7 @@ export class WhatsAppAdapter {
     if (this.stopped || this.sealed || generation !== this.generation) return;
     if (owner && state.creds.me && jidNormalizedUser(state.creds.me.id) !== owner) {
       this.stopped = true;
-      this.fail('Saved WhatsApp login belongs to a different number. In Settings, use Repair this number for the original number, or Use another number for a separate profile.');
+      this.fail('The saved WhatsApp login belongs to a different number. In Settings, choose “Relink this profile” for the original number or “Create profile” for a different number.');
       return;
     }
     this.status = { ...this.status, state: 'connecting', qr: null, error: null };
@@ -160,7 +160,7 @@ export class WhatsAppAdapter {
       // Pairing can trigger a restart-required close before open or the queued save.
       const me = update.me ?? state.creds.me;
       if (owner && me && jidNormalizedUser(me.id) !== owner) {
-        rejectIdentity('This WhatsApp login belongs to a different number. Scan with the original number, or choose Use another number for a separate profile.');
+        rejectIdentity('This WhatsApp login belongs to a different number. Scan with the original number or choose “Create profile” in Settings for a different number.');
         return;
       }
       this.credentialsSaved = this.credentialsSaved.then(async () => {
@@ -221,7 +221,7 @@ export class WhatsAppAdapter {
           console.warn('WhatsApp connection closed.', { code: code ?? null, conflict });
           this.stopped = true; this.generation++; this.reconnectAttempts = 0;
           this.fail(code === DisconnectReason.loggedOut
-            ? 'WhatsApp logged out. In Settings, use Repair this number to re-link it, or Use another number for a separate profile.'
+            ? 'WhatsApp logged out. In Settings, choose “Relink this profile” for the original number or “Create profile” for a different number.'
             : conflict ? 'Another WhatsApp connection replaced this one. Check linked devices before reconnecting.'
               : code === 405 ? 'WhatsApp rejected this client version (405). Try Link WhatsApp again to refresh the protocol version.'
                 : 'WhatsApp rejected the connection. Check linked devices and the saved login before reconnecting.');

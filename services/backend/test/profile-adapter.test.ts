@@ -58,7 +58,7 @@ test('saved mismatched owner never opens a socket or rewrites auth; registered f
         assert.equal(f.adapter.snapshot().state, 'connected');
       } else {
         assert.equal(f.adapter.snapshot().state, 'error');
-        assert.match(f.adapter.snapshot().error ?? '', /different number.*Use another number/);
+        assert.match(f.adapter.snapshot().error ?? '', /different number.*Relink this profile.*Create profile/);
       }
       assert.equal(readFileSync(path, 'utf8'), saved);
       assert.deepEqual(readFileSync(join(f.auth, 'owner-identity.json')), lock);
@@ -135,7 +135,7 @@ test('wrong-owner pairing rejects before restart-required and ignores late socke
     disconnect(ev, DisconnectReason.restartRequired);
     const rejected = f.adapter.snapshot();
     assert.equal(rejected.state, 'error');
-    assert.match(rejected.error ?? '', /different number.*Use another number/);
+    assert.match(rejected.error ?? '', /different number.*Create profile/);
     assert.equal(rejected.qr, null);
     creds.me = { id: '456:1@s.whatsapp.net' };
     ev.emit('creds.update', { me: creds.me });

@@ -12,13 +12,31 @@ const ui={Button:'button',ErrorNotice:'notice',SecondaryHeader:'secondary-header
 test('chat reply rules open continuity as a detail on mobile and desktop only when supported',()=>{
   for(const desktop of [false,true]){
     const h=lifecycleHooks(),conversation=snapshot(scope()).conversations[0];
+    const focus=[];
     const {PermissionSheet}=load('components/permission-sheet.tsx',{react:h.react,'react-native':native,
       '@replybot/core/contracts':contracts,'../lib/app-state':{useApp:()=>({palette:{},status:'online'})},
-      '../lib/theme':{fonts:{}},'./ui':ui,'./date-time-field':{DateTimeField:'date'},'./ai-usage':{AiUsage:'usage'},'./contact-memory':{ContactMemoryDetails:'memory'},'./conversation-continuity':{ConversationContinuityDetails:'continuity'}});
+      '../lib/theme':{fonts:{}},'./ui':ui,'./date-time-field':{DateTimeField:'date'},'./ai-usage':{AiUsage:'usage'},'./contact-insights':{ContactInsightsDetails:'insights'},'./contact-memory':{ContactMemoryDetails:'memory'},'./conversation-continuity':{ConversationContinuityDetails:'continuity'}},
+      {requestAnimationFrame:fn=>fn(),cancelAnimationFrame(){}});
     let continuityAvailable=false,memory;
-    const render=()=>h.commit(()=>PermissionSheet({conversation,visible:true,desktop,continuityAvailable,memory,onClose:()=>assert.fail('Back should return to reply rules')}));
+    const render=()=>h.commit(()=>{
+      const tree=PermissionSheet({conversation,visible:true,desktop,continuityAvailable,memory,onClose:()=>assert.fail('Back should return to reply rules')});
+      for(const {props} of nodes(tree)){
+        const ref=props?.buttonRef ?? props?.titleRef;
+        if(ref)ref.current={focus:()=>focus.push(props.label ?? props.title)};
+      }
+      return tree;
+    });
     assert.equal(nodes(render()).some(n=>n.props?.label==='Conversation continuity'),false);
     assert.equal(nodes(render()).find(n=>n.type==='usage').props.conversationId,conversation.id);
+    label(render(),'Auto reply').props.onPress();
+    label(render(),'Custom reply limit').props.onChangeText('17');
+    button(render(),'Insights').props.onPress();
+    const insights=render();
+    assert.equal(nodes(insights).find(n=>n.type==='insights').props.conversation,conversation);
+    assert.equal(nodes(insights).some(n=>n.type==='usage'),false);
+    insights.props.onRequestClose();
+    assert.equal(label(render(),'Custom reply limit').props.value,'17');
+    assert.deepEqual(focus,['Contact insights','Insights']);
     memory={messages:[],onLocate(){}};
     button(render(),'Contact memory').props.onPress();
     assert.equal(nodes(render()).find(n=>n.type==='memory').props.conversationId,conversation.id);

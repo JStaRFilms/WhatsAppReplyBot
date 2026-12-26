@@ -17,4 +17,6 @@ The store merges indexed message cursors and checks all copies of each transport
 
 Use `GET /v1/conversations/:id/ai-usage/periods` for chat usage and `GET /v1/ai-usage/periods` for account usage and limits. See [AI usage](AI_Usage.md) for tracking dates and unknown costs.
 
-The avatar or chat-header entry, contact screen and broader activity log remain deferred. There is no historical intervention count. Draft edits, manual sends, pauses, cancelled components and handover resolutions describe different actions. Agree with the owner on what counts and on retention and deletion before collecting events. Do not infer transition times from current state or duplicate message bodies, media, prompts or credentials in logs.
+On mobile and desktop, select the chat name or avatar, then Insights. Reply rules remain the default. The sheet requests fresh counts on entry and refresh. Today, This month and Recorded filter the breakdowns and up to five recent records using server time. Partial periods with no verified records show an insufficient history notice instead of zeros. Chat AI usage stays in reply rules.
+
+A separate contact screen and broader activity log remain deferred. There is no historical intervention count. Draft edits, manual sends, pauses, cancelled components and handover resolutions describe different actions. Agree with the owner on what counts and on retention and deletion before collecting events. Do not infer transition times from current state or duplicate message bodies, media, prompts or credentials in logs.

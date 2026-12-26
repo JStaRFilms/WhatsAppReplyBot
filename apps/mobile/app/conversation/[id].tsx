@@ -598,6 +598,7 @@ export default function ConversationScreen() {
   const dismissableDrafts = (snapshot?.drafts ?? []).filter(d => memberIds.includes(d.conversationId) && (d.state === 'pending' || d.state === 'stale'));
   const showDismissAll = !readOnly && (dismissableDrafts.length >= 2 || (dismissableDrafts.length === 1 && dismissableDrafts[0]?.state === 'stale'));
   const showControls = !readOnly && !!c && c.kind === 'direct' && c.mode !== 'never_reply' && !c.excluded;
+  // Effective chat policy includes alias exclusions. Group aiBlocked also covers pauses and quiet hours.
   const contactEligible = permissions && focused && foreground && status==='online' && showControls && acceptedScope?.accountId===c.accountId
     && snapshot?.modelConsent && (!id.includes('@') || /^\d+@s\.whatsapp\.net$/.test(id));
   const canDraft = showControls && c.control!=='manual';
@@ -874,7 +875,7 @@ export default function ConversationScreen() {
             && (current.media.expiresAt===null || current.media.expiresAt>clock.now()));
       }}/>}
     <PermissionSheet key={sessionKey+':'+id} conversation={c} visible={permissions} onClose={() => changePermissions(false)} desktop={isDesktopWeb} colors={palette}
-      guidanceAvailable={!!contactEligible && !group?.aiBlocked && discovery?.capabilities?.writingGuidance===true
+      guidanceAvailable={!!contactEligible && discovery?.capabilities?.writingGuidance===true
         && sameScope(acceptedScope,discovery.scope) && sameScope(acceptedScope,snapshot?.profileScope)}
       memory={contactEligible ? {
           messages:cached?.stale || historyError || readyVersion!==version ? [] : messages.filter(m=>m.accountId===c.accountId

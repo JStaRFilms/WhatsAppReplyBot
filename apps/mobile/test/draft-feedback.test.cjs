@@ -262,10 +262,11 @@ test('guidance requires an active scoped chat and model consent, even for a paus
   label(f.render().props.header,'Contact permissions').props.onPress();
   assert.equal(available(),false);
   app.discovery.capabilities={writingGuidance:true};assert.equal(available(),false);
-  app.snapshot.modelConsent=true;assert.equal(available(),true);
+  app.snapshot.modelConsent=true;
+  app.snapshot.historyGroups=[{id:'chat',memberIds:['chat'],aiBlocked:true}];
+  assert.equal(available(),true);
   for(const [object,key,value] of [[app,'status','offline'],[app,'acceptedScope',null],[app.discovery,'scope',scope('original',2)],
     [app.snapshot,'profileScope',scope('other')],[chat,'excluded',true],[chat,'mode','never_reply'],[chat,'kind','group'],
-    [app.snapshot,'historyGroups',[{id:'chat',memberIds:['chat'],aiBlocked:true}]],
     [app.snapshot,'historyGroups',[{id:'other',memberIds:['chat'],aiBlocked:false}]]]){
     const previous=object[key];object[key]=value;assert.equal(available(),false,key);object[key]=previous;
   }

@@ -20,6 +20,16 @@ function fixture() {
   return store;
 }
 
+for(const [kind,raw] of Object.entries({
+  missingAuthor:{...envelope,key:{remoteJid:phone,id:key.id}},
+  bot:{...envelope,message:{...envelope.message,messageContextInfo:{botMetadata:{}}}},
+}))test(`task evidence rejects ${kind} on backfill`,t=>{
+  const store=fixture();t.after(()=>store.close());
+  const m=normalizeWhatsApp(raw,'a',phone,'backfill');assert.ok(m);
+  store.saveMessage(m);store.saveWaMessage('a',phone,key.id,encode(raw));
+  assert.throws(()=>store.tasks.source('a',input(m),3000),changed);
+});
+
 test('requires matching raw text, chat, timestamp, direction and transport, including raw-only aliases',t=>{
   const store=fixture();t.after(()=>store.close());
   const m=normalizeWhatsApp(envelope,'a',phone,'backfill');assert.ok(m);store.saveMessage(m);

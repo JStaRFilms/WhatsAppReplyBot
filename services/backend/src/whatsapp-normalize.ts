@@ -85,6 +85,7 @@ export function inspectHistoryRaw(payload: string, forTask = false): RawHistoryE
       caption:raw.message?.imageMessage?.caption ?? '',timestamp:seconds} : undefined;
   // Keep the text out of ordinary history/search evidence and its version hashes.
   const taskText:RawHistoryEvidence['taskText'] = forTask && !restricted && !blank && !kind && raw.key.id && raw.key.remoteJid
+    && typeof raw.key.fromMe==='boolean' && !raw.message?.messageContextInfo?.botMetadata
     && !('historySearchRestricted' in record && record.historySearchRestricted !== false)
     ? {transportId:raw.key.id,chat:jidNormalizedUser(raw.key.remoteJid),direction:raw.key.fromMe ? 'outbound' : 'inbound',
       text:raw.message?.conversation ?? raw.message?.extendedTextMessage?.text ?? '',occurredAt:seconds*1000} : undefined;

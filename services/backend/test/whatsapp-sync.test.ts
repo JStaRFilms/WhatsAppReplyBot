@@ -488,7 +488,7 @@ function taskInput(m:Message) {
     displayVersion:historyDigest([m.id,m.text,m.editedAt ?? null,m.occurredAt,m.direction,m.authorship])};
 }
 
-test('bot metadata on a replay disqualifies human task evidence without changing history',async t=>{
+for(const bodyless of [true,false])test(`bot metadata on a ${bodyless?'bodyless':'text'} replay disqualifies task evidence without changing history`,async t=>{
   const f=await fixture(t);
   const event=raw('target',chat,false);
   await f.upsert([event],'append');
@@ -496,7 +496,7 @@ test('bot metadata on a replay disqualifies human task evidence without changing
   const input=taskInput(m),source=f.store.tasks.source('a',input,now);
   const task=f.store.tasks.create('a',source,'private',null,now);
   f.store.tasks.mutate('a',{action:'complete',id:task.id,expectedRevision:0,requestId:'finish-task'},now);
-  await f.upsert([{...event,message:{...event.message,messageContextInfo:{botMetadata:{}}}}],'append');
+  await f.upsert([{...event,message:{...(bodyless?{}:event.message),messageContextInfo:{botMetadata:{}}}}],'append');
   await f.upsert([event],'append');
   assert.equal(f.store['db'].prepare('SELECT 1 FROM owner_tasks WHERE id=?').get(task.id),undefined);
   assert.throws(()=>f.store.tasks.source('a',input,now),{code:'task_source_changed'});

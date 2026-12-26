@@ -33,7 +33,7 @@ export class OwnerTaskStore {
     db.exec(`CREATE TABLE IF NOT EXISTS task_identity (
       account_id TEXT NOT NULL, conversation_id TEXT NOT NULL, generation INTEGER NOT NULL,
       PRIMARY KEY(account_id,conversation_id));
-      CREATE TABLE IF NOT EXISTS task_source_restrictions (
+      CREATE TABLE IF NOT EXISTS task_source_edits (
         account_id TEXT NOT NULL, member_id TEXT NOT NULL, transport_id TEXT NOT NULL, direction TEXT NOT NULL,
         PRIMARY KEY(account_id,member_id,transport_id,direction));
       CREATE TABLE IF NOT EXISTS owner_tasks (
@@ -61,7 +61,7 @@ export class OwnerTaskStore {
 
   restrictSource(account:string,chat:string,transport:string,fromMe:boolean):void {
     if (!this.db.isTransaction) return this.store.transaction(()=>this.restrictSource(account,chat,transport,fromMe));
-    this.db.prepare('INSERT OR IGNORE INTO task_source_restrictions VALUES(?,?,?,?)')
+    this.db.prepare('INSERT OR IGNORE INTO task_source_edits VALUES(?,?,?,?)')
       .run(account,chat,transport,fromMe?'outbound':'inbound');
     this.recheck(account,this.store.waCanonical(account,chat),transport);
   }
@@ -97,7 +97,7 @@ export class OwnerTaskStore {
     const local=provenance==='accepted';
     if (whatsapp && (local ? !z.string().uuid().safeParse(m.id).success : m.id!==`wa:${memberId}:${m.transportId}`)) return;
     let timestamp:number|undefined=local ? undefined : m.occurredAt;
-    const restricted=this.db.prepare(`SELECT 1 FROM task_source_restrictions WHERE account_id=? AND member_id=?
+    const restricted=this.db.prepare(`SELECT 1 FROM task_source_edits WHERE account_id=? AND member_id=?
       AND transport_id=? AND direction=?`);
     for (const member of group.mapped) {
       if (restricted.get(account,member,m.transportId,m.direction)) return;

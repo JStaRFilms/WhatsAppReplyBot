@@ -603,6 +603,9 @@ export class WhatsAppAdapter {
     const transportId=raw.key.id;
     if (!transportId) return false;
     const existing=this.flow.store.eventMessages(this.flow.accountId,chat,transportId)[0];
+    if (existing && raw.message?.messageContextInfo?.botMetadata && raw.key.fromMe === (existing.direction==='outbound')) {
+      this.flow.store.tasks.restrictSource(this.flow.accountId,existing.conversationId,transportId,raw.key.fromMe);
+    }
     const bodyless=!message || partialMessage(message) || !message.media && !message.text.trim() && !!raw.message?.messageContextInfo;
     const restrictiveReplay=bodyless && (isViewOnce(raw) || hasReplayRestriction(raw));
     if (restrictiveReplay) {
@@ -620,9 +623,6 @@ export class WhatsAppAdapter {
       if(isViewOnce(raw)){this.flow.restrictSource(chat,transportId,'view_once');return false;}
       const {expiresAt:expiry,searchRestricted,activityMedia}=inspectHistoryRaw(encodeMessage(raw));
       // A replay can add restrictions without changing the displayed text or attachment.
-      if (raw.message?.messageContextInfo?.botMetadata && raw.key.fromMe === (existing.direction==='outbound')) {
-        this.flow.store.tasks.restrictSource(this.flow.accountId,existing.conversationId,transportId,raw.key.fromMe);
-      }
       if (searchRestricted && !(activityMedia && partialMessage(existing))
         && (!existing.media || !activityMedia && (existing.media.kind==='audio' || existing.media.kind==='image'))) {
         this.flow.store.saveWaMessage(this.flow.accountId,existing.conversationId,transportId,

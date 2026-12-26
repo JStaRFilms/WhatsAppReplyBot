@@ -358,13 +358,13 @@ export class SqliteStore {
     const copies=this.db.prepare(`SELECT payload FROM messages INDEXED BY message_transport_id
       WHERE account_id=? AND conversation_id IN (SELECT value FROM json_each(?))
       AND json_extract(payload,'$.transportId')=? ORDER BY rowid`);
-    // Receipt disambiguation checks unindexed component IDs. Only run it when all
-    // aliases belong to this group and the entire scoped outbox fits the budget.
-    const canCheckReceipts=this.waCanonical(accountId,canonical)===canonical
-      && !this.db.prepare(`SELECT 1 FROM wa_aliases WHERE account_id=? AND canonical=?
-        AND alias NOT IN (SELECT value FROM json_each(?)) LIMIT 1`).get(accountId,canonical,members)
+    // Receipt disambiguation includes mapped aliases even before they have a conversation.
+    const receiptAliases=this.db.prepare('SELECT alias FROM wa_aliases WHERE account_id=? AND canonical=? LIMIT ?')
+      .all(accountId,canonical,aliasLimit);
+    const canCheckReceipts=this.waCanonical(accountId,canonical)===canonical && receiptAliases.length<aliasLimit
       && !this.db.prepare(`SELECT 1 FROM outbox INDEXED BY outbox_conversation WHERE account_id=?
-        AND conversation_id IN (SELECT value FROM json_each(?)) LIMIT 1 OFFSET 100`).get(accountId,members);
+        AND conversation_id IN (SELECT value FROM json_each(?)) LIMIT 1 OFFSET 100`)
+        .get(accountId,JSON.stringify([canonical,...receiptAliases.map(row=>row.alias)]));
     let scanned=0;
     for (const row of rows) {
       if (++scanned>budget) return ContactInsights.parse(result);
@@ -397,6 +397,8 @@ export class SqliteStore {
     const canonical = (mapped === conversationId || /^\d+@lid$/.test(conversationId))
       && /^\d+@s\.whatsapp\.net$/.test(mapped) && canonicalFor(mapped) === mapped
       && conversation(mapped)?.kind === 'direct' ? mapped : conversationId;
+    const existing = read?.groups.get(canonical);
+    if (existing) return {mapped,canonical,memberIds:existing.memberIds,existing};
     const aliases = /^\d+@s\.whatsapp\.net$/.test(canonical) && canonicalFor(canonical) === canonical
       && conversation(canonical)?.kind === 'direct'
       ? (read ? read.aliasesByCanonical.get(canonical) ?? []
@@ -409,8 +411,7 @@ export class SqliteStore {
     if (read && read.accountId !== accountId) throw new DomainError('record_scope_conflict',403);
     const saved = read?.groups.get(conversationId);
     if (saved) return saved;
-    const {mapped,canonical,memberIds}=this.historyMembership(accountId,conversationId,read);
-    const existing = read?.groups.get(canonical);
+    const {mapped,canonical,memberIds,existing}=this.historyMembership(accountId,conversationId,read);
     if (existing) { read?.groups.set(conversationId,existing); return existing; }
     const conversation = (id:string) => read ? read.conversations.get(id) : this.conversation(accountId,id);
     const readState = read ? read.states.get(canonical) : undefined;

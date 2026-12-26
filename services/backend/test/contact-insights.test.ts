@@ -21,6 +21,7 @@ test('insights enforce scope, resolve raw restrictions across aliases and report
   t.after(()=>app.close());
   for (const c of [chat(phone),chat(lid),chat('other'),chat('foreign','b')]) store.saveConversation(c);
   store.saveWaAlias(accountId,lid,phone);
+  store.saveWaAlias(accountId,'456@lid',phone); // Verified before any chat exists for this alias.
   const headers={authorization:'Bearer synthetic','x-otherme-profile':'original','x-otherme-revision':'1'};
   const url=`/v1/conversations/${lid}/insights`;
   assert.equal((await app.inject({url})).statusCode,401);
@@ -69,6 +70,17 @@ test('insights enforce scope, resolve raw restrictions across aliases and report
   const capped=ContactInsights.parse((await app.inject({url,headers})).json());
   assert.equal(capped.recorded.total,4);
   assert.equal(capped.recent.find(r=>r.occurredAt===month)?.receipt,null);
+});
+
+test('an alias lookup reuses the canonical history group without enumerating members again',t=>{
+  const store=new SqliteStore();t.after(()=>store.close());
+  store.saveConversation(chat(phone));store.saveConversation(chat(lid));
+  store.saveWaAlias(accountId,lid,phone);
+  const read=store.historyRead(accountId);
+  const group=store.historyGroup(accountId,phone,read);
+  const enumerate=t.mock.method(read.aliasesByCanonical,'get');
+  assert.equal(store.historyGroup(accountId,lid,read),group);
+  assert.equal(enumerate.mock.callCount(),0);
 });
 
 test('physical row cap includes restricted rows and recent activity stays bounded',t=>{

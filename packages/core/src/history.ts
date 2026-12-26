@@ -6,6 +6,7 @@ export interface RawHistoryEvidence {
   unverifiedRaw?: boolean;
   searchRestricted?: boolean;
   plainPlaceholder?: boolean;
+  taskText?: {transportId:string;chat:string;direction:Message['direction'];text:string;occurredAt:number};
   activityMedia?: {kind:'audio'|'image';transportId:string;chat:string;direction:Message['direction'];caption:string;timestamp:number};
   deleted: boolean; viewOnce: boolean; expiresAt: number | null; mediaIdentity: string | null; conflict?:boolean;
 }

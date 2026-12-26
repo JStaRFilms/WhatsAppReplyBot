@@ -51,7 +51,7 @@ function ordinaryContent(raw: WAMessage, protobuf: unknown): boolean {
   // The adapter stores canonical encodings. Decoding alone silently skips unknown fields and invalid base64.
   return Buffer.from(proto.WebMessageInfo.encode(raw).finish()).toString('base64') === protobuf;
 }
-export function inspectHistoryRaw(payload: string): RawHistoryEvidence {
+export function inspectHistoryRaw(payload: string, forTask = false): RawHistoryEvidence {
   const value:unknown=JSON.parse(payload);
   const record=!!value && typeof value==='object' ? value : {};
   const conflict='historyConflict' in record && record.historyConflict===true;
@@ -83,7 +83,13 @@ export function inspectHistoryRaw(payload: string): RawHistoryEvidence {
     && !('historySearchRestricted' in record && record.historySearchRestricted !== false)
     ? {kind,transportId:raw.key.id,chat:jidNormalizedUser(raw.key.remoteJid),direction:raw.key.fromMe ? 'outbound' : 'inbound',
       caption:raw.message?.imageMessage?.caption ?? '',timestamp:seconds} : undefined;
+  // Keep the text out of ordinary history/search evidence and its version hashes.
+  const taskText:RawHistoryEvidence['taskText'] = forTask && !restricted && !blank && !kind && raw.key.id && raw.key.remoteJid
+    && !('historySearchRestricted' in record && record.historySearchRestricted !== false)
+    ? {transportId:raw.key.id,chat:jidNormalizedUser(raw.key.remoteJid),direction:raw.key.fromMe ? 'outbound' : 'inbound',
+      text:raw.message?.conversation ?? raw.message?.extendedTextMessage?.text ?? '',occurredAt:seconds*1000} : undefined;
   return {conflict,deleted:false,viewOnce:restrictedView,searchRestricted:restricted || blank || kind!==null,
+    ...(taskText ? {taskText} : {}),
     ...(plainPlaceholder ? {plainPlaceholder:true} : {}),
     ...(activityMedia ? {activityMedia} : {}),
     expiresAt:rawExpiry===null ? expiresAt : Math.min(rawExpiry,expiresAt ?? Infinity),mediaIdentity:attachmentIdentity(raw)};

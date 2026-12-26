@@ -140,7 +140,14 @@ export class MessageSearch {
     } else if (raw.some(e=>e.searchRestricted)) return {partial:false};
     const source=this.evidence.resolve(group,copies);
     if (source?.state!=='available' || source.unverifiedRaw || source.expiresAt!==null) return {partial:true};
-    return {partial:false,first,version:()=>sign([this.account,group.id,group.contacts,group.mapped,group.sourceEpoch,row.position,copies,raw])};
+    return {partial:false,first,copies,version:()=>sign([this.account,group.id,group.contacts,group.mapped,group.sourceEpoch,row.position,copies,raw])};
+  }
+
+  ordinaryText(memberId:string,messageId:string) {
+    const group=this.group(memberId), row=this.anchor(messageId);
+    if (!group || !row || row.chat!==memberId) return;
+    const {first,copies}=this.eligible(group,row);
+    if (first) return {group,first,copies};
   }
 
   private anchor(id:string) {

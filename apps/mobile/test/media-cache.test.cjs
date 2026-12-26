@@ -203,3 +203,139 @@ test('web private-storage unavailability uses a bounded session Blob fallback an
   const {createMediaStorage}=load('lib/media-cache-storage.web.ts',{'./media-cache':{MediaRecordSchema}},{Blob,Uint8Array,URL:{createObjectURL:()=> 'blob:session',revokeObjectURL(){}}});
   const storage=createMediaStorage();await storage.list();assert.equal(storage.persistent,false);
 });
+function timerFixture(saved=storageFixture()){
+  const scheduled=[],cleared=[];
+  const mod=load('lib/media-cache.ts',{'zod':{z},'./api':api,'./media-cache-storage':{createMediaStorage:()=>saved.storage}},
+    {URL,Uint8Array,AbortController,performance:{now:()=>0},
+      setTimeout:(fn,ms)=>{if(ms===0)return setTimeout(fn,0);const handle={synthetic:true,fn,ms};scheduled.push(handle);return handle;},
+      clearTimeout:timer=>{if(timer?.synthetic)cleared.push(timer);else clearTimeout(timer);},
+      setInterval:()=>1,clearInterval(){}});
+  return {...fixture(saved,mod),scheduled,cleared};
+}
+test('two stalled in-flight previews cancel cleanly and never starve a 10MiB video viewer',async()=>{
+  // Stage 1: two previews stalled in metadata validation (even when transport ignores abort).
+  const meta=fixture(),metaSource=meta.client.mediaSource.bind(meta.client),metaGates=[],metaSignals=[];
+  meta.client.mediaSource=async(chat,id,variant,signal)=>{
+    if(variant==='preview'){const gate=deferred();metaGates.push(gate);metaSignals.push(signal);await gate.promise;}
+    return metaSource(chat,id,variant,signal);
+  };
+  const mp1=meta.cache.acquire(reference('meta-1'),'preview','thumbnail').catch(error=>error);
+  const mp2=meta.cache.acquire(reference('meta-2'),'preview','thumbnail').catch(error=>error);
+  await settle();assert.equal(metaGates.length,2);assert.equal(meta.cache.slots,2);
+  meta.cache.setViewerOpen(true);
+  const metaVideo=await meta.cache.acquire(reference('video-1'),'video','viewer');
+  assert.equal(metaVideo.getSnapshot(),true);assert.equal(metaVideo.mime,'video/mp4');
+  assert.ok(metaSignals.every(signal=>signal.aborted));
+  assert.ok((await mp1) instanceof Error);assert.ok((await mp2) instanceof Error);
+  assert.ok(meta.calls.some(call=>call[0]==='metadata' && call[1]==='video-1' && call[2]==='video'));
+  assert.ok(meta.calls.some(call=>call[0]==='binary' && call[1]==='video-1' && call[2]==='video'));
+  metaGates.forEach(gate=>gate.resolve());await settle();
+  metaVideo.release();assert.equal(meta.cache.slots,0);meta.close();
+
+  // Stage 2: two previews stalled in abort-responsive binary downloads (8MiB live, 16MiB transient, 2/2 reads).
+  const bin=fixture(),binContent=bin.client.mediaContent.bind(bin.client),binSignals=[];
+  bin.client.mediaContent=async(source,signal)=>{
+    if(source.variant==='preview'){
+      binSignals.push(signal);
+      await new Promise((_resolve,reject)=>{
+        const onAbort=()=>reject(new Error('Aborted'));
+        if(signal.aborted){onAbort();return;}
+        signal.addEventListener('abort',onAbort,{once:true});
+      });
+    }
+    return binContent(source,signal);
+  };
+  const bp1=bin.cache.acquire(reference('bin-1'),'preview','thumbnail').catch(error=>error);
+  const bp2=bin.cache.acquire(reference('bin-2'),'preview','thumbnail').catch(error=>error);
+  await settle();assert.equal(binSignals.length,2);assert.equal(bin.cache.slots,2);
+  const binVideo=await bin.cache.acquire(reference('video-2'),'video','viewer');
+  assert.equal(binVideo.getSnapshot(),true);assert.equal(binVideo.mime,'video/mp4');
+  assert.ok(binSignals.every(signal=>signal.aborted));
+  assert.ok((await bp1) instanceof Error);assert.ok((await bp2) instanceof Error);
+  assert.equal(bin.cache.slots,1);
+  binVideo.release();assert.equal(bin.cache.slots,0);bin.close();
+});
+test('video viewer defers until capacity frees without exceeding 16MiB or deadlocking on unreleased media',async()=>{
+  // Two previews stalled in non-aborting binary downloads unwind asynchronously; viewer defers and opens once free.
+  const f=timerFixture(),gates=new Map(),content=f.client.mediaContent.bind(f.client);
+  f.client.mediaContent=async(source,signal)=>{
+    if(source.variant==='preview'){const gate=deferred();gates.set(source.messageId,gate);await gate.promise;}
+    return content(source,signal);
+  };
+  const p1=f.cache.acquire(reference('slow-1'),'preview','thumbnail').catch(error=>error);
+  const p2=f.cache.acquire(reference('slow-2'),'preview','thumbnail').catch(error=>error);
+  await settle();assert.equal(gates.size,2);assert.equal(f.cache.slots,2);
+  f.cache.setViewerOpen(true);
+  let videoResolved=false;
+  const videoPromise=f.cache.acquire(reference('slow-video'),'video','viewer').then(handle=>{videoResolved=true;return handle;});
+  await settle();assert.equal(videoResolved,false);
+  // Single-viewer limit and no thumbnail line-cutting remain enforced while waiting.
+  await assert.rejects(f.cache.acquire(reference('second-viewer'),'video','viewer'),/Close other media/);
+  f.cache.setViewerOpen(false);
+  await assert.rejects(f.cache.acquire(reference('cutter'),'preview','thumbnail'),/Close other media/);
+  gates.get('slow-1').resolve();gates.get('slow-2').resolve();
+  const video=await videoPromise;
+  assert.equal(video.getSnapshot(),true);assert.equal(video.mime,'video/mp4');
+  assert.ok((await p1) instanceof Error);assert.ok((await p2) instanceof Error);
+  assert.equal(f.cache.slots,1);video.release();assert.equal(f.cache.slots,0);f.close();
+
+  // Bounded wait times out cleanly when old handles from a replaced binding are never released (no deadlock).
+  const old=timerFixture();
+  const retained=await Promise.all([0,1].map(id=>old.cache.acquire(reference('retained-'+id),'preview','thumbnail')));
+  old.cache.dispose(false);
+  const replacement=fixture(old.saved,{MediaCache:old.MediaCache});
+  const beforeTimers=old.scheduled.length;
+  const timedOut=replacement.cache.acquire(reference('stuck-video'),'video','viewer');
+  await settle();
+  const waitTimer=old.scheduled.slice(beforeTimers).find(timer=>timer.ms>0 && timer.ms<=10000);
+  assert.ok(waitTimer,'Expected bounded capacity wait timer');
+  waitTimer.fn();
+  await assert.rejects(timedOut,/Close other media/);
+  assert.equal(replacement.cache.slots,0);
+  retained.forEach(handle=>handle.release());
+  const recovered=await replacement.cache.acquire(reference('recovered-video'),'video','viewer');
+  assert.equal(recovered.getSnapshot(),true);recovered.release();assert.equal(replacement.cache.slots,0);replacement.close();
+});
+test('aborting a waiting video viewer cleans up timers, viewer slots and read queues immediately',async()=>{
+  // Abort while waiting for live capacity behind two stalled previews.
+  const f=timerFixture(),gates=[],content=f.client.mediaContent.bind(f.client);
+  f.client.mediaContent=async(source,signal)=>{
+    if(source.variant==='preview'){const gate=deferred();gates.push(gate);await gate.promise;}
+    return content(source,signal);
+  };
+  const p1=f.cache.acquire(reference('hold-1'),'preview','thumbnail').catch(error=>error);
+  const p2=f.cache.acquire(reference('hold-2'),'preview','thumbnail').catch(error=>error);
+  await settle();assert.equal(gates.length,2);
+  const abort1=new AbortController(),beforeTimers=f.scheduled.length;
+  const v1=f.cache.acquire(reference('abort-cap'),'video','viewer',abort1.signal);
+  await settle();
+  const capTimer=f.scheduled.slice(beforeTimers).find(timer=>timer.ms>0 && timer.ms<=10000);
+  assert.ok(capTimer);
+  abort1.abort();
+  await assert.rejects(v1,/not visible/);
+  assert.ok(f.cleared.includes(capTimer),'Capacity wait timer must be cleared on abort');
+  assert.equal(f.cache.slots,2);
+  gates.forEach(gate=>gate.resolve());
+  assert.ok((await p1) instanceof Error);assert.ok((await p2) instanceof Error);
+  assert.equal(f.cache.slots,0);
+
+  // Abort while queued in boundedRead waiting for one stalled 4MiB preview (8MiB + 20MiB > 24MiB transient).
+  gates.length=0;
+  const p3=f.cache.acquire(reference('hold-3'),'preview','thumbnail').catch(error=>error);
+  await settle();assert.equal(gates.length,1);
+  const abort2=new AbortController(),beforeReadTimers=f.scheduled.length;
+  const v2=f.cache.acquire(reference('abort-read'),'video','viewer',abort2.signal);
+  await settle();
+  const readTimer=f.scheduled.slice(beforeReadTimers).find(timer=>timer.ms===45000);
+  assert.ok(readTimer,'Expected video to queue in boundedRead behind stalled preview');
+  abort2.abort();
+  await assert.rejects(v2,/cancelled|not visible/);
+  assert.ok(f.cleared.includes(readTimer),'boundedRead wait timer must be cleared on abort');
+  assert.equal(f.cache.slots,1);
+  gates[0].resolve();assert.ok((await p3) instanceof Error);assert.equal(f.cache.slots,0);
+
+  // Subsequent viewer acquisition succeeds cleanly with zero leaked slots.
+  const v3=await f.cache.acquire(reference('after-abort'),'video','viewer');
+  assert.equal(v3.getSnapshot(),true);assert.equal(v3.mime,'video/mp4');
+  v3.release();assert.equal(f.cache.slots,0);f.close();
+});

@@ -76,6 +76,12 @@ export class SqliteStore {
       CREATE TABLE IF NOT EXISTS api_requests (
         account_id TEXT NOT NULL, request_id TEXT NOT NULL, payload_hash TEXT NOT NULL,
         result TEXT NOT NULL, PRIMARY KEY(account_id,request_id));
+      CREATE TABLE IF NOT EXISTS ai_usage (
+        account_id TEXT NOT NULL, call_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+        started_at INTEGER NOT NULL, purpose TEXT NOT NULL CHECK(purpose IN ('reply','summary','asr')),
+        model TEXT NOT NULL, prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER,
+        cost_usd REAL CHECK(cost_usd >= 0), PRIMARY KEY(account_id,call_id));
+      CREATE INDEX IF NOT EXISTS ai_usage_chat ON ai_usage(account_id,conversation_id);
       CREATE TABLE IF NOT EXISTS draft_usage (
         account_id TEXT NOT NULL, day INTEGER NOT NULL, conversation_id TEXT NOT NULL,
         attempts INTEGER NOT NULL, background_attempts INTEGER NOT NULL,
@@ -1052,6 +1058,34 @@ export class SqliteStore {
         (json_extract(payload,'$.state')='stale' AND json_extract(payload,'$.reviewHold')=1))
       ORDER BY rowid`).all(accountId,JSON.stringify(memberIds)).map(row=>Draft.parse(JSON.parse(Payload.parse(row).payload)));
   }
+  beginAiCall(accountId:string,conversationId:string,purpose:'reply'|'summary'|'asr',model:string) {
+    const callId=randomUUID();
+    this.db.prepare(`INSERT INTO ai_usage(account_id,call_id,conversation_id,started_at,purpose,model)
+      VALUES(?,?,?,?,?,?)`).run(accountId,callId,conversationId,Date.now(),purpose,model);
+    // Keep an unknown-cost row even if the request times out or the process stops.
+    return (usage:{promptTokens:number|null;completionTokens:number|null;totalTokens:number|null;costUsd:number|null})=>{
+      this.db.prepare(`UPDATE ai_usage SET prompt_tokens=?,completion_tokens=?,total_tokens=?,cost_usd=?
+        WHERE account_id=? AND call_id=? AND cost_usd IS NULL AND prompt_tokens IS NULL
+          AND completion_tokens IS NULL AND total_tokens IS NULL`)
+        .run(usage.promptTokens,usage.completionTokens,usage.totalTokens,usage.costUsd,accountId,callId);
+    };
+  }
+
+  aiUsage(accountId:string,memberIds?:string[]) {
+    const rows=this.db.prepare(`SELECT purpose,COUNT(*) AS calls,SUM(cost_usd) AS knownCostUsd,
+      COUNT(*)-COUNT(cost_usd) AS unknownCostCalls,SUM(total_tokens) AS reportedTokens
+      FROM ai_usage WHERE account_id=? ${memberIds ? 'AND conversation_id IN (SELECT value FROM json_each(?))' : ''}
+      GROUP BY purpose ORDER BY purpose`).all(accountId,...(memberIds ? [JSON.stringify(memberIds)] : []));
+    const byPurpose=z.array(z.object({purpose:z.enum(['reply','summary','asr']),calls:z.number(),
+      knownCostUsd:z.number().nullable(),unknownCostCalls:z.number(),reportedTokens:z.number().nullable()})).parse(rows);
+    return {
+      calls:byPurpose.reduce((n,row)=>n+row.calls,0),
+      knownCostUsd:byPurpose.every(row=>row.knownCostUsd===null) ? null : byPurpose.reduce((n,row)=>n+(row.knownCostUsd ?? 0),0),
+      unknownCostCalls:byPurpose.reduce((n,row)=>n+row.unknownCostCalls,0),
+      byPurpose,
+    };
+  }
+
   draftUsage(accountId: string, memberIds: string[], day: number): { attempts: number; accountBackgroundAttempts: number } {
     return z.object({attempts:z.number(),accountBackgroundAttempts:z.number()}).parse(this.db.prepare(`SELECT
       COALESCE(SUM(CASE WHEN conversation_id IN (SELECT value FROM json_each(?)) THEN attempts ELSE 0 END),0) AS attempts,

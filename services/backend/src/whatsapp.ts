@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { z } from 'zod';
 import { DomainError, historyDigest, automaticDecision, automaticTrigger, partialMessage, eventIdentity, aiAccess, inPermittedHours, type Workflow, type MessageMutation, type Message, type Conversation, type OutgoingReceipt } from '@replybot/core';
-import { directJid, normalizeWhatsApp, isViewOnce, inspectHistoryRaw, decodeStoredMessage, attachmentIdentity, messageId } from './whatsapp-normalize.ts';
+import { directJid, normalizeWhatsApp, isViewOnce, hasReplayRestriction, inspectHistoryRaw, decodeStoredMessage, attachmentIdentity, messageId } from './whatsapp-normalize.ts';
 import { downloadAttachment, mediaDeadline } from './whatsapp-media.ts';
 import { baileysLogger, safeWhatsAppError } from './whatsapp-diagnostics.ts';
 import { decryptSecretEdit } from './whatsapp-secret-edit.ts';
@@ -594,30 +594,39 @@ export class WhatsAppAdapter {
     return stored;
   }
   private receiveContent(raw: WAMessage, source: Message['source'], chat: string): boolean {
-    this.conversation(chat);
-    if (!raw.key.fromMe && raw.pushName !== undefined) this.flow.observeContactNames(chat,{wa_notify:raw.pushName},source !== 'live');
     const canonicalQuote = (id: string) => this.flow.store.waCanonical(this.flow.accountId, id);
     const message = normalizeWhatsApp(raw,this.flow.accountId,chat,source,
       id=>this.flow.store.historyGroup(this.flow.accountId,chat).memberIds.includes(id),canonicalQuote);
-    if (!message) return false;
-    const candidates = this.flow.store.eventMessages(this.flow.accountId,chat,message.transportId);
-    const existing = candidates[0];
+    const transportId=raw.key.id;
+    if (!transportId) return false;
+    const existing=this.flow.store.eventMessages(this.flow.accountId,chat,transportId)[0];
+    const bodyless=!message || partialMessage(message) || !message.media && !message.text.trim() && !!raw.message?.messageContextInfo;
+    const restrictiveReplay=bodyless && (isViewOnce(raw) || hasReplayRestriction(raw));
+    if (restrictiveReplay) {
+      if (!existing || existing.direction!==(raw.key.fromMe ? 'outbound' : 'inbound')) return false;
+    } else {
+      if (!message || bodyless && existing) return false;
+      this.conversation(chat);
+      if (!raw.key.fromMe && raw.pushName !== undefined) this.flow.observeContactNames(chat,{wa_notify:raw.pushName},source !== 'live');
+    }
     if (existing) {
       const sourceRef = this.flow.store.historySource(this.flow.accountId,chat,existing.id,this.clock());
       if (sourceRef?.state !== 'available') return false;
       const stored = this.flow.store.waMessage(this.flow.accountId,existing.conversationId,existing.transportId);
       const original = decodeStoredMessage(stored);
-      if(isViewOnce(raw)){this.flow.restrictSource(chat,message.transportId,'view_once');return false;}
+      if(isViewOnce(raw)){this.flow.restrictSource(chat,transportId,'view_once');return false;}
       const {expiresAt:expiry,searchRestricted,activityMedia}=inspectHistoryRaw(encodeMessage(raw));
       // A replay can add restrictions without changing the displayed text or attachment.
-      if (searchRestricted && (!existing.media || !activityMedia && (existing.media.kind==='audio' || existing.media.kind==='image'))) {
-        this.flow.store.saveWaMessage(this.flow.accountId,existing.conversationId,message.transportId,
+      if (searchRestricted && !(activityMedia && partialMessage(existing))
+        && (!existing.media || !activityMedia && (existing.media.kind==='audio' || existing.media.kind==='image'))) {
+        this.flow.store.saveWaMessage(this.flow.accountId,existing.conversationId,transportId,
           JSON.stringify({...JSON.parse(stored ?? '{}'),historySearchRestricted:true}));
       }
       if (expiry !== null && (sourceRef.expiresAt === null || expiry < sourceRef.expiresAt)) {
-        this.flow.restrictSource(chat,message.transportId,'expiry',expiry);
+        this.flow.restrictSource(chat,transportId,'expiry',expiry);
         if (expiry <= this.clock()) return false;
       }
+      if (!message || bodyless) return false;
       if(!partialMessage(existing)){
         // A replay of the original cannot displace an edit folded into its upsert.
         if (existing.editedAt !== undefined && original?.message?.editedMessage && existing.direction === message.direction && !message.media) return false;
@@ -650,7 +659,7 @@ export class WhatsAppAdapter {
       const full: WAMessage = {...(original ?? raw),key:original?.key ?? {...raw.key,remoteJid:existing.conversationId},message:raw.message ?? null};
       return this.flow.recoverMessage(chat,{...message,id:existing.id},encodeMessage(full));
     }
-    if (this.hasTombstone(chat,message.transportId)) return false;
+    if (!message || this.hasTombstone(chat,message.transportId)) return false;
     const observed = this.flow.observe(message,raw.key.fromMe === true,isViewOnce(raw) ? undefined : encodeMessage(raw));
     if (observed && source === 'backfill') this.status.historyMessages++;
     if (observed && source === 'live' && message.direction === 'inbound' && automaticTrigger(message)) {

@@ -126,13 +126,16 @@ export class MessageSearch {
     if (mode==='activity' && first.media) {
       // A mapped alias can carry raw evidence even when it has no normalized copy.
       let identity:string|null=null;
+      let timestamp:number|undefined;
       for (const {present,evidence} of records) {
         if (!present) continue;
         const media=evidence.activityMedia;
         if (!media || media.kind!==first.media.kind || media.direction!==first.direction || media.caption!==first.text
           || media.transportId!==first.transportId || !group.mapped.includes(media.chat)
-          || identity && evidence.mediaIdentity && identity!==evidence.mediaIdentity) return {partial:true};
+          || identity && evidence.mediaIdentity && identity!==evidence.mediaIdentity
+          || timestamp!==undefined && timestamp!==media.timestamp) return {partial:true};
         identity ??= evidence.mediaIdentity;
+        timestamp=media.timestamp;
       }
     } else if (raw.some(e=>e.searchRestricted)) return {partial:false};
     const source=this.evidence.resolve(group,copies);

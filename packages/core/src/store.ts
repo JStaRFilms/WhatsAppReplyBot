@@ -1001,11 +1001,11 @@ export class SqliteStore {
       else {
         const next = z.record(z.string(),z.unknown()).parse(JSON.parse(payload));
         // Ordinary media is never searchable, but saving it again is not a restrictive replay.
-        const incoming=old.activityMedia ? this.searchEvidence(payload) : undefined;
-        const sameMedia=incoming?.activityMedia && incoming.mediaIdentity===old.mediaIdentity
-          && historyDigest(incoming.activityMedia)===historyDigest(old.activityMedia);
+        const incoming=old.activityMedia || old.plainPlaceholder ? this.searchEvidence(payload) : undefined;
+        const ordinaryMedia=incoming?.activityMedia && (old.plainPlaceholder || incoming.mediaIdentity===old.mediaIdentity
+          && historyDigest(incoming.activityMedia)===historyDigest(old.activityMedia));
         payload = JSON.stringify({...next,...(old.conflict ? {historyConflict:true} : {}),
-          ...(old.searchRestricted && !sameMedia ? {historySearchRestricted:true} : {}),
+          ...(old.searchRestricted && !ordinaryMedia ? {historySearchRestricted:true} : {}),
           ...(old.viewOnce ? {historyViewOnce:true} : {}),...(old.expiresAt !== null ? {historyExpiresAt:Math.min(old.expiresAt,this.rawEvidence(payload).expiresAt ?? Infinity)} : {})});
       }
     }
@@ -1013,7 +1013,7 @@ export class SqliteStore {
     this.db.prepare('INSERT INTO wa_messages VALUES(?,?,?,?) ON CONFLICT(account_id,conversation_id,transport_id) DO UPDATE SET payload=excluded.payload').run(accountId, conversationId, transportId, payload);
     const evidence=this.searchEvidence(payload);
     // A search-only decoder restriction must not invalidate AI or media state.
-    const historyState=(raw:RawHistoryEvidence)=>historyDigest({...raw,searchRestricted:undefined,activityMedia:undefined});
+    const historyState=(raw:RawHistoryEvidence)=>historyDigest({...raw,searchRestricted:undefined,activityMedia:undefined,plainPlaceholder:undefined});
     const sourceChanged = previous !== undefined && historyState(this.rawEvidence(previous)) !== historyState(evidence);
     if (sourceChanged || evidence.deleted || evidence.conflict || evidence.viewOnce || evidence.unverifiedRaw
       || evidence.expiresAt!==null || evidence.searchRestricted) this.invalidateSearch(accountId);

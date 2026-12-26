@@ -19,30 +19,33 @@ export function attachmentIdentity(raw: WAMessage): string | null {
     item.mimetype ?? null,'width' in item ? item.width : null,'height' in item ? item.height : null,'seconds' in item ? item.seconds : null,
     content?.imageMessage ? 'image' : content?.stickerMessage ? 'sticker' : content?.videoMessage ? 'video' : 'audio'])).digest('hex');
 }
-function ordinaryContent(raw: WAMessage, protobuf: unknown): boolean {
-  // Inspect the original content. Normalization unwraps ephemeral messages and loses that restriction.
+export function hasReplayRestriction(raw: WAMessage): boolean {
+  // Inspect the original envelope even when normalization yields no body.
   const message = raw.message;
-  if (!message || !raw.key.id || !/^\d+(?::\d+)?@(?:s\.whatsapp\.net|c\.us|lid)$/.test(raw.key.remoteJid ?? '')
-    || !(Number(raw.messageTimestamp) > 0) || raw.messageStubType != null || raw.revokeMessageTimestamp
+  if (message?.ephemeralMessage || raw.messageStubType != null || raw.revokeMessageTimestamp
     || raw.ephemeralDuration || Number(raw.ephemeralStartTimestamp) > 0 || raw.keepInChat
     || raw.statusPsa || raw.isMentionedInStatus || raw.statusMentionMessageInfo || raw.statusMentions?.length
-    || raw.statusMentionSources?.length || raw.statusAlreadyViewed || raw.quarantinedMessage) return false;
-  const metadata=message.messageContextInfo;
+    || raw.statusMentionSources?.length || raw.statusAlreadyViewed || raw.quarantinedMessage) return true;
+  const metadata=message?.messageContextInfo;
   const association=metadata?.messageAssociation;
   const type=association?.associationType;
   if (metadata?.messageAddOnDurationInSecs != null || metadata?.messageAddOnExpiryType != null
     || association?.parentMessageKey?.remoteJid==='status@broadcast'
-    || type != null && proto.MessageAssociation.AssociationType[type]?.startsWith('STATUS_')) return false;
-  const extended = message.extendedTextMessage;
-  const media = message.imageMessage ?? message.audioMessage;
-  const field = message.imageMessage ? 'imageMessage' : message.audioMessage ? 'audioMessage' : extended ? 'extendedTextMessage' : 'conversation';
+    || type != null && proto.MessageAssociation.AssociationType[type]?.startsWith('STATUS_')) return true;
+  const extended = message?.extendedTextMessage;
+  const media = message?.imageMessage ?? message?.audioMessage;
   const context = media?.contextInfo ?? extended?.contextInfo;
-  if (!media && !(message.conversation ?? extended?.text)?.trim() || extended?.viewOnce || media?.viewOnce
-    || Object.keys(message).some(key => key !== 'messageContextInfo' && key !== field)
-    || context?.expiration || context?.disappearingMode || context?.ephemeralSharedSecret
+  return !!(extended?.viewOnce || media?.viewOnce || context?.expiration || context?.disappearingMode || context?.ephemeralSharedSecret
     || context?.remoteJid === 'status@broadcast' || context?.forwardOrigin === proto.ContextInfo.ForwardOrigin.STATUS
     || context?.statusAttributionType || context?.statusSourceType != null || context?.statusAttributions?.length
-    || context?.isGroupStatus || context?.statusAudienceMetadata) return false;
+    || context?.isGroupStatus || context?.statusAudienceMetadata);
+}
+function ordinaryContent(raw: WAMessage, protobuf: unknown): boolean {
+  const message = raw.message;
+  if (!message || !raw.key.id || !/^\d+(?::\d+)?@(?:s\.whatsapp\.net|c\.us|lid)$/.test(raw.key.remoteJid ?? '')
+    || !(Number(raw.messageTimestamp) > 0) || hasReplayRestriction(raw)) return false;
+  const field = message.imageMessage ? 'imageMessage' : message.audioMessage ? 'audioMessage' : message.extendedTextMessage ? 'extendedTextMessage' : 'conversation';
+  if (Object.keys(message).some(key => key !== 'messageContextInfo' && key !== field)) return false;
   // The adapter stores canonical encodings. Decoding alone silently skips unknown fields and invalid base64.
   return Buffer.from(proto.WebMessageInfo.encode(raw).finish()).toString('base64') === protobuf;
 }
@@ -70,11 +73,15 @@ export function inspectHistoryRaw(payload: string): RawHistoryEvidence {
   const restricted = malformed || restrictedView || expiresAt !== null || conflict || ('deleted' in record && record.deleted === true)
     || !('protobuf' in record && ordinaryContent(raw,record.protobuf));
   const kind = raw.message?.imageMessage ? 'image' : raw.message?.audioMessage ? 'audio' : null;
+  const blank = !kind && !(raw.message?.conversation ?? raw.message?.extendedTextMessage?.text)?.trim();
+  const plainPlaceholder = blank && !restricted && !('historySearchRestricted' in record)
+    && !raw.message?.messageContextInfo && !raw.message?.extendedTextMessage?.contextInfo;
   const activityMedia:RawHistoryEvidence['activityMedia'] = !restricted && kind && raw.key.id && raw.key.remoteJid
     && !('historySearchRestricted' in record && record.historySearchRestricted !== false)
     ? {kind,transportId:raw.key.id,chat:jidNormalizedUser(raw.key.remoteJid),direction:raw.key.fromMe ? 'outbound' : 'inbound',
-      caption:raw.message?.imageMessage?.caption ?? ''} : undefined;
-  return {conflict,deleted:false,viewOnce:restrictedView,searchRestricted:restricted || kind!==null,
+      caption:raw.message?.imageMessage?.caption ?? '',timestamp:seconds} : undefined;
+  return {conflict,deleted:false,viewOnce:restrictedView,searchRestricted:restricted || blank || kind!==null,
+    ...(plainPlaceholder ? {plainPlaceholder:true} : {}),
     ...(activityMedia ? {activityMedia} : {}),
     expiresAt:rawExpiry===null ? expiresAt : Math.min(rawExpiry,expiresAt ?? Infinity),mediaIdentity:attachmentIdentity(raw)};
 }

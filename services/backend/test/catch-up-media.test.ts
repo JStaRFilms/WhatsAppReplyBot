@@ -9,8 +9,8 @@ const phone='123@s.whatsapp.net',lid='345@lid';
 const key={remoteJid:phone,id:'reply',fromMe:true};
 const audio={audioMessage:{ptt:true,seconds:2,mimetype:'audio/ogg'}};
 const image={imageMessage:{caption:'reply caption',mimetype:'image/jpeg'}};
-function encode(content:proto.IMessage,markers:Record<string,unknown>={},remote=key) {
-  const bytes=proto.WebMessageInfo.encode({key:remote,messageTimestamp:2,message:content}).finish();
+function encode(content:proto.IMessage,markers:Record<string,unknown>={},remote=key,messageTimestamp=2) {
+  const bytes=proto.WebMessageInfo.encode({key:remote,messageTimestamp,message:content}).finish();
   return JSON.stringify({protobuf:Buffer.from(bytes).toString('base64'),...markers});
 }
 function fixture(content:proto.IMessage) {
@@ -34,6 +34,13 @@ for (const [kind,content] of Object.entries({audio,image})) test(`${kind} replie
     assert.deepEqual(result.items,[]);assert.equal(result.partial,false);
     assert.deepEqual(store.searchMessages('a',{query:'caption'}).hits,[]);
   }
+});
+
+for(const timestamp of [1,3]) test(`raw alias time ${timestamp} compares with WhatsApp time, not local send time`,t=>{
+  const {store,save,review}=fixture(audio);t.after(()=>store.close());
+  save(encode(audio,{},key,3));
+  save(encode(audio,{},{...key,remoteJid:lid},timestamp),lid);
+  const result=review();assert.deepEqual(result.items,[]);assert.equal(result.partial,timestamp!==3);
 });
 
 test('restricted, mixed and mismatched raw media cannot verify a reply through an alias',()=>{

@@ -5,7 +5,8 @@ import type { Message } from './contracts.ts';
 export interface RawHistoryEvidence {
   unverifiedRaw?: boolean;
   searchRestricted?: boolean;
-  activityMedia?: {kind:'audio'|'image';transportId:string;chat:string;direction:Message['direction'];caption:string};
+  plainPlaceholder?: boolean;
+  activityMedia?: {kind:'audio'|'image';transportId:string;chat:string;direction:Message['direction'];caption:string;timestamp:number};
   deleted: boolean; viewOnce: boolean; expiresAt: number | null; mediaIdentity: string | null; conflict?:boolean;
 }
 export interface HistorySource {

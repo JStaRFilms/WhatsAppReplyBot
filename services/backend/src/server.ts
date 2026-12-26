@@ -491,6 +491,12 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     const {requestId} = DismissStaleDraftsInput.parse(request.body);
     return flow.dismissStaleDrafts(requestId);
   });
+  app.get('/v1/ai-usage', async () => options.store.aiUsage(accountId));
+  app.get('/v1/conversations/:id/ai-usage', async request => {
+    const {id}=Id.parse(request.params);
+    flow.conversation(id);
+    return options.store.aiUsage(accountId,options.store.historyGroup(accountId,id).memberIds);
+  });
   app.get('/v1/conversations/:id/draft-budget', async request => {
     const {id} = Id.parse(request.params);
     flow.conversation(id);

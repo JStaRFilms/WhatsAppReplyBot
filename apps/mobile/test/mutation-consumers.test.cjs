@@ -38,7 +38,7 @@ test('Settings uses the typed consent response before snapshot refresh and keys 
   const component=load('app/(tabs)/settings.tsx',{react:h.react,'react-native':{Text:'text',TextInput:'input',View:'view'},zod:require('zod'),
     'expo-router':{useLocalSearchParams:()=>({})},'../../lib/responsive':{useWideLayout:()=>false},
     '../../lib/app-state':{useApp:()=>app},'../../components/ui':{Page:'page',Button:'button'},'../../components/whatsapp-connection':{WhatsAppConnection:'whatsapp'},
-    '../../components/profile-controls':{ProfileControls:'profiles'},'../../components/release-settings':{ReleaseSettings:'extension'},'../../lib/theme':{fonts:{}}});
+    '../../components/profile-controls':{ProfileControls:'profiles'},'../../components/ai-usage':{AiUsage:'usage'},'../../components/release-settings':{ReleaseSettings:'extension'},'../../lib/theme':{fonts:{}}});
   const render=()=>h.commit(component.default);
   assert.equal(nodes(render()).find(node=>node.type==='extension').key,'accepted-binding-a');button(render(),'Enable AI').props.onPress();response.resolve({consent:true});await settle();
   button(render(),'Pause AI');assert.equal(app.snapshot.modelConsent,false);assert.equal(calls.length,1);

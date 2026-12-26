@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
+  <title>Otherme Echo</title>
+  <rect width="128" height="128" rx="30" fill="#131619"/>
+  <path fill="#A4C0FF" d="M26 80C24 75 23 70 23 64A41 41 0 0 1 96 38.4L78 47A22 22 0 0 0 42 64Q42 70 45 75L24 87Q22 88 23 85Z"/>
+  <path fill="#528DFF" transform="rotate(180 64 64)" d="M26 80C24 75 23 70 23 64A41 41 0 0 1 96 38.4L78 47A22 22 0 0 0 42 64Q42 70 45 75L24 87Q22 88 23 85Z"/>
+</svg>

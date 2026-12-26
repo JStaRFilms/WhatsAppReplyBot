@@ -7,16 +7,20 @@ test('Android registers after public sign-in, follows one cold tap and clears re
   const h=hooks(),listeners=new Map(),tokens=[],opened=[];
   const listen=name=>fn=>{listeners.set(name,fn);return {remove:()=>listeners.delete(name)};};
   let granted=false,reads=0,cleared=0,prompts=0,lookups=0;
+  class ApiError extends Error{constructor(code){super(code);this.code=code;}}
+  const errors=[];
+  const expired='cd53f477-c0be-4387-86c9-452cabc34a10';
   const alertId='ad53f477-c0be-4387-86c9-452cabc34a10';
   const response={notification:{request:{content:{data:{alertId}}}}};
   const app={publicAccess:false,status:'online',client:{scope:{},async request(path,schema,body){
     if(body){tokens.push(body.token);return schema.parse({ok:true});}
+    if(path.endsWith(expired))throw new ApiError('notification_expired');
     assert.equal(path,'/v1/android/notifications/'+alertId);
     if(++lookups===1)await new Promise(resolve=>setImmediate(resolve));
     return schema.parse({conversationId:'chat'});
-  }},reportError:assert.fail,refresh:async()=>{}};
+  }},reportError:e=>errors.push(e),refresh:async()=>{}};
   const {useMessageNotifications}=load('lib/message-notifications.android.ts',{
-    react:h.react,zod:require('zod'),'./app-state':{useApp:()=>app},
+    react:h.react,'./api':{ApiError},zod:require('zod'),'./app-state':{useApp:()=>app},
     'expo-router':{useRouter:()=>({push:r=>opened.push(r.params.id)})},
     'react-native':{AppState:{addEventListener:(name,fn)=>listen(name)(fn)}},
     'expo-notifications':{
@@ -47,6 +51,10 @@ test('Android registers after public sign-in, follows one cold tap and clears re
   assert.equal(prompts,1);assert.equal(lookups,2);assert.equal(reads,1);
   assert.deepEqual(opened,['chat']);
   assert.equal(cleared,1);
+  const stale={notification:{request:{content:{data:{alertId:expired}}}}};
+  listeners.get('tap')(stale);await flush();
+  listeners.get('tap')(stale);await flush();
+  assert.equal(cleared,2);assert.equal(errors.length,1);
   cleanup();
   assert.equal(listeners.size,0);
 });

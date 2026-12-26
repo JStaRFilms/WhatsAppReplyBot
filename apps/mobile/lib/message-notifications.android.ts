@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as Notifications from 'expo-notifications';
 import { z } from 'zod';
+import { ApiError } from './api';
 import { useApp } from './app-state';
 
 const route='/v1/android/notifications';
@@ -55,8 +56,13 @@ export function useMessageNotifications() {
         router.push({pathname:'/conversation/[id]',params:{id:conversationId}});
         lastTap.current=id;
         Notifications.clearLastNotificationResponse();
-      } catch {
-        if (active && opening===id) reportError('Open Chats to find this message.');
+      } catch (error) {
+        if (!active || opening!==id) return;
+        if (error instanceof ApiError && error.code==='notification_expired') {
+          lastTap.current=id;
+          Notifications.clearLastNotificationResponse();
+        }
+        reportError('Open Chats to find this message.');
       } finally {
         if (opening===id) opening=null;
       }

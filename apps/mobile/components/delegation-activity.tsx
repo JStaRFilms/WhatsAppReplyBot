@@ -9,7 +9,7 @@ type Allowance = Extract<DelegationActivity, { status: 'active' }>['allowance'];
 
 function outcomes(counts: Allowance['automatic'], demo: boolean) {
   const parts = [];
-  if (counts.accepted) parts.push(`${counts.accepted} ${demo ? 'simulated acceptances' : 'accepted by WhatsApp'}`);
+  if (counts.accepted) parts.push(`${counts.accepted} ${demo ? (counts.accepted === 1 ? 'simulated acceptance' : 'simulated acceptances') : 'accepted by WhatsApp'}`);
   for (const state of ['queued', 'dispatching', 'unknown', 'failed', 'cancelled'] as const) {
     if (counts[state]) parts.push(`${counts[state]} ${state}`);
   }

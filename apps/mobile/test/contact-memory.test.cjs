@@ -11,6 +11,7 @@ const path='/v1/conversations/chat%2Fa/memories?replyConsent=1';
 const off={revision:0,consent:false,replyConsent:false,memories:[]};
 const saved={revision:2,consent:true,replyConsent:false,memories:[entry]};
 const enabled={...saved,revision:3,replyConsent:true};
+class UnconfirmedMutationError extends Error {}
 function fixture(){
   const h=lifecycleHooks(),calls=[],located=[];
   const request=(path,schema,input,signal)=>{
@@ -20,7 +21,7 @@ function fixture(){
   const app={client:{request},mutate:request};
   const props={conversationId:'chat/a',colors:{},messages:[source],onLocate:id=>located.push(id)};
   const {ContactMemoryDetails}=load('components/contact-memory.tsx',{react:h.react,'react-native':{View:'view',Text:'text',Pressable:'press',TextInput:'input'},
-    '@noble/hashes/sha2':require('@noble/hashes/sha2'),'@noble/hashes/utils':require('@noble/hashes/utils'),
+     '../lib/api':{UnconfirmedMutationError},'@noble/hashes/sha2':require('@noble/hashes/sha2'),'@noble/hashes/utils':require('@noble/hashes/utils'),
     '@replybot/core/api':core,'../lib/app-state':{useApp:()=>app},'../lib/uuid':{randomUUID:()=>`request-${calls.length}`},'../lib/theme':{fonts:{}},'./ui':{Button:'button'}},{AbortController,crypto:{}});
   const render=()=>h.commit(()=>ContactMemoryDetails(props));
   const button=name=>{const b=nodes(render()).find(n=>n.props?.label===name);assert.ok(b,'missing '+name);return b.props;};
@@ -82,6 +83,16 @@ test('reopening during opt-in waits for settlement and revokes against the fresh
   await resolve({...enabled,revision:4});press('Stop using memories in replies');
   assert.equal(calls[3].input.expectedRevision,4);assert.equal(calls[3].input.consent,false);
   await resolve({...saved,revision:5});h.unmount();
+});
+
+test('an unconfirmed opt-in stays unknown until a newer revision arrives',async()=>{
+  const {h,calls,press,resolve,reopen,button,render}=fixture();await resolve(saved);
+  press('Use memories in replies');press('Allow memories in replies');reopen();
+  calls[1].reject(new UnconfirmedMutationError());await settle();
+  await resolve(saved);button('Reload memory');
+  reopen();await settle();await resolve(saved);press('Reload memory');render();
+  await settle();await resolve(enabled);button('Stop using memories in replies');
+  assert.equal(calls.filter(c=>c.input).length,1);h.unmount();
 });
 
 test('failed opt-in refreshes only the reopened contact and never retries the write',async()=>{

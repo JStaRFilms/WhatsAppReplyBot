@@ -1,11 +1,27 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { OwnerTask, TaskSource, TaskSourceInput } from './api.ts';
+import { OwnerTask, type TaskGroup, TaskListInput, TaskMutation, TaskPage, TaskReceipt, TaskSource, TaskSourceInput } from './api.ts';
 import { DomainError, type Message } from './contracts.ts';
 import { historyDigest } from './history.ts';
 import type { MessageSearch } from './message-search.ts';
 import type { SqliteStore } from './store.ts';
+
+const cursorKey=randomBytes(32);
+const Edge=z.object({at:OwnerTask.shape.createdAt,id:OwnerTask.shape.id});
+type Edge=z.infer<typeof Edge>;
+const Cursor=z.tuple([TaskPage.shape.asOf,Edge,z.string()]);
+function encode(account:string,group:TaskGroup,asOf:number,edge:Edge) {
+  const tag=createHmac('sha256',cursorKey).update(JSON.stringify([account,group,asOf,edge])).digest('base64url');
+  return Buffer.from(JSON.stringify([asOf,edge,tag])).toString('base64url');
+}
+function decode(account:string,group:TaskGroup,cursor:string) {
+  try {
+    const [asOf,edge]=Cursor.parse(JSON.parse(Buffer.from(cursor,'base64url').toString()));
+    if (encode(account,group,asOf,edge)===cursor) return {asOf,edge};
+  } catch { /* Treat malformed and mismatched cursors alike. */ }
+  throw new DomainError('invalid_task_cursor',422);
+}
 
 const changed=()=>new DomainError('task_source_changed');
 const Stored=OwnerTask.extend({transportId:z.string(),generation:z.number(),fingerprint:z.string()});
@@ -24,6 +40,9 @@ export class OwnerTaskStore {
         due_at INTEGER, completed_at INTEGER, created_at INTEGER NOT NULL, revision INTEGER NOT NULL,
         PRIMARY KEY(account_id,id), UNIQUE(account_id,message_id,text),
         FOREIGN KEY(account_id,message_id) REFERENCES messages(account_id,id) ON DELETE CASCADE);
+      CREATE INDEX IF NOT EXISTS tasks_dated ON owner_tasks(account_id,due_at,id) WHERE completed_at IS NULL;
+      CREATE INDEX IF NOT EXISTS tasks_undated ON owner_tasks(account_id,created_at,id) WHERE completed_at IS NULL AND due_at IS NULL;
+      CREATE INDEX IF NOT EXISTS tasks_done ON owner_tasks(account_id,completed_at,id) WHERE completed_at IS NOT NULL;
       CREATE INDEX IF NOT EXISTS tasks_event ON owner_tasks(account_id,conversation_id,transport_id);`);
   }
 
@@ -110,6 +129,80 @@ export class OwnerTaskStore {
     const current=this.evidence(account,task,now);
     if (current && current.fingerprint===fingerprint && current.generation===generation && current.transportId===transportId) return task;
     this.erase(account,id);
+  }
+
+  mutate(account:string,input:TaskMutation,now:number):TaskReceipt {
+    const parsed=TaskMutation.safeParse(input);
+    if (!parsed.success) throw new DomainError('invalid_task_input',422);
+    const body=parsed.data;
+    const hash=historyDigest(['owner-task',body]);
+    const receipt=this.store.transaction(()=>{
+      const saved=this.store.request(account,body.requestId);
+      if (saved) {
+        if (saved.hash!==hash) throw new DomainError('request_id_conflict');
+        const prior=TaskReceipt.parse(saved.result);
+        if (!prior.deleted && !this.get(account,prior.id,now)) return;
+        return prior;
+      }
+      let result:TaskReceipt;
+      if (body.action==='create') {
+        const {id,revision}=this.create(account,body.source,body.text,body.dueAt,now);
+        result={id,revision,deleted:false};
+      } else {
+        const task=this.get(account,body.id,now);
+        if (!task) return;
+        if (task.revision!==body.expectedRevision || (body.action==='complete' && task.completedAt!==null)
+          || (body.action==='reopen' && task.completedAt===null)) throw new DomainError('task_changed');
+        if (body.action==='delete') this.erase(account,task.id);
+        else {
+          const {text,dueAt}=body.action==='update' ? body : task;
+          const completedAt=body.action==='update' ? task.completedAt : body.action==='complete' ? now : null;
+          const updated=this.db.prepare(`UPDATE OR IGNORE owner_tasks SET text=?,due_at=?,completed_at=?,revision=revision+1
+            WHERE account_id=? AND id=?`).run(text,dueAt,completedAt,account,task.id);
+          if (!updated.changes) throw new DomainError('task_duplicate');
+        }
+        result={id:task.id,revision:task.revision+1,deleted:body.action==='delete'};
+      }
+      this.store.saveRequest(account,body.requestId,hash,result);
+      return result;
+    });
+    // get() can erase invalid evidence. Commit that deletion before reporting the conflict.
+    if (!receipt) throw new DomainError('task_gone');
+    return receipt;
+  }
+
+  list(account:string,input:TaskListInput,now:number):TaskPage {
+    const parsed=TaskListInput.safeParse(input);
+    if (!parsed.success) {
+      const cursorError=parsed.error.issues.some(issue=>issue.path[0]==='cursor');
+      throw new DomainError(cursorError?'invalid_task_cursor':'invalid_task_input',422);
+    }
+    const {group,cursor}=parsed.data;
+    const {asOf,edge}=cursor ? decode(account,group,cursor) : {asOf:now,edge:undefined};
+    const dated=group==='due' || group==='upcoming';
+    const column=dated?'due_at':group==='done'?'completed_at':'created_at';
+    const index=dated?'tasks_dated':group==='done'?'tasks_done':'tasks_undated';
+    // A signed upcoming edge already exceeds asOf. A second lower bound makes SQLite
+    // seek from asOf instead of the edge, rescanning earlier pages.
+    const boundary=group==='due'?' AND due_at <= ?':group==='upcoming' && !edge?' AND due_at > ?':'';
+    const filter=group==='done'?'completed_at IS NOT NULL':group==='undated'
+      ? 'completed_at IS NULL AND due_at IS NULL' : 'completed_at IS NULL'+boundary;
+    const direction=dated?'ASC':'DESC';
+    return this.store.transaction(()=>{
+      const rows=this.db.prepare(`SELECT ${column} AS at,id FROM owner_tasks INDEXED BY ${index}
+        WHERE account_id=? AND ${filter} ${edge?`AND (${column},id) ${dated?'>':'<'} (?,?)`:''}
+        ORDER BY ${column} ${direction},id ${direction} LIMIT 21`)
+        .all(account,...(boundary?[asOf]:[]),...(edge?[edge.at,edge.id]:[]));
+      const items:OwnerTask[]=[];
+      // Advance by scanned keys even if every candidate on this page is erased.
+      const page=rows.slice(0,20).map(row=>Edge.parse(row));
+      for (const {id} of page) {
+        const task=this.get(account,id,now);
+        if (task) items.push(task);
+      }
+      const last=page.at(-1);
+      return {group,asOf,items,nextCursor:last && rows.length>20 ? encode(account,group,asOf,last) : null};
+    });
   }
 
   erase(account:string,id:string):void {

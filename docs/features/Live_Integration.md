@@ -19,6 +19,20 @@ backend uses a separate database and auth folder from the demo. The LAN listener
 requires the owner token, rejects non-private clients and permits only configured
 browser origins. Phone setup does not expose the OpenRouter key.
 
+## Cancelling a link
+
+Settings opts into `pairingId` with `?pairing=1` on `GET /v1/whatsapp` and
+`POST /v1/whatsapp/connect`. The ID follows one unpaired attempt across QR
+rotations and automatic retries. Expiry of the PC viewer only ends that display;
+Settings can still show the current QR on this device.
+
+`POST /v1/whatsapp/cancel` takes `requestId` and `pairingId` under the same
+owner and profile checks. It stops pending retries, clears the QR and expires
+the viewer. A stale ID or a session that already has pairing credentials returns
+409, even before WhatsApp reports it connected. Cancel never logs out, deletes
+credentials, changes the owner lock or removes history. Older clients receive
+no new status fields unless they opt in.
+
 ## Data storage
 
 The live SQLite database adds account-scoped WhatsApp message keys/raw payloads

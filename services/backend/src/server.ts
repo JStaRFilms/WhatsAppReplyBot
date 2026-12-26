@@ -380,13 +380,14 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
   app.get('/v1/contact-names', async () => options.store.contactNameSettings(accountId));
   app.post('/v1/contact-names', async request => flow.setContactNames(ContactNamesInput.parse(request.body)));
   app.post('/v1/contact-names/import', {bodyLimit:512*1024}, async request => flow.importContactNames(ContactNamesImportInput.parse(request.body)));
-  const whatsappStatus = () => {
+  const whatsappStatus = (query: unknown) => {
     const status = whatsapp?.snapshot() ?? { state: 'disconnected', qr: null, error: null, historyMessages: 0 };
     if (status.state === 'connected' || status.state === 'error' || blocked()) pcDisplay?.expire();
     const display = pcDisplay?.snapshot();
-    return { ...status, ...(display ? { pcDisplay: display } : {}) };
+    const pairingId = z.object({ pairing: z.literal('1') }).safeParse(query).success ? whatsapp?.pairingId : undefined;
+    return { ...status, ...(display ? { pcDisplay: display } : {}), ...(pairingId ? { pairingId } : {}) };
   };
-  app.get('/v1/whatsapp', async () => whatsappStatus());
+  app.get('/v1/whatsapp', async request => whatsappStatus(request.query));
   const connects = new Map<string, { displayOnPc: boolean; work: Promise<void> }>();
   app.post('/v1/whatsapp/connect', async request => {
     const input = Request.extend({ confirm: z.literal(true), displayOnPc: z.boolean().optional() }).strict().parse(request.body);
@@ -399,14 +400,24 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
       const work = (async () => {
         try {
           await whatsapp.start();
-          if (intent && pcQrDisplay && options.onPcDisplay && !blocked() && !shutdownStarted) {
+          const display = pcDisplay.snapshot();
+          if (intent && pcQrDisplay && options.onPcDisplay && !blocked() && !shutdownStarted
+            && display?.state === 'requested' && display.requestId === intent.requestId) {
             try { await options.onPcDisplay(intent); } catch { pcDisplay?.unavailable(intent); }
           }
         } catch (error) { if (intent) pcDisplay?.expire(); throw error; }
       })();
       operation = { displayOnPc, work }; connects.set(input.requestId, operation);
     }
-    await operation.work; return whatsappStatus();
+    await operation.work; return whatsappStatus(request.query);
+  });
+  app.post('/v1/whatsapp/cancel', async request => {
+    const { pairingId } = Request.extend({ pairingId: z.string().uuid() }).strict().parse(request.body);
+    const stopping = whatsapp?.cancelPairing(pairingId);
+    if (!stopping) throw new DomainError('pairing_not_active', 409);
+    pcDisplay.expire();
+    await stopping;
+    return whatsappStatus(request.query);
   });
   app.post('/v1/whatsapp/disconnect', async request => {
     Request.strict().parse(request.body);pcDisplay?.expire();replyWindow.clear(); await whatsapp?.stop(); return { disconnected: true };

@@ -39,7 +39,7 @@ const withSecret = (message: WAMessage): WAMessage => ({...message,message:{...m
 
 type Config = Parameters<typeof makeWASocket>[0];
 type Send = ReturnType<typeof makeWASocket>['sendMessage'];
-async function fixture(t: TestContext, sendMessage?: Send, open = true) {
+async function fixture(t: TestContext, sendMessage?: Send, open = true, saved = true) {
   const auth = mkdtempSync(join(tmpdir(),'otherme-sync-'));
   writeFileSync(join(auth,'owner-identity.json'),JSON.stringify({owner}));
   const store = new SqliteStore();
@@ -48,7 +48,7 @@ async function fixture(t: TestContext, sendMessage?: Send, open = true) {
   const adapter = new WhatsAppAdapter(flow,auth,async message => {incoming.push(message);},undefined,() => now,true);
   const sockets: {ev:EventEmitter;config:Config;cache:MessageRetryManager}[] = [];
   Object.defineProperties(adapter,{
-    loadAuth:{value:async () => ({state:{creds:{me:{id:owner}},keys:{}},saveCreds:async () => {}})},
+    loadAuth:{value:async () => ({state:{creds:saved ? {me:{id:owner}} : {},keys:{}},saveCreds:async () => {}})},
     makeSocket:{value:(config: Config) => {
       const ev = new EventEmitter();
       const cache = new MessageRetryManager(pino({level:'silent'}),config.maxMsgRetryCount ?? 0);
@@ -66,6 +66,56 @@ async function fixture(t: TestContext, sendMessage?: Send, open = true) {
   if (open) first.ev.emit('connection.update',{connection:'open'});
   return {store,flow,adapter,incoming,sockets,upsert,wait,...first};
 }
+
+test('cancel drains pending QR work and late socket events cannot restore or cancel a replacement', async t => {
+  const f = await fixture(t,undefined,false,false);
+  const id = f.adapter.pairingId; assert.ok(id);
+  f.ev.emit('connection.update',{qr:'synthetic'}); await f.wait();
+  assert.ok(f.adapter.snapshot().qr);
+  f.ev.emit('connection.update',{qr:'delayed'});
+  const drain = f.adapter.cancelPairing(id); assert.ok(drain);
+  assert.equal(f.adapter.snapshot().qr,null);
+  await drain;
+  await f.adapter.start();
+  const next = f.adapter.pairingId; assert.ok(next); assert.notEqual(next,id);
+  f.ev.emit('connection.update',{qr:'late',connection:'open'}); await f.wait();
+  assert.equal(f.adapter.cancelPairing(id),undefined);
+  assert.equal(f.adapter.pairingId,next);
+  assert.equal(f.adapter.snapshot().state,'connecting'); assert.equal(f.adapter.snapshot().qr,null);
+});
+
+test('QR timeout remains cancellable during backoff and delayed socket startup', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const f = await fixture(t,undefined,false,false);
+  const timeout = () => f.ev.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:DisconnectReason.timedOut}}}});
+  const id = f.adapter.pairingId; assert.ok(id); timeout();
+  assert.equal(f.adapter.pairingId,id);
+  await f.adapter.cancelPairing(id);
+  t.mock.timers.tick(32000); await setImmediate(); assert.equal(f.sockets.length,1);
+  let release = () => {};
+  const version = new Promise<void>(resolve => { release = resolve; });
+  Object.defineProperty(f.adapter,'loadVersion',{value:async()=>{ await version; return undefined; }});
+  const starting = f.adapter.start(); await setImmediate();
+  const next = f.adapter.pairingId; assert.ok(next);
+  const stopping = f.adapter.cancelPairing(next);
+  release(); await starting; await stopping;
+  assert.equal(f.sockets.length,1); assert.equal(f.adapter.snapshot().state,'disconnected');
+});
+
+test('saved, newly paired before restart, and connected sessions reject cancellation', async t => {
+  const saved = await fixture(t,undefined,false);
+  assert.equal(saved.adapter.pairingId,undefined);
+  const f = await fixture(t,undefined,false,false);
+  const id = f.adapter.pairingId; assert.ok(id);
+  f.config.auth.creds.me = {id:owner,name:'Synthetic'};
+  f.ev.emit('creds.update',{me:f.config.auth.creds.me});
+  assert.equal(f.adapter.cancelPairing(id),undefined);
+  f.ev.emit('connection.update',{isNewLogin:true});
+  assert.equal(f.adapter.cancelPairing(id),undefined);
+  f.ev.emit('connection.update',{connection:'open'});
+  assert.equal(f.adapter.cancelPairing(id),undefined);
+  f.adapter.requireReady();
+});
 
 test('allows device and server stanzas while ingesting only normalized direct chats', async t => {
   const f = await fixture(t);

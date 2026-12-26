@@ -56,6 +56,31 @@ test('explicit scoped intent starts once and only matching nonce/instance/scope 
     assert.equal((await status()).pcDisplay.state, 'expired');
   } finally { await app.close(); }
 });
+test('pairing ID is opt-in and only current scoped cancellation expires the viewer', async t => {
+  const wa = adapter(t);
+  const id = '00000000-0000-4000-8000-000000000001';
+  t.mock.getter(WhatsAppAdapter.prototype,'pairingId',()=>id);
+  const cancel = t.mock.method(WhatsAppAdapter.prototype,'cancelPairing',(value:string)=>{
+    if(value!==id)return undefined;
+    wa.status.state='disconnected'; wa.status.qr=null;
+    return Promise.resolve();
+  });
+  const app = createApp({ store:new SqliteStore(), token:'synthetic-owner-token', accountId:scope.accountId, profileScope:scope,
+    launcher:identity, whatsapp:{authDir:'unused-synthetic-auth'}, onPcDisplay:async()=>{} });
+  const post = (pairingId:string, revision='7') => app.inject({method:'POST',url:'/v1/whatsapp/cancel',
+    headers:{...headers,'x-otherme-revision':revision},payload:{requestId:'cancel',pairingId}});
+  try {
+    const link = await app.inject({method:'POST',url:'/v1/whatsapp/connect?pairing=1',headers,payload:{requestId:'link',confirm:true,displayOnPc:true}});
+    assert.equal(link.json().pairingId,id);
+    assert.equal((await app.inject({url:'/v1/whatsapp',headers})).json().pairingId,undefined);
+    assert.equal((await post(id,'6')).statusCode,409); assert.equal(cancel.mock.callCount(),0);
+    assert.equal((await post('00000000-0000-4000-8000-000000000002')).statusCode,409);
+    const current = (await app.inject({url:'/v1/whatsapp?pairing=1',headers})).json();
+    assert.equal(current.pairingId,id); assert.equal(current.pcDisplay.state,'requested');
+    const result = await post(id);
+    assert.equal(result.statusCode,200); assert.equal(result.json().qr,null); assert.equal(result.json().pcDisplay.state,'expired');
+  } finally { await app.close(); }
+});
 test('omitted display intent stays valid and absent owning launcher is honestly unavailable', async t => {
   const wa = adapter(t);
   const app = createApp({ store: new SqliteStore(), token: 'synthetic-owner-token', accountId: scope.accountId, profileScope: scope,

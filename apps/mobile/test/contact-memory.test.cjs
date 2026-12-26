@@ -95,6 +95,23 @@ test('an unconfirmed opt-in stays unknown until a newer revision arrives',async(
   assert.equal(calls.filter(c=>c.input).length,1);h.unmount();
 });
 
+test('an undelivered opt-in can be fenced off explicitly without another memory edit',async()=>{
+  const {h,calls,press,resolve,reopen,button,render}=fixture();
+  const empty={...saved,memories:[]};
+  await resolve(empty);
+  press('Use memories in replies');press('Allow memories in replies');reopen();
+  calls[1].reject(new UnconfirmedMutationError());await settle();await resolve(empty);
+  assert.equal(calls.length,3);
+  press('Set reply memory to Off');
+  assert.equal(calls[3].input.consent,false);
+  assert.equal(calls[3].input.expectedRevision,empty.revision);
+  calls[3].reject(new Error());await settle();press('Reload memory');render();await settle();
+  await resolve(empty);press('Set reply memory to Off');
+  await resolve({...empty,revision:3});button('Use memories in replies');
+  assert.deepEqual(calls.filter(c=>c.input).map(c=>c.input.consent),[true,false,false]);
+  h.unmount();
+});
+
 test('failed opt-in refreshes only the reopened contact and never retries the write',async()=>{
   const {h,calls,press,resolve,reopen,props,button}=fixture();await resolve(saved);
   press('Use memories in replies');press('Allow memories in replies');reopen();

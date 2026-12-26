@@ -37,12 +37,13 @@ export function ContactMemoryDetails({conversationId,colors,messages,onLocate}:M
   const [editor,setEditor]=useState<Editor | null>(null);
   const [text,setText]=useState('');
   const [kind,setKind]=useState<'fact'|'preference'>('fact');
+  const [unverified,setUnverified]=useState(false);
   const [busy,setBusy]=useState(false);
   const current=useRef<ContactMemoriesWithReplyConsent | null>(null);
   const read=useRef<AbortController | null>(null);
   useLayoutEffect(()=>{
     const controller=new AbortController();read.current=controller;
-    setEditor(null);setText('');setError('');setBusy(false);setData(null);
+    setEditor(null);setText('');setError('');setBusy(false);setData(null);setUnverified(false);
     const load=async()=>{
       const writes=pendingPermissions.get(client);
       const pending=writes?.get(path);
@@ -52,7 +53,7 @@ export function ContactMemoryDetails({conversationId,colors,messages,onLocate}:M
         const result=await client.request(path,ContactMemoriesWithReplyConsent,undefined,controller.signal);
         if(controller.signal.aborted)return;
         if(unconfirmed!==undefined && result.revision<=unconfirmed){
-          setError('Could not verify the reply permission change. Reload memory to check again.');
+          setUnverified(true);current.current=result;setData(result);
           return;
         }
         if(pending && writes?.get(path)===pending)writes.delete(path);
@@ -86,7 +87,7 @@ export function ContactMemoryDetails({conversationId,colors,messages,onLocate}:M
     try{
       const request=ContactMemoryInput.parse({requestId:randomUUID(),expectedRevision:data.revision,action,
         ...(action==='consent'?{consent:!data.consent}:
-          action==='reply_consent'?{consent:!data.replyConsent}:action==='propose' && source?{
+          action==='reply_consent'?{consent:!unverified && !data.replyConsent}:action==='propose' && source?{
           kind,text:text.trim(),sourceIds:[source.id],sourceVersions:[bytesToHex(sha256(JSON.stringify([source.id,source.text,source.editedAt])))],
         }:action==='correct'?{id,text:text.trim()}:{id})});
       const write=mutate(path,ContactMemoriesWithReplyConsent,request);
@@ -94,7 +95,7 @@ export function ContactMemoryDetails({conversationId,colors,messages,onLocate}:M
         const writes:PermissionWrites=pendingPermissions.get(client) ?? new Map();
         pendingPermissions.set(client,writes);
         const revision=data.revision;
-        const settled=write.then(()=>undefined,error=>error instanceof UnconfirmedMutationError ? revision : undefined);
+        const settled=write.then(()=>undefined,error=>unverified || error instanceof UnconfirmedMutationError ? revision : undefined);
         writes.set(path,settled);
         void settled.then(unconfirmed=>{
           if(unconfirmed===undefined && writes.get(path)===settled)writes.delete(path);
@@ -102,13 +103,18 @@ export function ContactMemoryDetails({conversationId,colors,messages,onLocate}:M
       }
       const result=await write;
       if(read.current!==controller || controller?.signal.aborted)return;
-      current.current=result;setData(result);setEditor(null);setText('');setBusy(false);
+      current.current=result;setData(result);setUnverified(false);setEditor(null);setText('');setBusy(false);
     }catch(e){
       if(read.current!==controller || controller?.signal.aborted)return;
       const code=e && typeof e==='object' && 'code' in e && typeof e.code==='string' ? e.code : '';
       setError(failures[code] ?? 'Could not verify the change. Reload memory to check what was saved.');
     }
   };
+  if(unverified)return <>
+    <Text style={copy}>Could not verify whether replies can use memories. Check again or turn this permission off. Your saved memories will stay.</Text>
+    <Button label="Set reply memory to Off" disabled={busy} colors={colors} onPress={()=>void change('reply_consent')}/>
+    <Button label="Reload memory" disabled={busy} secondary colors={colors} onPress={()=>setReload(n=>n+1)}/>
+  </>;
   const cancel=<Button label="Cancel" colors={colors} disabled={busy} secondary onPress={()=>{setEditor(null);setText('');}}/>;
   if(!data.consent)return <><Text style={copy}>Save facts and preferences you choose for this contact. Otherme never adds them automatically. Using memories in AI replies is off by default and needs separate permission.</Text>
     <Button label="Enable memory" colors={colors} disabled={busy} onPress={()=>void change('consent')}/></>;

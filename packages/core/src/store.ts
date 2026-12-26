@@ -1,3 +1,5 @@
+import { MessageSearch } from './message-search.ts';
+import type { MessageSearchInput, MessageSearchSource } from './api.ts';
 import { WritingGuidanceStore } from './writing-guidance.ts';
 import { ContactMemoryStore } from './contact-memory.ts';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
@@ -174,6 +176,9 @@ export class SqliteStore {
       CREATE UNIQUE INDEX IF NOT EXISTS message_account_id ON messages(account_id,id);
       CREATE TABLE IF NOT EXISTS message_views (account_id TEXT NOT NULL,message_id TEXT NOT NULL,PRIMARY KEY(account_id,message_id),
         FOREIGN KEY(account_id,message_id) REFERENCES messages(account_id,id));
+      CREATE TABLE IF NOT EXISTS message_search_epochs (account_id TEXT PRIMARY KEY,epoch INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS message_search_time ON messages(account_id,json_extract(payload,'$.occurredAt'),id);
+      CREATE INDEX IF NOT EXISTS message_search_fence ON messages(account_id);
       CREATE INDEX IF NOT EXISTS message_paging ON messages(account_id,conversation_id,json_extract(payload,'$.occurredAt'),id);
       CREATE INDEX IF NOT EXISTS message_time ON messages(account_id,conversation_id,json_extract(payload,'$.occurredAt') DESC);
       CREATE UNIQUE INDEX IF NOT EXISTS message_transport_id ON messages(
@@ -290,6 +295,38 @@ export class SqliteStore {
       viewOnce:record.historyViewOnce === true,
       expiresAt:typeof record.historyExpiresAt === 'number' ? record.historyExpiresAt : null,
       mediaIdentity:historyDigest(value)};
+  }
+  private searchEvidence(payload:string|undefined) {
+    const evidence=this.rawEvidence(payload);
+    if (payload && payload.includes('historySearchRestricted') && z.object({historySearchRestricted:z.literal(true)}).safeParse(JSON.parse(payload)).success)
+      return {...evidence,searchRestricted:true};
+    return evidence;
+  }
+  private invalidateSearch(accountId:string) {
+    this.db.prepare(`INSERT INTO message_search_epochs VALUES(?,1) ON CONFLICT(account_id) DO UPDATE SET epoch=epoch+1`).run(accountId);
+  }
+  private searchRead<T>(accountId:string,now:number,read:(reader:MessageSearch)=>T):T {
+    const nested=this.db.isTransaction;
+    try {
+      if (!nested) this.db.exec('BEGIN');
+      const result=read(new MessageSearch(this.db,accountId,{
+        conversation:id=>this.conversation(accountId,id),
+        raw:(id,transport)=>this.searchEvidence(this.waMessage(accountId,id,transport)),
+        resolve:(group,copies)=>this.resolveHistorySource(accountId,group,copies,now),
+      }));
+      if (!nested) this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      if (!nested && this.db.isTransaction) this.db.exec('ROLLBACK');
+      if (error instanceof DomainError) throw error;
+      throw new DomainError('search_unavailable',503);
+    }
+  }
+  searchMessages(accountId:string,input:MessageSearchInput,now=Date.now()) {
+    return this.searchRead(accountId,now,reader=>reader.search(input));
+  }
+  openSearchSource(accountId:string,input:MessageSearchSource,now=Date.now()) {
+    return this.searchRead(accountId,now,reader=>reader.open(input));
   }
   historyProjectionVersion(accountId: string): number {
     const row = this.db.prepare('SELECT history_projection_version AS version FROM account_settings WHERE account_id=?').get(accountId);
@@ -919,6 +956,7 @@ export class SqliteStore {
     this.memory.resetProposalScope(accountId,alias);
     this.memory.resetProposalScope(accountId,canonical);
     this.db.prepare('INSERT INTO wa_aliases(account_id,alias,canonical) VALUES(?,?,?) ON CONFLICT(account_id,alias) DO NOTHING').run(accountId, alias, canonical);
+    this.invalidateSearch(accountId);
     this.bumpHistory(accountId,canonical,true,previous.revision,previous.sourceEpoch);
     const group=this.historyGroup(accountId,canonical);
     if (group.memberIds.includes(alias)) {
@@ -944,18 +982,23 @@ export class SqliteStore {
     if (!this.db.isTransaction) {this.transaction(()=>this.saveWaMessage(accountId,conversationId,transportId,payload));return;}
     const previous = this.waMessage(accountId,conversationId,transportId);
     if (previous !== undefined) {
-      const old = this.rawEvidence(previous);
+      const old = this.searchEvidence(previous);
       if (old.deleted) payload = JSON.stringify({deleted:true});
       else {
         const next = z.record(z.string(),z.unknown()).parse(JSON.parse(payload));
         payload = JSON.stringify({...next,...(old.conflict ? {historyConflict:true} : {}),
+          ...('searchRestricted' in old && old.searchRestricted ? {historySearchRestricted:true} : {}),
           ...(old.viewOnce ? {historyViewOnce:true} : {}),...(old.expiresAt !== null ? {historyExpiresAt:Math.min(old.expiresAt,this.rawEvidence(payload).expiresAt ?? Infinity)} : {})});
       }
     }
     if (previous === payload) return;
     this.db.prepare('INSERT INTO wa_messages VALUES(?,?,?,?) ON CONFLICT(account_id,conversation_id,transport_id) DO UPDATE SET payload=excluded.payload').run(accountId, conversationId, transportId, payload);
     const evidence=this.rawEvidence(payload);
-    const sourceChanged = previous !== undefined && historyDigest(this.rawEvidence(previous)) !== historyDigest(evidence);
+    // A search-only decoder restriction must not invalidate AI or media state.
+    const historyState=(raw:RawHistoryEvidence)=>historyDigest({...raw,searchRestricted:undefined});
+    const sourceChanged = previous !== undefined && historyState(this.rawEvidence(previous)) !== historyState(evidence);
+    if (sourceChanged || evidence.deleted || evidence.conflict || evidence.viewOnce || evidence.unverifiedRaw
+      || evidence.expiresAt!==null || ('searchRestricted' in evidence && evidence.searchRestricted)) this.invalidateSearch(accountId);
     this.bumpHistory(accountId,conversationId,sourceChanged);
     if (sourceChanged) this.suppressAsr(accountId,conversationId,transportId);
     const message=this.eventMessages(accountId,conversationId,transportId)[0];
@@ -1144,6 +1187,8 @@ export class SqliteStore {
     const previous = this.conversation(record.accountId,record.id);
     this.put('conversations', Conversation.parse(record));
     const group = this.historyGroup(record.accountId,record.id);
+    if (previous ? previous.contactId!==record.contactId || previous.kind!==record.kind : group.memberIds.length>1)
+      this.invalidateSearch(record.accountId);
     if (previous && previous.contactId !== record.contactId) {
       // The verified mapping survives even when the canonical chat stops being direct.
       this.guidance.fence(record.accountId,'erase',this.waCanonical(record.accountId,record.id));
@@ -1187,7 +1232,9 @@ export class SqliteStore {
     this.bumpHistory(message.accountId,message.conversationId,changed);
     const group = this.historyGroup(message.accountId,message.conversationId);
     if (changed) this.memory.forgetCandidate(message.accountId,group.id,message.id);
-    if (changed || group.memberIds.length > 1 && !previous && this.eventMessages(message.accountId,group.id,message.transportId).length > 1) {
+    const duplicate=group.memberIds.length > 1 && !previous && this.eventMessages(message.accountId,group.id,message.transportId).length > 1;
+    if (changed || duplicate || previous && previous.transportId!==message.transportId) this.invalidateSearch(message.accountId);
+    if (changed || duplicate) {
       this.currentSummary(message.accountId,group,-Infinity);
       this.memory.invalidate(message.accountId,group.id);
     }

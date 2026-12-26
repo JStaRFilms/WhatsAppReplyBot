@@ -608,9 +608,9 @@ export class WhatsAppAdapter {
       const stored = this.flow.store.waMessage(this.flow.accountId,existing.conversationId,existing.transportId);
       const original = decodeStoredMessage(stored);
       if(isViewOnce(raw)){this.flow.restrictSource(chat,message.transportId,'view_once');return false;}
-      const {expiresAt:expiry,searchRestricted}=inspectHistoryRaw(encodeMessage(raw));
-      // A replay can add search restrictions without changing the displayed text.
-      if (searchRestricted && !existing.media) {
+      const {expiresAt:expiry,searchRestricted,activityMedia}=inspectHistoryRaw(encodeMessage(raw));
+      // A replay can add restrictions without changing the displayed text or attachment.
+      if (searchRestricted && (!existing.media || !activityMedia && (existing.media.kind==='audio' || existing.media.kind==='image'))) {
         this.flow.store.saveWaMessage(this.flow.accountId,existing.conversationId,message.transportId,
           JSON.stringify({...JSON.parse(stored ?? '{}'),historySearchRestricted:true}));
       }

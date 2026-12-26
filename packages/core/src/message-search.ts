@@ -13,7 +13,7 @@ type Row = z.infer<typeof Row>;
 export type Group = {blocked:boolean; id:string; memberIds:string[]; mapped:string[]; contacts:[string,string,Conversation['kind']][]; sourceEpoch:number; revision:number};
 type Evidence = {
   conversation:(id:string)=>Conversation|undefined;
-  raw:(id:string,transport:string)=>RawHistoryEvidence;
+  raw:(id:string,transport:string)=>{present:boolean;evidence:RawHistoryEvidence};
   resolve:(group:Group,copies:Message[])=>HistorySource|undefined;
 };
 const invalidCursor = () => new DomainError('invalid_search_cursor',422);
@@ -119,9 +119,22 @@ export class MessageSearch {
     if (!first || mode==='search' && first.id!==row.id) return {partial:false};
     if (copies.some(m=>partialMessage(m) || m.source==='unknown')) return {partial:true};
     if (copies.some(m=>m.deleted || m.statusReply || m.statusContext!==null || mode==='search' && (m.media || !m.text.trim()))) return {partial:false};
-    const raw=group.mapped.map(member=>this.evidence.raw(member,first.transportId));
+    const records=group.mapped.map(member=>this.evidence.raw(member,first.transportId));
+    const raw=records.map(record=>record.evidence);
     if (raw.some(e=>e.unverifiedRaw || e.conflict)) return {partial:true};
-    if (raw.some(e=>e.deleted || e.viewOnce || e.expiresAt!==null || ('searchRestricted' in e && e.searchRestricted))) return {partial:false};
+    if (raw.some(e=>e.deleted || e.viewOnce || e.expiresAt!==null)) return {partial:false};
+    if (mode==='activity' && first.media) {
+      // A mapped alias can carry raw evidence even when it has no normalized copy.
+      let identity:string|null=null;
+      for (const {present,evidence} of records) {
+        if (!present) continue;
+        const media=evidence.activityMedia;
+        if (!media || media.kind!==first.media.kind || media.direction!==first.direction || media.caption!==first.text
+          || media.transportId!==first.transportId || !group.mapped.includes(media.chat)
+          || identity && evidence.mediaIdentity && identity!==evidence.mediaIdentity) return {partial:true};
+        identity ??= evidence.mediaIdentity;
+      }
+    } else if (raw.some(e=>e.searchRestricted)) return {partial:false};
     const source=this.evidence.resolve(group,copies);
     if (source?.state!=='available' || source.unverifiedRaw || source.expiresAt!==null) return {partial:true};
     return {partial:false,first,version:()=>sign([this.account,group.id,group.contacts,group.mapped,group.sourceEpoch,row.position,copies,raw])};

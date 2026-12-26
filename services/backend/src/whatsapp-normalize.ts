@@ -19,7 +19,7 @@ export function attachmentIdentity(raw: WAMessage): string | null {
     item.mimetype ?? null,'width' in item ? item.width : null,'height' in item ? item.height : null,'seconds' in item ? item.seconds : null,
     content?.imageMessage ? 'image' : content?.stickerMessage ? 'sticker' : content?.videoMessage ? 'video' : 'audio'])).digest('hex');
 }
-function ordinarySearchText(raw: WAMessage, protobuf: unknown): boolean {
+function ordinaryContent(raw: WAMessage, protobuf: unknown): boolean {
   // Inspect the original content. Normalization unwraps ephemeral messages and loses that restriction.
   const message = raw.message;
   if (!message || !raw.key.id || !/^\d+(?::\d+)?@(?:s\.whatsapp\.net|c\.us|lid)$/.test(raw.key.remoteJid ?? '')
@@ -34,9 +34,11 @@ function ordinarySearchText(raw: WAMessage, protobuf: unknown): boolean {
     || association?.parentMessageKey?.remoteJid==='status@broadcast'
     || type != null && proto.MessageAssociation.AssociationType[type]?.startsWith('STATUS_')) return false;
   const extended = message.extendedTextMessage;
-  const context = extended?.contextInfo;
-  if (!(message.conversation ?? extended?.text)?.trim() || extended?.viewOnce
-    || Object.keys(message).some(key => key !== 'messageContextInfo' && key !== (extended ? 'extendedTextMessage' : 'conversation'))
+  const media = message.imageMessage ?? message.audioMessage;
+  const field = message.imageMessage ? 'imageMessage' : message.audioMessage ? 'audioMessage' : extended ? 'extendedTextMessage' : 'conversation';
+  const context = media?.contextInfo ?? extended?.contextInfo;
+  if (!media && !(message.conversation ?? extended?.text)?.trim() || extended?.viewOnce || media?.viewOnce
+    || Object.keys(message).some(key => key !== 'messageContextInfo' && key !== field)
     || context?.expiration || context?.disappearingMode || context?.ephemeralSharedSecret
     || context?.remoteJid === 'status@broadcast' || context?.forwardOrigin === proto.ContextInfo.ForwardOrigin.STATUS
     || context?.statusAttributionType || context?.statusSourceType != null || context?.statusAttributions?.length
@@ -65,9 +67,15 @@ export function inspectHistoryRaw(payload: string): RawHistoryEvidence {
   const seconds=Number(raw.messageTimestamp ?? 0);
   const rawExpiry=context?.expiration && seconds>0 ? (seconds+context.expiration)*1000 : null;
   const restrictedView = viewOnce || isViewOnce(raw);
-  const searchRestricted = malformed || restrictedView || expiresAt !== null || conflict || ('deleted' in record && record.deleted === true)
-    || !('protobuf' in record && ordinarySearchText(raw,record.protobuf));
-  return {conflict,deleted:false,viewOnce:restrictedView,searchRestricted,
+  const restricted = malformed || restrictedView || expiresAt !== null || conflict || ('deleted' in record && record.deleted === true)
+    || !('protobuf' in record && ordinaryContent(raw,record.protobuf));
+  const kind = raw.message?.imageMessage ? 'image' : raw.message?.audioMessage ? 'audio' : null;
+  const activityMedia:RawHistoryEvidence['activityMedia'] = !restricted && kind && raw.key.id && raw.key.remoteJid
+    && !('historySearchRestricted' in record && record.historySearchRestricted !== false)
+    ? {kind,transportId:raw.key.id,chat:jidNormalizedUser(raw.key.remoteJid),direction:raw.key.fromMe ? 'outbound' : 'inbound',
+      caption:raw.message?.imageMessage?.caption ?? ''} : undefined;
+  return {conflict,deleted:false,viewOnce:restrictedView,searchRestricted:restricted || kind!==null,
+    ...(activityMedia ? {activityMedia} : {}),
     expiresAt:rawExpiry===null ? expiresAt : Math.min(rawExpiry,expiresAt ?? Infinity),mediaIdentity:attachmentIdentity(raw)};
 }
 export function directJid(jid: string): boolean {

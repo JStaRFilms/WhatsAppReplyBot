@@ -19,14 +19,14 @@ function fixture(data=initial){
     react:{useLayoutEffect:(...args)=>hooks.react.useLayoutEffect(...args),useState:v=>hooks.react.useState(v),useRef:v=>hooks.react.useRef(v)},
     'react-native':{View:'view',Text:'text',TextInput:'input'},'./ui':{Button:'button'},'../lib/theme':{fonts:{}},
     '../lib/app-state':{useApp:()=>app},'../lib/uuid':{randomUUID:()=>`id-${++serial}`},'../lib/api':api,'@replybot/core/api':core,
-  },{AbortController});
+  },{AbortController,URL});
   const render=()=>hooks.commit(()=>WritingGuidanceDetails({conversationId:id,contactId:'contact/'+id,colors:{}}));
   const button=name=>{const node=nodes(render()).find(n=>n.props?.label===name);assert.ok(node,name);return node.props;};
   const press=name=>{const b=button(name);assert.ok(!b.disabled,name);b.onPress();};
   const input=()=>label(render(),'Writing guidance').props;
   const copy=()=>nodes(render()).filter(n=>n.type==='text').flatMap(n=>n.props.children).join('');
   render();
-  return {api,reads,posts,render,button,press,input,copy,reconnect:()=>{app.client={...app.client,scope:{...app.client.scope}};render();},change:value=>{data=value;},
+  return {api,reads,posts,render,button,press,input,copy,reconnect:(baseUrl=app.client.baseUrl)=>{app.client={...app.client,baseUrl,scope:{...app.client.scope}};render();},change:value=>{data=value;},
     switchChat:(next,value)=>{data=value;id=next;render();},reopen:()=>{hooks.unmount();hooks=lifecycleHooks();render();},close:()=>hooks.unmount()};
 }
 
@@ -73,6 +73,8 @@ test('reopen waits for a delayed enable; a stale GET after timeout requires expl
   f.posts[0].reject(new f.api.UnconfirmedMutationError());await settle();
   assert.match(f.copy(),/may still go through/);assert.equal(f.posts.length,1);
   f.reconnect();await settle();assert.match(f.copy(),/may still go through/);
+  f.reconnect('https://synthetic.test/other');await settle();assert.match(f.copy(),/Off/);
+  f.reconnect('https://SYNTHETIC.test:443/');await settle();assert.match(f.copy(),/may still go through/);
   f.press('Reload saved guidance');f.render();await settle();assert.equal(f.posts.length,1);
   f.press('Turn off use in replies');const off=f.posts[1];
   assert.equal(off.replyEnabled,false);assert.equal(off.expectedRevision,2);assert.equal(off.text,saved.text);

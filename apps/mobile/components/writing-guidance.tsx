@@ -14,7 +14,8 @@ export function WritingGuidanceDetails({conversationId,contactId,colors}:{conver
   const {client,mutate}=useApp();
   const path='/v1/conversations/'+encodeURIComponent(conversationId)+'/writing-guidance?contactId='+encodeURIComponent(contactId);
   const scope=client.scope;
-  const key=JSON.stringify([client.baseUrl.replace(/\/$/,''),scope?.profileId,scope?.accountId,scope?.revision,path]);
+  const endpoint=new URL(client.baseUrl.replace(/\/$/,'')+path).href;
+  const key=JSON.stringify([endpoint,scope?.profileId,scope?.accountId,scope?.revision]);
   const [saved,setSaved]=useState<WritingGuidance | null>(null);
   const [text,setText]=useState('');
   const [busy,setBusy]=useState(false);

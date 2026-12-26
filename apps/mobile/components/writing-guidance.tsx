@@ -8,12 +8,13 @@ import { randomUUID } from '../lib/uuid';
 import { Button } from './ui';
 
 // A timed-out POST can commit after the next GET. Keep only the revision fence across mounts.
-type Writes = Map<string,Promise<number | undefined>>;
-const writesByClient = new WeakMap<ReturnType<typeof useApp>['client'],Writes>();
+const writes = new Map<string,Promise<number | undefined>>();
 
-export function WritingGuidanceDetails({conversationId,colors}:{conversationId:string;colors:Palette}) {
+export function WritingGuidanceDetails({conversationId,contactId,colors}:{conversationId:string;contactId:string;colors:Palette}) {
   const {client,mutate}=useApp();
-  const path='/v1/conversations/'+encodeURIComponent(conversationId)+'/writing-guidance';
+  const path='/v1/conversations/'+encodeURIComponent(conversationId)+'/writing-guidance?contactId='+encodeURIComponent(contactId);
+  const scope=client.scope;
+  const key=JSON.stringify([client.baseUrl.replace(/\/$/,''),scope?.profileId,scope?.accountId,scope?.revision,path]);
   const [saved,setSaved]=useState<WritingGuidance | null>(null);
   const [text,setText]=useState('');
   const [busy,setBusy]=useState(false);
@@ -29,15 +30,14 @@ export function WritingGuidanceDetails({conversationId,colors}:{conversationId:s
     const controller=new AbortController();read.current=controller;
     setSaved(null);setBusy(false);setConfirmClear(false);setText('');setError('');setNotice('');setUncertain(false);
     const load=async()=>{
-      const writes=writesByClient.get(client);
-      const pending=writes?.get(path);
+      const pending=writes.get(key);
       const fence=pending && await pending;
       if(controller.signal.aborted)return;
       try {
         const result=await client.request(path,WritingGuidance,undefined,controller.signal);
         if(controller.signal.aborted)return;
         if(fence!==undefined && result.revision<=fence)setUncertain(true);
-        else if(pending && writes?.get(path)===pending)writes.delete(path);
+        else if(pending && writes.get(key)===pending)writes.delete(key);
         current.current=result;setSaved(result);setText(result.text);
       } catch {
         if(!controller.signal.aborted)setError('Could not load writing guidance. Check your connection and AI permissions.');
@@ -45,7 +45,7 @@ export function WritingGuidanceDetails({conversationId,colors}:{conversationId:s
     };
     void load();
     return ()=>{controller.abort();current.current=null;};
-  },[client,path,reload]);
+  },[client,path,key,reload]);
 
   const copy={fontFamily:fonts.regular,color:colors.text,fontSize:15,lineHeight:21};
   const note={...copy,fontSize:13,color:colors.muted};
@@ -65,13 +65,11 @@ export function WritingGuidanceDetails({conversationId,colors}:{conversationId:s
       const input=WritingGuidanceInput.parse({requestId:randomUUID(),expectedRevision:saved.revision,
         text:action==='clear' ? '' : action==='save' ? text : saved.text,
         replyEnabled:action==='save' ? saved.replyEnabled : action==='enable'});
-      const writes:Writes=writesByClient.get(client) ?? new Map();
-      writesByClient.set(client,writes);
       const write=mutate(path,WritingGuidance,input);
       const revision=saved.revision;
       const settled=write.then(()=>undefined,e=>uncertain || !(e instanceof ApiError) ? revision : undefined);
-      writes.set(path,settled);
-      void settled.then(fence=>{if(fence===undefined && writes.get(path)===settled)writes.delete(path);});
+      writes.set(key,settled);
+      void settled.then(fence=>{if(fence===undefined && writes.get(key)===settled)writes.delete(key);});
       const result=await write;
       if(controller?.signal.aborted)return;
       current.current=result;setSaved(result);setUncertain(false);setConfirmClear(false);

@@ -28,7 +28,7 @@ test('guidance requires current owner scope and direct chat consent, but not act
   const profileScope={accountId:'a',profileId:'original',revision:2};
   const app=createApp({store,accountId:'a',token:'synthetic-token',now:()=>100,seed:false,profileScope});
   const headers={authorization:'Bearer synthetic-token','x-otherme-profile':'original','x-otherme-revision':'2'};
-  const url='/v1/conversations/c1/writing-guidance';
+  const url='/v1/conversations/c1/writing-guidance?contactId=c1';
   const input={text:'Private synthetic guidance',expectedRevision:0,replyEnabled:true,requestId:'save'};
   const post=(payload:object)=>app.inject({method:'POST',url,headers,payload});
   try {
@@ -60,5 +60,13 @@ test('guidance requires current owner scope and direct chat consent, but not act
     const current=WritingGuidance.parse((await post(boundary)).json());
     assert.deepEqual((await post(input)).json(),current);
     assert.deepEqual((await app.inject({url,headers})).json(),current);
+    store.saveConversation({...chat(),contactId:'replacement'});
+    const fresh=await app.inject({url:url.replace('=c1','=replacement'),headers});
+    assert.equal(fresh.statusCode,200);
+    assert.equal((await app.inject({url,headers})).statusCode,409);
+    assert.equal((await post(input)).statusCode,409);
+    assert.equal((await post({...input,expectedRevision:fresh.json().revision,requestId:'wrong-contact'})).statusCode,409);
+    assert.equal((await app.inject({url:url.slice(0,url.indexOf('?')),headers})).statusCode,422);
+    assert.equal(store.guidance.inspect('a','c1').text,'');
   } finally { await app.close(); }
 });

@@ -645,18 +645,18 @@ export class Workflow {
       return !!chat && automaticDecision(chat,chats,this.accountId,now,'live',undefined) !== 'none';
     });
   }
-  writingGuidance(conversationId:string) {
+  writingGuidance(conversationId:string,contactId?:string) {
     if (this.suspended) throw new DomainError('profile_transition_in_progress');
-    return this.store.transaction(() => this.store.guidance.inspect(this.accountId,conversationId));
+    return this.store.transaction(() => this.store.guidance.inspect(this.accountId,conversationId,false,contactId));
   }
-  setWritingGuidance(conversationId:string,raw:WritingGuidanceInput) {
+  setWritingGuidance(conversationId:string,raw:WritingGuidanceInput,contactId?:string) {
     const input = WritingGuidanceInput.parse(raw);
-    this.request(input.requestId,{operation:'writing-guidance',conversationId,input},z.object({revision:z.number()}),() => {
-      const {revision,invalidate} = this.store.guidance.change(this.accountId,conversationId,input);
+    this.request(input.requestId,{operation:'writing-guidance',conversationId,contactId,input},z.object({revision:z.number()}),() => {
+      const {revision,invalidate} = this.store.guidance.change(this.accountId,conversationId,input,contactId);
       if (invalidate) this.invalidate(this.conversation(conversationId),false,true);
       return {revision};
     });
-    return this.writingGuidance(conversationId);
+    return this.writingGuidance(conversationId,contactId);
   }
   contactMemories(conversationId:string): ContactMemoriesWithReplyConsent {
     if (this.suspended) throw new DomainError('profile_transition_in_progress');

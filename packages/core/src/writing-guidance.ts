@@ -35,20 +35,22 @@ export class WritingGuidanceStore {
       .run({reason},accountId,...(id === undefined ? [] : [id]));
   }
 
-  inspect(accountId:string,conversationId:string,writing=false):WritingGuidance {
+  inspect(accountId:string,conversationId:string,writing=false,expectedContactId?:string):WritingGuidance {
     const group = this.store.historyGroup(accountId,conversationId);
-    if (!this.store.conversation(accountId,group.id)) throw new DomainError('conversation_not_found',404);
+    const contact=this.store.conversation(accountId,group.id);
+    if (!contact) throw new DomainError('conversation_not_found',404);
     if (writing && group.id !== conversationId) throw new DomainError('retired_alias_read_only');
     if (group.aiBlocked || (group.id.includes('@') && !/^\d+@s\.whatsapp\.net$/.test(group.id)))
       throw new DomainError('ai_access_denied',403);
     if (!this.store.modelConsent(accountId)) throw new DomainError('model_consent_required',403);
+    if (expectedContactId!==undefined && contact.contactId!==expectedContactId) throw new DomainError('writing_guidance_contact_changed',409);
     const row = this.db.prepare('SELECT text,revision,reply_enabled FROM contact_writing_guidance WHERE account_id=? AND conversation_id=?').get(accountId,group.id);
     return WritingGuidance.parse({text:row?.text ?? '',revision:row?.revision ?? 0,replyEnabled:row?.reply_enabled===1});
   }
 
   // Workflow.request holds BEGIN IMMEDIATE across the compare, save and replay receipt.
-  change(accountId:string,id:string,input:WritingGuidanceInput) {
-    const current = this.inspect(accountId,id,true);
+  change(accountId:string,id:string,input:WritingGuidanceInput,expectedContactId?:string) {
+    const current = this.inspect(accountId,id,true,expectedContactId);
     if (current.revision !== input.expectedRevision) throw new DomainError('writing_guidance_revision_conflict');
     const {text,replyEnabled} = input;
     const invalidate = current.replyEnabled !== replyEnabled || (replyEnabled && current.text !== text);

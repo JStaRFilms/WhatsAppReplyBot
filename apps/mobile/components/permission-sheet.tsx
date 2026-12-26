@@ -75,7 +75,7 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
         </> : showGuidance ? <>
           <SecondaryHeader title="Writing guidance" titleRef={heading} colors={palette} onBack={back}/>
           <Text style={{fontFamily:fonts.medium,fontSize:15,color:palette.text}}>{conversation.name}</Text>
-          {guidanceAvailable ? <WritingGuidanceDetails key={JSON.stringify([sessionKey,conversation.id,conversation.contactId])} conversationId={conversation.id} colors={palette}/>
+          {guidanceAvailable ? <WritingGuidanceDetails key={JSON.stringify([sessionKey,conversation.id,conversation.contactId])} conversationId={conversation.id} contactId={conversation.contactId} colors={palette}/>
             : <Text style={{color:palette.muted}}>Writing guidance is unavailable. Check your connection and AI permissions.</Text>}
         </> : visible && detail==='memory' ? <>
           <SecondaryHeader title="Contact memory" colors={palette} onBack={back}/>

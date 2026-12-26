@@ -4,12 +4,16 @@ The owner can save private writing instructions for one direct chat and separate
 
 ## Owner API
 
-Use the existing bearer token and active profile headers for `/v1/conversations/:id/writing-guidance`. Both methods require account model consent and an eligible direct chat. A verified WhatsApp alias can read the canonical chat. Writes require the canonical ID. Exclusion or Never reply on any member blocks access. Manual control and quiet hours still allow editing.
+Use the existing bearer token and active profile headers for `/v1/conversations/:id/writing-guidance?contactId=<displayed-contact-id>`. A mismatch returns 409, including on replay. Both methods require account model consent and an eligible direct chat. A verified WhatsApp alias can read the canonical chat. Writes require the canonical ID. Exclusion or Never reply on any member blocks access. Manual control and quiet hours still allow editing.
 
 - GET returns `{text, revision, replyEnabled}`. The initial state is empty text, revision 0 and use off.
 - POST requires exactly `{text, expectedRevision, replyEnabled, requestId}` and returns the current GET shape. Use the revision last read and a fresh request ID for each change. Text accepts up to 1,000 Unicode code points and 2,000 UTF-8 bytes under the same plain text rules as account instructions. Enabling requires nonblank text. To clear, send empty text with `replyEnabled: false`.
 
 Invalid input returns 422. A stale revision or reused request ID with different input returns 409. `Workflow.request` serializes writes in a SQLite `BEGIN IMMEDIATE` transaction. It saves the payload hash and revision receipt, never the guidance text. An exact retry reads current authorized state without repeating the change. The text stays out of snapshots and logs.
+
+## Contact editor
+
+Clients request `writingGuidance=1` during capability discovery. The reply-rules sheet offers Writing guidance only for supported contacts. Saving text and allowing its use are separate actions. Turning use off retains the text. Clearing requires confirmation. Within the running app, an unconfirmed change stays flagged across reconnects to the same service, profile revision and contact. Reload checks the revision without resubmitting. Explicitly turning use off can block a delayed opt-in.
 
 ## Storage and retention
 

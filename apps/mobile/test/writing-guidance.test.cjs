@@ -10,7 +10,7 @@ const saved={...initial,text:'Short replies',revision:2};
 function fixture(data=initial){
   let hooks=lifecycleHooks(),id='chat',serial=0;
   const reads=[],posts=[],api=apiFixture(()=>assert.fail('No network'));
-  const app={client:{request:async(path,schema,body,signal)=>{
+  const app={client:{baseUrl:'https://synthetic.test',scope:{profileId:'original',accountId:'a',revision:1},request:async(path,schema,body,signal)=>{
     assert.equal(body,undefined);reads.push({path,signal});return schema.parse(await data);
   }},mutate:async(path,schema,body)=>{
     const request=deferred();posts.push({path,...body,...request});return schema.parse(await request.promise);
@@ -20,13 +20,13 @@ function fixture(data=initial){
     'react-native':{View:'view',Text:'text',TextInput:'input'},'./ui':{Button:'button'},'../lib/theme':{fonts:{}},
     '../lib/app-state':{useApp:()=>app},'../lib/uuid':{randomUUID:()=>`id-${++serial}`},'../lib/api':api,'@replybot/core/api':core,
   },{AbortController});
-  const render=()=>hooks.commit(()=>WritingGuidanceDetails({conversationId:id,colors:{}}));
+  const render=()=>hooks.commit(()=>WritingGuidanceDetails({conversationId:id,contactId:'contact/'+id,colors:{}}));
   const button=name=>{const node=nodes(render()).find(n=>n.props?.label===name);assert.ok(node,name);return node.props;};
   const press=name=>{const b=button(name);assert.ok(!b.disabled,name);b.onPress();};
   const input=()=>label(render(),'Writing guidance').props;
   const copy=()=>nodes(render()).filter(n=>n.type==='text').flatMap(n=>n.props.children).join('');
   render();
-  return {api,reads,posts,render,button,press,input,copy,change:value=>{data=value;},
+  return {api,reads,posts,render,button,press,input,copy,reconnect:()=>{app.client={...app.client,scope:{...app.client.scope}};render();},change:value=>{data=value;},
     switchChat:(next,value)=>{data=value;id=next;render();},reopen:()=>{hooks.unmount();hooks=lifecycleHooks();render();},close:()=>hooks.unmount()};
 }
 
@@ -42,7 +42,7 @@ test('store text, opt in, turn off, confirm clear and save again without restori
     const index=f.posts.length,button=f.button(name);assert.equal(button.disabled,false);
     button.onPress();button.onPress();assert.equal(f.posts.length,index+1);
     const {path,text,expectedRevision,requestId,resolve,...post}=f.posts[index];
-    assert.equal(path,'/v1/conversations/chat/writing-guidance');assert.equal(text,value);
+    assert.equal(path,'/v1/conversations/chat/writing-guidance?contactId=contact%2Fchat');assert.equal(path,f.reads[0].path);assert.equal(text,value);
     assert.equal(expectedRevision,index);assert.equal(post.replyEnabled,replyEnabled);assert.equal(requestId,`id-${index+1}`);
     resolve({text,replyEnabled,revision:index+1});await settle();
   };
@@ -72,6 +72,7 @@ test('reopen waits for a delayed enable; a stale GET after timeout requires expl
   assert.equal(f.reads.length,1);assert.match(f.copy(),/Loading/);
   f.posts[0].reject(new f.api.UnconfirmedMutationError());await settle();
   assert.match(f.copy(),/may still go through/);assert.equal(f.posts.length,1);
+  f.reconnect();await settle();assert.match(f.copy(),/may still go through/);
   f.press('Reload saved guidance');f.render();await settle();assert.equal(f.posts.length,1);
   f.press('Turn off use in replies');const off=f.posts[1];
   assert.equal(off.replyEnabled,false);assert.equal(off.expectedRevision,2);assert.equal(off.text,saved.text);

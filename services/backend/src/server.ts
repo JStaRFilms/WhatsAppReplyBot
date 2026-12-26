@@ -360,10 +360,11 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
   app.get('/v1/owner-instructions', async request => ({...options.store.ownerInstructions(accountId),
     ...(z.object({extractionPrompt:z.literal('1')}).safeParse(request.query).success ? {extractionPrompt:WRITING_STYLE_EXTRACTION_PROMPT} : {})}));
   app.post('/v1/owner-instructions', {bodyLimit:80*1024}, async request => flow.setOwnerInstructions(OwnerInstructionsInput.parse(request.body)));
+  const guidanceQuery=z.object({contactId:z.string().min(1)});
   app.get('/v1/conversations/:id/writing-guidance', async request =>
-    flow.writingGuidance(Id.parse(request.params).id));
+    flow.writingGuidance(Id.parse(request.params).id,guidanceQuery.parse(request.query).contactId));
   app.post('/v1/conversations/:id/writing-guidance', async request =>
-    flow.setWritingGuidance(Id.parse(request.params).id,WritingGuidanceInput.parse(request.body)));
+    flow.setWritingGuidance(Id.parse(request.params).id,WritingGuidanceInput.parse(request.body),guidanceQuery.parse(request.query).contactId));
   app.get('/v1/conversations/:id/continuity', async request => flow.continuity(Id.parse(request.params).id));
   // Installed clients validate the original response with a strict schema.
   const memoryResponse = (query:unknown, collection:ReturnType<Workflow['contactMemories']>) => {

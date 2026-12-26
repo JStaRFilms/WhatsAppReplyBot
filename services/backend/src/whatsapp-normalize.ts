@@ -22,7 +22,7 @@ export function attachmentIdentity(raw: WAMessage): string | null {
 function ordinarySearchText(raw: WAMessage, protobuf: unknown): boolean {
   // Inspect the original content. Normalization unwraps ephemeral messages and loses that restriction.
   const message = raw.message;
-  if (!message || !raw.key.id || !/^\d+(?::\d+)?@(?:s\.whatsapp\.net|lid)$/.test(raw.key.remoteJid ?? '')
+  if (!message || !raw.key.id || !/^\d+(?::\d+)?@(?:s\.whatsapp\.net|c\.us|lid)$/.test(raw.key.remoteJid ?? '')
     || !(Number(raw.messageTimestamp) > 0) || raw.messageStubType != null || raw.revokeMessageTimestamp
     || raw.ephemeralDuration || Number(raw.ephemeralStartTimestamp) > 0 || raw.keepInChat
     || raw.statusPsa || raw.isMentionedInStatus || raw.statusMentionMessageInfo || raw.statusMentions?.length

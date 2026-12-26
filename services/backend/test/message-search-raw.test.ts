@@ -60,7 +60,8 @@ test('add-on expiry restricts search without changing shared history expiry',()=
 });
 
 test('search validates raw device identifiers before normalization',()=>{
-  for(const [remoteJid,restricted] of [['15550000001:nonsense@s.whatsapp.net',true],['123:4@lid',false]] as const)
+  for(const [remoteJid,restricted] of [['15550000001:nonsense@s.whatsapp.net',true],['123:4@lid',false],
+    ['15550000001@c.us',false],['15550000001:4@c.us',false],['15550000001:invalid@c.us',true]] as const)
     assert.equal(inspect(encode(plain,{key:{...key,remoteJid}})).searchRestricted,restricted);
 });
 

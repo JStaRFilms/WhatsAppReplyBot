@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { proto } from '@whiskeysockets/baileys';
 import { SqliteStore } from '@replybot/core';
 import { HistoryPage, MessageSearchPage, SessionDiscovery } from '@replybot/core/api';
 import { createApp } from '../src/server.ts';
@@ -42,4 +43,17 @@ test('search is opt-in, owner and profile scoped, read only and independent of m
   assert.equal(changes(),before);assert.equal(calls,0);
   store.saveMessage({...message,text:'updated'});
   const stale=await post(source,url+'/open');assert.equal(stale.statusCode,409);assert.deepEqual(stale.json(),{error:'search_source_changed'});
+  store.saveMessage(message);
+  const raw=(duration?:number)=>JSON.stringify({protobuf:Buffer.from(proto.WebMessageInfo.encode({
+    key:{id:'m',remoteJid:'15550000001:4@c.us'},messageTimestamp:1,
+    message:{conversation:message.text,...(duration ? {messageContextInfo:{messageAddOnDurationInSecs:duration}} : {})},
+  }).finish()).toString('base64')});
+  store.saveWaMessage('test','c','m',raw());
+  const ordinary=MessageSearchPage.parse((await post({query:'term',conversationId:'c'})).json()).hits[0];
+  assert.ok(ordinary);
+  const current={...source,sourceVersion:ordinary.sourceVersion,sourceEpoch:ordinary.sourceEpoch};
+  assert.equal((await post(current,url+'/open')).statusCode,200);
+  store.saveWaMessage('test','c','m',raw(10));
+  assert.equal((await post(current,url+'/open')).statusCode,409);
+  assert.deepEqual(MessageSearchPage.parse((await post({query:'term'})).json()).hits,[]);
 });

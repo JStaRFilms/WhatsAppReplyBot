@@ -21,6 +21,13 @@ test('UTC midnight and leap day round trip at minute precision', () => {
   roundTrip('2024-02-29', '23:59', Date.UTC(2024, 1, 29, 23, 59), '+00:00');
 });
 
+test('local dates must resolve inside the task API UTC range', () => {
+  process.env.TZ = 'Africa/Lagos';
+  assert.equal(parseTaskTime('1970-01-01', '00:00').kind, 'invalid');
+  process.env.TZ = 'America/Los_Angeles';
+  assert.equal(parseTaskTime('9999-12-31', '23:59').kind, 'invalid');
+});
+
 test('rejects malformed or normalized fields', () => {
   process.env.TZ = 'UTC';
   for (const date of ['2025-02-29', '2024-04-31', '2024-13-01', '2024-1-01', ' 2024-01-01']) {

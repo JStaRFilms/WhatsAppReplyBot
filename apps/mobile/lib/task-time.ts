@@ -18,7 +18,7 @@ export function parseTaskTime(date: string, time: string): TaskTimeResult {
 
   const local = new Date(`${date}T${time}:00`);
   const dueAt = local.getTime();
-  if (!Number.isFinite(dueAt)) return { kind: 'invalid' };
+  if (!Number.isFinite(dueAt) || dueAt < 0 || dueAt >= Date.UTC(10000, 0, 1)) return { kind: 'invalid' };
 
   // Date can normalize impossible calendar dates and skipped clock times.
   const fields = taskTimeFields(dueAt);

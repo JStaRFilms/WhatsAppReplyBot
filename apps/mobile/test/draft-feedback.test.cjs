@@ -255,13 +255,30 @@ test('approving or dismissing a locally drafted card clears the card and draft f
   }
 });
 
+test('guidance requires an active scoped chat and model consent, even for a paused contact',()=>{
+  const f=fixture(),{app}=f,chat=app.snapshot.conversations[0];
+  const available=()=>nodes(f.render()).find(n=>n.type==='permissions').props.guidanceAvailable;
+  chat.control='manual';app.acceptedScope=scope();app.discovery=descriptor(scope());
+  label(f.render().props.header,'Contact permissions').props.onPress();
+  assert.equal(available(),false);
+  app.discovery.capabilities={writingGuidance:true};assert.equal(available(),false);
+  app.snapshot.modelConsent=true;assert.equal(available(),true);
+  for(const [object,key,value] of [[app,'status','offline'],[app,'acceptedScope',null],[app.discovery,'scope',scope('original',2)],
+    [app.snapshot,'profileScope',scope('other')],[chat,'excluded',true],[chat,'mode','never_reply'],[chat,'kind','group'],
+    [app.snapshot,'historyGroups',[{id:'chat',memberIds:['chat'],aiBlocked:true}]],
+    [app.snapshot,'historyGroups',[{id:'other',memberIds:['chat'],aiBlocked:false}]]]){
+    const previous=object[key];object[key]=value;assert.equal(available(),false,key);object[key]=previous;
+  }
+  f.background();assert.equal(available(),false);f.h.unmount();
+});
+
 test('PermissionSheet defaults auto-reply to limit 20 and Indefinitely duration',()=>{
   const h=lifecycleHooks(),performs=[];
   const conversation={...snapshot(scope()).conversations[0],id:'chat',mode:'auto_reply'};
   const component=load('components/permission-sheet.tsx',{react:h.react,'react-native':{Modal:'modal',Pressable:'pressable',ScrollView:'scroll',Text:'text',TextInput:'input',View:'view'},
     '@replybot/core/contracts':contracts,'../lib/app-state':{useApp:()=>({palette:{},status:'online',perform:async(...args)=>{performs.push(args);return null;}})},
     '../lib/theme':{fonts:{}},'./ui':{Button:'button',ErrorNotice:'notice',SecondaryHeader:'secondary-header'},'./date-time-field':{DateTimeField:'date'},
-    './ai-usage':{AiUsage:'usage'},'./contact-insights':{ContactInsightsDetails:'insights'},'./contact-memory':{ContactMemoryDetails:'memory'},'./conversation-continuity':{ConversationContinuityDetails:'continuity'}});
+    './ai-usage':{AiUsage:'usage'},'./contact-insights':{ContactInsightsDetails:'insights'},'./writing-guidance':{WritingGuidanceDetails:'guidance'},'./contact-memory':{ContactMemoryDetails:'memory'},'./conversation-continuity':{ConversationContinuityDetails:'continuity'}});
   const tree=h.commit(()=>component.PermissionSheet({conversation,visible:true,onClose(){}}));
   assert.equal(button(tree,'20').props.secondary,false);
   assert.equal(button(tree,'Indefinitely').props.secondary,false);

@@ -297,7 +297,8 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     label: registry?.list().find(p => p.profileId === scope.profileId)?.label ?? 'Original account', transition: registry?.current() ?? null,
     ...(z.object({ capabilities: z.literal('1') }).safeParse(request.query).success ? { capabilities: { pcQrDisplay, desktopBrowser, ownerInstructions: true, contactBookNames: true,
       ...(z.object({historyMedia:z.literal('1')}).safeParse(request.query).success ? {historyPaging:true,privateMediaCache:true} : {}),
-      ...(z.object({continuity:z.literal('1')}).safeParse(request.query).success ? {conversationContinuity:true} : {}) } } : {}) }));
+      ...(z.object({continuity:z.literal('1')}).safeParse(request.query).success ? {conversationContinuity:true} : {}),
+      ...(z.object({writingGuidance:z.literal('1')}).safeParse(request.query).success ? {writingGuidance:true} : {}) } } : {}) }));
   app.get('/v1/profile-operations/:requestId', async request => {
     if (!registry) throw new DomainError('profile_operation_not_found', 404);
     return registry.operation(z.object({ requestId: z.string() }).parse(request.params).requestId);

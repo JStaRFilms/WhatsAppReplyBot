@@ -1,9 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SqliteStore } from '@replybot/core';
-import { WritingGuidance } from '@replybot/core/api';
+import { SessionDiscovery, WritingGuidance } from '@replybot/core/api';
 import { chat } from '../../../packages/core/test/fixtures.ts';
 import { createApp } from '../src/server.ts';
+
+test('session includes writing guidance only for clients that explicitly request it',async()=>{
+  const store=new SqliteStore();
+  const app=createApp({store,accountId:'a',token:'synthetic-token',seed:false});
+  const headers={authorization:'Bearer synthetic-token'};
+  const session=async(query:string)=>SessionDiscovery.parse((await app.inject({url:'/v1/session?'+query,headers})).json());
+  try {
+    assert.equal((await session('writingGuidance=1')).capabilities,undefined);
+    const legacy='capabilities=1&historyMedia=1&continuity=1';
+    const old=(await session(legacy)).capabilities;
+    assert.equal(old?.writingGuidance,undefined);
+    assert.deepEqual((await session(legacy+'&writingGuidance=0')).capabilities,old);
+    assert.deepEqual((await session(legacy+'&writingGuidance=1')).capabilities,{...old,writingGuidance:true});
+  } finally {await app.close();}
+});
 
 test('guidance requires current owner scope and direct chat consent, but not active hours or assistant control', async()=>{
   const store = new SqliteStore();

@@ -33,6 +33,9 @@ test('session opts into capabilities, accepts a legacy response and preserves ol
   assert.equal(new URL(calls[0]).pathname,'/v1/session');
   assert.equal(new URL(calls[0]).searchParams.get('capabilities'),'1');
   assert.equal(new URL(calls[0]).searchParams.get('continuity'),'1');
+  assert.equal(new URL(calls[0]).searchParams.get('writingGuidance'),'1');
+  const supported=apiFixture(async()=>json({...descriptor(scope()),capabilities:{writingGuidance:true}}));
+  assert.equal((await new supported.ApiClient('http://synthetic.local','synthetic-token').session()).capabilities.writingGuidance,true);
   const legacy=apiFixture(async()=>json(descriptor(scope())));
   assert.equal((await new legacy.ApiClient('http://synthetic.local','synthetic-token').session()).capabilities,undefined);
   const outdated=apiFixture(async()=>json({error:'not_found'},404));

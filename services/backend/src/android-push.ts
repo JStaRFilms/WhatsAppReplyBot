@@ -33,7 +33,7 @@ export function messagePreview(name:string | undefined, message:Pick<Message,'te
   const clean=(text:string,limit:number)=>Array.from(text.replace(/\s+/gu,' ').trim()).slice(0,limit).join('');
   const title=clean(name ?? '',60) || 'Otherme';
   const media=message.media;
-  if(message.deleted || media?.viewOnce || media?.access==='expired')return {title,body:'New message'};
+  if(message.deleted || media?.viewOnce || media?.access==='expired' || (media?.expiresAt!=null && media.expiresAt<=Date.now()))return {title,body:'New message'};
   const body=clean(message.text,180) || (media?.kind==='audio' ? 'Voice message'
     : media?.kind==='sticker' || media?.kind==='animated_sticker' ? 'Sticker'
     : media?.kind==='image' ? 'Photo' : media?.kind==='video' ? 'Video' : 'New message');

@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { OwnerSessions, makeOwnerConfig } from '../src/owner-auth.ts';
 import { notification, messagePreview } from '../src/android-push.ts';
 
+test('expired media cannot leak a caption before its access flag updates',()=>{
+  const media={kind:'image' as const,access:'available' as const,expiresAt:1,viewOnce:false,description:'Photo',fixture:null};
+  assert.equal(messagePreview('Alex',{text:'Private caption',media}).body,'New message');
+});
+
 test('new-message alerts hide routing IDs, deduplicate a phone and stop on revocation or expiry', async()=>{
   const input={email:'test@example.com',password:'synthetic password only'};
   let now=100;

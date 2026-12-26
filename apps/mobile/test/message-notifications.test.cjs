@@ -6,12 +6,13 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
 test('Android registers after public sign-in, follows one cold tap and clears registration on permission loss',async()=>{
   const h=hooks(),listeners=new Map(),tokens=[],opened=[];
   const listen=name=>fn=>{listeners.set(name,fn);return {remove:()=>listeners.delete(name)};};
-  let granted=true,reads=0,cleared=0;
+  let granted=false,reads=0,cleared=0,prompts=0,lookups=0;
   const alertId='ad53f477-c0be-4387-86c9-452cabc34a10';
   const response={notification:{request:{content:{data:{alertId}}}}};
   const app={publicAccess:false,status:'online',client:{scope:{},async request(path,schema,body){
     if(body){tokens.push(body.token);return schema.parse({ok:true});}
     assert.equal(path,'/v1/android/notifications/'+alertId);
+    if(++lookups===1)await new Promise(resolve=>setImmediate(resolve));
     return schema.parse({conversationId:'chat'});
   }},reportError:assert.fail,refresh:async()=>{}};
   const {useMessageNotifications}=load('lib/message-notifications.android.ts',{
@@ -20,7 +21,8 @@ test('Android registers after public sign-in, follows one cold tap and clears re
     'react-native':{AppState:{addEventListener:(name,fn)=>listen(name)(fn)}},
     'expo-notifications':{
       setNotificationHandler(){},AndroidImportance:{HIGH:4},async setNotificationChannelAsync(){},
-      getPermissionsAsync:async()=>({granted}),getDevicePushTokenAsync:async()=>{reads++;return {data:'first'};},
+      getPermissionsAsync:async()=>({granted,status:granted?'granted':'denied',canAskAgain:true}),
+      requestPermissionsAsync:async()=>{prompts++;granted=true;return {granted};},getDevicePushTokenAsync:async()=>{reads++;return {data:'first'};},
       addPushTokenListener:listen('rotate'),addNotificationReceivedListener:listen('received'),
       addNotificationResponseReceivedListener:listen('tap'),getLastNotificationResponse:()=>response,
       clearLastNotificationResponse:()=>cleared++,
@@ -29,6 +31,9 @@ test('Android registers after public sign-in, follows one cold tap and clears re
   h.render(useMessageNotifications);h.flush();
   assert.equal(listeners.size,0);
   app.publicAccess=true;
+  h.render(useMessageNotifications);
+  const [interrupt]=h.flush();
+  interrupt();
   h.render(useMessageNotifications);
   const [cleanup]=h.flush();
   await flush();
@@ -39,7 +44,7 @@ test('Android registers after public sign-in, follows one cold tap and clears re
   listeners.get('change')('active');
   await flush();
   assert.deepEqual(tokens,['first','second',null]);
-  assert.equal(reads,1);
+  assert.equal(prompts,1);assert.equal(lookups,2);assert.equal(reads,1);
   assert.deepEqual(opened,['chat']);
   assert.equal(cleared,1);
   cleanup();

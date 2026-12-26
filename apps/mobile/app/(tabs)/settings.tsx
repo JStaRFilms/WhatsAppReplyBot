@@ -39,6 +39,9 @@ export default function Settings() {
   const section = { gap: 12, paddingBottom: 20, borderBottomWidth: 1, borderColor: palette.border };
   const native=process.env.EXPO_OS!=='web';
   const [privateMode,setPrivateMode]=useState(false);
+  useEffect(()=>{
+    if(publicAccess && pcStatus==='authenticated')setPrivateMode(false);
+  },[publicAccess,pcStatus]);
   const showLogin=!privateMode && (publicAccess || native) && pcStatus!=='authenticated';
   if (!acceptedScope && (showLogin || publicAccess && !privateMode)) return <Page hideServiceStrip>
     {publicAccess && pcStatus==='authenticated' && <ProfileControls/>}

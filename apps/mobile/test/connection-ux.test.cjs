@@ -106,6 +106,8 @@ test('authenticated PC button stays connected before Continue and while WhatsApp
   app.pcStatus='auth-required';assert.match(text(render()),/saved service token was not accepted/);button(render(),'Update service connection');
   app.pcStatus='connecting';assert.equal(button(render(),'Connecting…').props.disabled,true);
   app.pcStatus='offline';app.hasSavedCredential=false;assert.match(text(render()),/connect to Tailscale for a private HTTPS address/);
+  app.publicAccess=true;app.pcStatus='authenticated';app.hasSavedCredential=true;
+  render();h.flush();assert.doesNotMatch(text(render()),/Service token/);
 });
 
 test('service strip separates PC auth, profile acceptance, stale cache, WhatsApp link and AI permission',()=>{

@@ -18,17 +18,21 @@ export function useMessageNotifications() {
   const {client,publicAccess,status,reportError,refresh}=useApp();
   const router=useRouter();
   const online=status==='online';
+  const prompted=useRef(false);
   const lastTap=useRef<string|null>(null);
   useEffect(()=>{
     if (!publicAccess || !online || !client.scope) return;
     let active=true;
+    let opening:string | null=null;
     const register=async(prompt:boolean,rotated?:string)=>{
       await Notifications.setNotificationChannelAsync('messages',{
         name:'Messages',importance:Notifications.AndroidImportance.HIGH,sound:'default',
       });
       let permission=await Notifications.getPermissionsAsync();
-      if (active && prompt && permission.status==='undetermined')
+      if (active && prompt && !prompted.current && !permission.granted && permission.canAskAgain) {
+        prompted.current=true;
         permission=await Notifications.requestPermissionsAsync();
+      }
       if (!active) return;
       const token=permission.granted ? rotated ?? (await Notifications.getDevicePushTokenAsync()).data : null;
       if (active) await client.request(route,z.object({ok:z.literal(true)}),{token});
@@ -43,15 +47,18 @@ export function useMessageNotifications() {
     const open=async(response:Notifications.NotificationResponse)=>{
       const {content,trigger}=response.notification.request;
       const id=content.data?.alertId ?? (trigger && 'remoteMessage' in trigger ? trigger.remoteMessage?.data.alertId : undefined);
-      if (typeof id!=='string' || !z.uuid().safeParse(id).success || id===lastTap.current) return;
-      lastTap.current=id;
+      if (typeof id!=='string' || !z.uuid().safeParse(id).success || id===lastTap.current || id===opening) return;
+      opening=id;
       try {
         const {conversationId}=await client.request(route+'/'+id,target);
-        if (active && lastTap.current===id) router.push({pathname:'/conversation/[id]',params:{id:conversationId}});
+        if (!active || opening!==id) return;
+        router.push({pathname:'/conversation/[id]',params:{id:conversationId}});
+        lastTap.current=id;
+        Notifications.clearLastNotificationResponse();
       } catch {
-        if (active) reportError('Open Chats to find this message.');
+        if (active && opening===id) reportError('Open Chats to find this message.');
       } finally {
-        if (active && lastTap.current===id) Notifications.clearLastNotificationResponse();
+        if (opening===id) opening=null;
       }
     };
     const tapped=Notifications.addNotificationResponseReceivedListener(response=>{void open(response);});

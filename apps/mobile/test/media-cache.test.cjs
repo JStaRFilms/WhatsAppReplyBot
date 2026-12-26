@@ -296,6 +296,23 @@ test('video viewer defers until capacity frees without exceeding 16MiB or deadlo
   const recovered=await replacement.cache.acquire(reference('recovered-video'),'video','viewer');
   assert.equal(recovered.getSnapshot(),true);recovered.release();assert.equal(replacement.cache.slots,0);replacement.close();
 });
+test('a cancelled corrupt read cannot mark the reopened video for purge',async()=>{
+  const f=fixture(),ref=reference('corrupt'),started=deferred(),gate=deferred();
+  (await f.cache.acquire(ref,'video','viewer')).release();
+  const read=f.saved.storage.read,abort=new AbortController();
+  let reads=0;
+  f.saved.storage.read=async record=>{
+    if(++reads===1){started.resolve();await gate.promise;return null;}
+    return reads===2?null:read(record);
+  };
+  const first=f.cache.acquire(ref,'video','viewer',abort.signal);
+  await started.promise;abort.abort();await assert.rejects(first,/cancelled/);
+  const next=f.cache.acquire(ref,'video','viewer');
+  await settle();gate.resolve();
+  const handle=await next;
+  assert.equal(handle.getSnapshot(),true);handle.release();f.close();
+});
+
 test('reopening the same video during touch releases both object URLs',async()=>{
   const f=fixture(),gate=deferred(),started=deferred(),abort=new AbortController();
   f.saved.storage.touch=async()=>{started.resolve();await gate.promise;};

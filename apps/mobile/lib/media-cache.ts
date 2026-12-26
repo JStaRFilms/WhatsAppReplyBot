@@ -255,7 +255,13 @@ export class MediaCache {
         check();if(abort.signal.aborted)throw new Error('Media read cancelled.');
         if(record && record.mime===validation.source.mime && record.size<=validation.source.maxBytes){const saved=record;resource.value=await onDisk(()=>this.storage.read(saved));check();}
         if(!resource.value){
-          if(record){const corrupt=record;if(!await onDisk(()=>this.remove(corrupt,true)))throw new Error('Corrupt media cleanup is pending.');}
+          if(record){
+            const corrupt=record;
+            if(!await onDisk(()=>{
+              if(abort.signal.aborted)throw new Error('Media read cancelled.');
+              return this.remove(corrupt,true);
+            }))throw new Error('Corrupt media cleanup is pending.');
+          }
           check();if(abort.signal.aborted)throw new Error('Media read cancelled.');
           const result=await this.client.mediaContent(validation.source,abort.signal);check();
           if(abort.signal.aborted)throw new Error('Media read cancelled.');

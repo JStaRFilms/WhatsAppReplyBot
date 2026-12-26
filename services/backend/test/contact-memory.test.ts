@@ -23,7 +23,11 @@ test('owner memory routes validate scope, consent, evidence and revision before 
     store.saveModelConsent('a',true);
     assert.equal((await app.inject({url:'/v1/conversations/foreign/memories',headers})).statusCode,404);
     assert.equal((await post({...proposal,expectedRevision:0})).statusCode,403);
+    const extended=url+'?replyConsent=1';
+    const enable={...consent,action:'reply_consent',requestId:'replies'};
+    assert.equal((await app.inject({url:extended,method:'POST',headers,payload:enable})).statusCode,403);
     assert.equal((await post(consent)).statusCode,200);
+    assert.equal((await app.inject({url:extended,headers})).json().replyConsent,false);
     for (const invalid of [{status:'confirmed'},{accountId:'b'},{sourceVersions:undefined},{sourceVersions:[]},{sourceVersions:['bad']},{sourceIds:['m1','m2']},{sourceIds:[]},{sourceIds:['m1','m1']},{text:' '},{text:'x'.repeat(501)}]) {
       assert.equal((await post({...proposal,...invalid})).statusCode,422);
     }
@@ -42,6 +46,10 @@ test('owner memory routes validate scope, consent, evidence and revision before 
     const inspected = await app.inject({url,headers});
     assert.equal(inspected.headers['cache-control'],'no-store');
     assert.deepEqual(ContactMemories.parse(inspected.json()).memories,[{...item,status:'confirmed'}]);
+    const resultWithPermission=await app.inject({url:extended,method:'POST',headers,payload:{...enable,expectedRevision:3}});
+    assert.equal(resultWithPermission.json().replyConsent,true);
+    assert.equal((await app.inject({url:extended,headers})).json().replyConsent,true);
+    ContactMemories.parse((await app.inject({url,headers})).json());
     for (const paused of [{...chat(),control:'manual' as const},{...chat(),hours:{timezone:'UTC',start:8,end:17}}]) {
       store.saveConversation(paused);
       const snapshot=(await app.inject({url:'/v1/snapshot',headers})).json();
@@ -52,6 +60,7 @@ test('owner memory routes validate scope, consent, evidence and revision before 
     store.saveModelConsent('a',false);
     assert.equal((await post(proposal)).statusCode,403);
     store.saveModelConsent('a',true);
-    assert.deepEqual((await app.inject({url,headers})).json(),{revision:4,consent:false,memories:[]});
+    assert.deepEqual((await app.inject({url,headers})).json(),{revision:5,consent:false,memories:[]});
+    assert.equal((await app.inject({url:extended,headers})).json().replyConsent,false);
   } finally { await app.close(); }
 });

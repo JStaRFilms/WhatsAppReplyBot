@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { historyDigest, SqliteStore, Workflow } from '../src/index.ts';
@@ -30,7 +31,7 @@ test('an edit before submission rejects the entire proposal without claiming eit
   assert.throws(()=>flow.changeContactMemory('c1',reviewed),/memory_source_changed/);
   store.saveMessage({...message('m2'),editedAt:101});
   assert.throws(()=>flow.changeContactMemory('c1',reviewed),/memory_source_changed/);
-  assert.deepEqual(flow.contactMemories('c1'),{revision:1,consent:true,memories:[]});
+  assert.deepEqual(flow.contactMemories('c1'),{revision:1,consent:true,replyConsent:false,memories:[]});
   const fresh={...reviewed,sourceVersions:[historyDigest(['m1','hello',null]),historyDigest(['m2','hello',101])]};
   assert.equal(flow.changeContactMemory('c1',fresh).memories.length,1);
 });
@@ -41,10 +42,37 @@ test('reassignment rejects delayed first consent and delayed re-enabling',()=>{
   const enable={...consent,requestId:'first',expectedRevision:flow.contactMemories('c2').revision};
   store.saveConversation({...chat('c2'),contactId:'new'});
   assert.throws(()=>flow.changeContactMemory('c2',enable),/memory_revision_conflict/);
-  assert.deepEqual(flow.contactMemories('c2'),{revision:1,consent:false,memories:[]});
+  assert.deepEqual(flow.contactMemories('c2'),{revision:1,consent:false,replyConsent:false,memories:[]});
   store.saveConversation({...chat('c2'),contactId:'another'});
   assert.throws(()=>flow.changeContactMemory('c2',{...enable,expectedRevision:1}),/memory_revision_conflict/);
   assert.equal(flow.changeContactMemory('c2',{...enable,expectedRevision:2}).consent,true);
+  flow.changeContactMemory('c2',{action:'reply_consent',consent:true,expectedRevision:3,requestId:'replies'});
+  store.saveConversation({...chat('c2'),contactId:'newer'});
+  assert.equal(flow.contactMemories('c2').replyConsent,false);
+});
+
+test('upgrading an existing memory opt-in does not authorize replies',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'replybot-memory-'));
+  const path=join(dir,'synthetic.sqlite');
+  let store=new SqliteStore(path);
+  try {
+    const flow=new Workflow(store,'a',()=>100);
+    store.saveConversation(chat());
+    store.saveMessage(message());
+    flow.setModelConsent(true,'model');
+    flow.changeContactMemory('c1',consent);
+    const [item]=flow.changeContactMemory('c1',proposal).memories;assert.ok(item);
+    flow.changeContactMemory('c1',{action:'confirm',id:item.id,requestId:'confirm',expectedRevision:2});
+    store.close();
+    const legacy=new DatabaseSync(path);
+    legacy.exec('ALTER TABLE contact_memory DROP COLUMN reply_consent');
+    legacy.close();
+    store=new SqliteStore(path);
+    const upgraded=new Workflow(store,'a',()=>100);
+    assert.equal(upgraded.contactMemories('c1').memories[0]?.status,'confirmed');
+    assert.equal(upgraded.contactMemories('c1').replyConsent,false);
+    assert.equal(store.memory.forReply('a','c1',100),undefined);
+  } finally {store.close();rmSync(dir,{recursive:true,force:true});}
 });
 
 test('paused owner can erase saved memory after reopen and erasure survives another reopen',()=>{
@@ -67,7 +95,7 @@ test('paused owner can erase saved memory after reopen and erasure survives anot
     store.close();
     store=new SqliteStore(path);
     flow=new Workflow(store,'a',()=>100);
-    assert.deepEqual(flow.contactMemories('c1'),{revision:3,consent:false,memories:[]});
+    assert.deepEqual(flow.contactMemories('c1'),{revision:3,consent:false,replyConsent:false,memories:[]});
     assert.deepEqual(flow.changeContactMemory('c1',proposal).memories,[]);
   } finally {store.close();rmSync(dir,{recursive:true,force:true});}
 });
@@ -89,7 +117,7 @@ test('correction preserves review status, stale revisions fail and deleted conte
   const approved = flow.changeContactMemory('c1',{...confirm,expectedRevision:3});
   assert.equal(approved.memories[0]?.status,'confirmed');
   const removed = flow.changeContactMemory('c1',{...confirm,action:'delete',requestId:'remove',expectedRevision:4});
-  assert.deepEqual(removed,{revision:5,consent:true,memories:[]});
+  assert.deepEqual(removed,{revision:5,consent:true,replyConsent:false,memories:[]});
   assert.deepEqual(flow.changeContactMemory('c1',input),removed);
   assert.deepEqual(store.request('a','edit')?.result,{revision:3});
   assert.throws(() => flow.changeContactMemory('c1',{...input,requestId:'again',expectedRevision:5}),/memory_source_suppressed/);
@@ -146,7 +174,7 @@ test('only verified aliases share inspection, and exclusion of a member clears t
   store.saveConversation({...chat(alias),kind:'unknown',excluded:true});
   assert.throws(() => flow.contactMemories(id),/ai_access_denied/);
   store.saveConversation({...chat(alias),kind:'unknown'});
-  assert.deepEqual(flow.contactMemories(id),{revision:3,consent:false,memories:[]});
+  assert.deepEqual(flow.contactMemories(id),{revision:3,consent:false,replyConsent:false,memories:[]});
 });
 
 for (const reason of ['edited','deleted','expired','view_once','never_reply','contact_changed']) {
@@ -173,7 +201,7 @@ test('both opt-ins are required and revocation survives re-enabling and retries'
   const {flow} = fixture();
   flow.changeContactMemory('c1',{...proposal});
   const revoked = flow.changeContactMemory('c1',{...consent,requestId:'off',expectedRevision:2,consent:false});
-  assert.deepEqual(revoked,{revision:3,consent:false,memories:[]});
+  assert.deepEqual(revoked,{revision:3,consent:false,replyConsent:false,memories:[]});
   assert.throws(() => flow.changeContactMemory('c1',{...proposal,expectedRevision:3,requestId:'denied'}),/memory_consent_required/);
   flow.changeContactMemory('c1',{...consent,expectedRevision:3,requestId:'on'});
   assert.throws(() => flow.changeContactMemory('c1',{...proposal,expectedRevision:4,requestId:'retry'}),/suppressed/);
@@ -181,5 +209,5 @@ test('both opt-ins are required and revocation survives re-enabling and retries'
   assert.throws(() => flow.changeContactMemory('c1',{...proposal}),/model_consent_required/);
   assert.throws(() => flow.contactMemories('c1'),/model_consent_required/);
   flow.setModelConsent(true,'restore');
-  assert.deepEqual(flow.contactMemories('c1'),{revision:5,consent:false,memories:[]});
+  assert.deepEqual(flow.contactMemories('c1'),{revision:5,consent:false,replyConsent:false,memories:[]});
 });

@@ -603,6 +603,7 @@ export class SqliteStore {
   contextSourceEpoch(accountId:string,id:string,now:number): number {
     const group = this.historyGroup(accountId,id);
     this.currentSummary(accountId,group,now);
+    this.memory.replyRevision(accountId,group.id,now);
     return this.historyGroup(accountId,id).sourceEpoch;
   }
   saveContextSummary(accountId:string,conversationId:string,now:number,expectedRevision:number|null,text:string,addedIds:string[]): void {

@@ -3,9 +3,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { ContactMemory, type ContactMemoriesWithReplyConsent, type ContactMemoryInput } from './api.ts';
 import { DomainError } from './contracts.ts';
+import { CONTEXT_IDLE_MS } from './context.ts';
+import { proposalEligibility } from './proposal-eligibility.ts';
 import { eventIdentity, historyDigest, partialMessage } from './history.ts';
 import type { SqliteStore } from './store.ts';
 
+const CandidateIds = z.string().transform(value => z.array(z.string()).parse(JSON.parse(value)));
 const Records = z.array(ContactMemory.extend({ fingerprints:z.array(z.string()) }));
 
 export class ContactMemoryStore {
@@ -21,6 +24,16 @@ export class ContactMemoryStore {
       FOREIGN KEY(account_id,conversation_id) REFERENCES conversations(account_id,id));`);
     if (!db.prepare('PRAGMA table_info(contact_memory)').all().some(column => column.name === 'reply_consent'))
       db.exec('ALTER TABLE contact_memory ADD COLUMN reply_consent INTEGER NOT NULL DEFAULT 0');
+    // Row presence is the independent opt-in. Never infer it from existing permissions.
+    db.exec(`CREATE TABLE IF NOT EXISTS memory_proposal_sessions (
+      account_id TEXT NOT NULL, conversation_id TEXT NOT NULL, consent_generation INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 0, last_activity INTEGER, deadline INTEGER,
+      candidates TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(candidates)), state TEXT NOT NULL DEFAULT 'waiting',
+      PRIMARY KEY(account_id,conversation_id),
+      FOREIGN KEY(account_id,conversation_id) REFERENCES contact_memory(account_id,conversation_id));
+      CREATE INDEX IF NOT EXISTS proposal_idle ON memory_proposal_sessions(account_id,deadline) WHERE deadline IS NOT NULL;
+      CREATE TRIGGER IF NOT EXISTS revoke_proposals AFTER UPDATE OF consent ON contact_memory WHEN NEW.consent=0
+      BEGIN DELETE FROM memory_proposal_sessions WHERE account_id=NEW.account_id AND conversation_id=NEW.conversation_id; END;`);
   }
 
   revoke(accountId:string, id?:string):void {
@@ -82,6 +95,78 @@ export class ContactMemoryStore {
       throw new DomainError('ai_access_denied',403);
     if (!this.store.modelConsent(accountId)) throw new DomainError('model_consent_required',403);
     return group.id;
+  }
+
+  // Internal only. The collection revision fences stale opt-ins across reassignment and revocation.
+  setProposalConsent(accountId:string,id:string,enabled:boolean,expectedRevision:number,now:number) {
+    return this.store.transaction(() => {
+      if (this.scope(accountId,id) !== id) throw new DomainError('retired_alias_read_only');
+      const state = this.refresh(accountId,id,now);
+      if (state.revision !== expectedRevision) throw new DomainError('memory_revision_conflict');
+      if (!state.consent) throw new DomainError('memory_consent_required',403);
+      if (enabled === !!this.proposalSession(accountId,id)) return state.revision;
+      this.save(accountId,id,state);
+      if (enabled) this.db.prepare(`INSERT INTO memory_proposal_sessions(account_id,conversation_id,consent_generation)
+        VALUES(?,?,?)`).run(accountId,id,state.revision);
+      else this.db.prepare('DELETE FROM memory_proposal_sessions WHERE account_id=? AND conversation_id=?').run(accountId,id);
+      return state.revision;
+    });
+  }
+
+  private proposalSession(accountId:string,id:string) {
+    return this.db.prepare('SELECT * FROM memory_proposal_sessions WHERE account_id=? AND conversation_id=?').get(accountId,id);
+  }
+
+  resetProposalScope(accountId:string,id:string) {
+    if (this.db.prepare('DELETE FROM memory_proposal_sessions WHERE account_id=? AND conversation_id=?').run(accountId,id).changes)
+      this.db.prepare('UPDATE contact_memory SET revision=revision+1 WHERE account_id=? AND conversation_id=?').run(accountId,id);
+  }
+
+  forgetCandidate(accountId:string,id:string,messageId:string) {
+    this.db.prepare(`UPDATE memory_proposal_sessions SET candidates=(SELECT json_group_array(value) FROM json_each(candidates) WHERE value<>?)
+      WHERE account_id=? AND conversation_id=? AND state='active'`).run(messageId,accountId,id);
+  }
+
+  noteProposalActivity(accountId:string,id:string,messageId:string,now:number) {
+    const row = this.proposalSession(accountId,id);
+    if (!row) return;
+    const m = this.store.message(accountId,messageId);
+    if (!m || m.reaction || m.editedAt !== undefined || m.contentRecovered || m.source !== 'live') return;
+    // A resumed conversation supersedes even an overdue, unassessed generation.
+    const resume = row.state === 'active' && Number(row.deadline) > now;
+    const at = Math.max(now,Number(row.last_activity));
+    const ids = resume ? CandidateIds.parse(row.candidates) : [];
+    if (!m.media && !m.statusContext && this.source(accountId,id,messageId,now)) ids.push(m.id);
+    this.db.prepare(`UPDATE memory_proposal_sessions SET state='active',generation=generation+?,last_activity=?,deadline=?,
+      candidates=? WHERE account_id=? AND conversation_id=?`)
+      .run(Number(!resume),at,at+CONTEXT_IDLE_MS,JSON.stringify(ids),accountId,id);
+  }
+
+  // One local decision per generation. No claims, provider jobs or retained content hashes.
+  assessProposals(accountId:string,id:string,now:number,allowed:()=>boolean) {
+    return this.store.transaction(() => {
+      const row = this.proposalSession(accountId,id);
+      if (!row || row.state !== 'active' || Number(row.deadline) > now) return;
+      if (this.scope(accountId,id) !== id) return;
+      const decide = () => {
+        if (!allowed()) return {state:'restricted'} as const;
+        const state = this.refresh(accountId,id,now);
+        if (!state.consent) return {state:'restricted'} as const;
+        if (state.records.length >= 100) return {state:'full'} as const;
+        const claimed = this.db.prepare('SELECT 1 FROM memory_source_claims WHERE account_id=? AND conversation_id=? AND source_key=?');
+        const ids = CandidateIds.parse(row.candidates);
+        return proposalEligibility(ids.flatMap(messageId => {
+          const source = this.source(accountId,id,messageId,now);
+          if (!source || claimed.get(accountId,id,source.key)) return [];
+          const m = source.message;
+          return m.source === 'live' && !m.media && !m.statusContext && !m.contentRecovered && m.editedAt === undefined ? [source] : [];
+        }));
+      };
+      const result = decide();
+      this.db.prepare(`UPDATE memory_proposal_sessions SET state=?,deadline=NULL,candidates='[]' WHERE account_id=? AND conversation_id=?`)
+        .run(result.state,accountId,id);
+      return {...result,generation:Number(row.generation),consentGeneration:Number(row.consent_generation)};
+    });
   }
 
   // Check the opt-in before loading any evidence. Expiry can also occur outside the session seed.

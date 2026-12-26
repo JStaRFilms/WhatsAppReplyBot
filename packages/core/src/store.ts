@@ -536,8 +536,9 @@ export class SqliteStore {
       needs_seed AS needsSeed,fence,seed_ids AS seedIds FROM context_sessions WHERE account_id=? AND conversation_id=?`).get(accountId,id);
     return row ? ContextSession.parse(row) : undefined;
   }
-  noteLiveHumanActivity(accountId:string,conversationId:string,now:number): void {
+  noteLiveHumanActivity(accountId:string,conversationId:string,now:number,messageId?:string): void {
     const {id} = this.historyGroup(accountId,conversationId);
+    if (messageId) this.memory.noteProposalActivity(accountId,id,messageId,now);
     const session = this.contextSession(accountId,id);
     this.db.prepare(`INSERT INTO context_sessions(account_id,conversation_id,last_human_activity_at) VALUES(?,?,?)
       ON CONFLICT(account_id,conversation_id) DO UPDATE SET last_human_activity_at=excluded.last_human_activity_at,needs_seed=?`)
@@ -846,6 +847,8 @@ export class SqliteStore {
     if (existing !== alias && existing !== canonical) throw new DomainError('wa_alias_conflict', 403);
     if (existing === canonical) return;
     const previous = this.historyGroup(accountId,alias);
+    this.memory.resetProposalScope(accountId,alias);
+    this.memory.resetProposalScope(accountId,canonical);
     this.db.prepare('INSERT INTO wa_aliases(account_id,alias,canonical) VALUES(?,?,?) ON CONFLICT(account_id,alias) DO NOTHING').run(accountId, alias, canonical);
     this.bumpHistory(accountId,canonical,true,previous.revision,previous.sourceEpoch);
     const group=this.historyGroup(accountId,canonical);
@@ -1104,6 +1107,7 @@ export class SqliteStore {
     const changed=!!previous && JSON.stringify(content(previous)) !== JSON.stringify(content(message));
     this.bumpHistory(message.accountId,message.conversationId,changed);
     const group = this.historyGroup(message.accountId,message.conversationId);
+    if (changed) this.memory.forgetCandidate(message.accountId,group.id,message.id);
     if (changed || group.memberIds.length > 1 && !previous && this.eventMessages(message.accountId,group.id,message.transportId).length > 1) {
       this.currentSummary(message.accountId,group,-Infinity);
       this.memory.invalidate(message.accountId,group.id);

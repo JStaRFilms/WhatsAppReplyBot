@@ -40,6 +40,14 @@ After transcript, style and summary selection, the backend rechecks evidence eve
 
 Changing reply permission or editing the collection while enabled invalidates in-flight replies, stales pending drafts and cancels queued AI sends. Source loss advances the source epoch, which the service rechecks before accepting generation results, approval and dispatch. A draft that used memories cannot use the stale-send override after its memory revision changes. Revocation cannot recall a request already sent or erase wording already copied into replies or drafts.
 
+## Offline proposal checks
+
+Automatic proposals are off. Only an internal, revision-checked setter can grant separate permission for a contact with memory enabled. There is no route, user control, background worker or provider call. Neither storage nor reply permission enables tracking.
+
+After opt-in, `memory_proposal_sessions` keeps one row per account and canonical chat. It records the consent and session generations, observation time, idle deadline, ordered message IDs and decision state. Live human media extends the deadline without supplying text. A new message after an hour of inactivity replaces the previous session, even if nobody checked it. Restart does not run a check. Alias changes and memory revocation clear the permission and session.
+
+An explicit offline check applies current automatic reply restrictions and rechecks the original sources and claims. It requires substantive contact text. The word threshold is provisional and needs owner approval before activation. A decision clears candidate IDs and closes the generation without claiming evidence or saving a proposal. Only the caller receives the eligible IDs and evidence digest. SQLite retains no extra text or content digest for these checks.
+
 ## Storage and erasure
 
 `Workflow` validates the request and runs `ContactMemoryStore` changes in the existing SQLite request transaction. `contact_memory` stores one revision, separate `consent` and `reply_consent` bits and a JSON collection per account and canonical conversation. Each entry carries source fingerprints internally. The service checks every source on inspection and mutation, and rechecks on source edits, deletion and alias changes. An unavailable, conflicting, view-once, expired or changed source invalidates the entire dependent entry, even after confirmation. Time-only expiry is cleaned up on next access, not by a timer.

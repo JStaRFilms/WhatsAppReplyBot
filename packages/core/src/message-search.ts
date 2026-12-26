@@ -10,7 +10,7 @@ const sign = (value:unknown) => createHmac('sha256',key).update(JSON.stringify(v
 const budget = 500;
 const Row = z.object({position:z.number().int().safe(),id:z.string(),at:z.number(),chat:z.string()});
 type Row = z.infer<typeof Row>;
-type Group = {id:string; memberIds:string[]; mapped:string[]; contacts:[string,string,Conversation['kind']][]; sourceEpoch:number; revision:number};
+export type Group = {blocked:boolean; id:string; memberIds:string[]; mapped:string[]; contacts:[string,string,Conversation['kind']][]; sourceEpoch:number; revision:number};
 type Evidence = {
   conversation:(id:string)=>Conversation|undefined;
   raw:(id:string,transport:string)=>RawHistoryEvidence;
@@ -32,7 +32,7 @@ export class MessageSearch {
   constructor(private db:DatabaseSync,private account:string,private evidence:Evidence) {}
 
   private groups=new Map<string,Group>();
-  private group(chat:string):Group|undefined {
+  group(chat:string):Group|undefined {
     const cached=this.groups.get(chat);
     if (cached) return cached;
     const canonical=(id:string)=>this.db.prepare('SELECT canonical FROM wa_aliases WHERE account_id=? AND alias=?').get(this.account,id)?.canonical ?? id;
@@ -46,17 +46,19 @@ export class MessageSearch {
         || this.db.prepare('SELECT 1 FROM wa_aliases WHERE account_id=? AND canonical=? LIMIT 1').get(this.account,alias)) return;
       mapped.push(alias);
     }
+    let blocked=false;
     for (const member of mapped) {
       const c=this.evidence.conversation(member);
       if (!c && member!==id) continue;
       if (!c || c.id!==member || c.accountId!==this.account || c.kind!=='direct' && !(member!==id && c.kind==='unknown')) return;
+      blocked ||= c.excluded || c.mode==='never_reply';
       memberIds.push(member); contacts.push([member,c.contactId,c.kind]);
     }
     if (!memberIds.includes(chat)) return;
     const state=this.db.prepare('SELECT source_epoch,revision FROM history_group_state WHERE account_id=? AND conversation_id=?').get(this.account,id);
     const revision=state ? Number(state.revision) : Math.max(...memberIds.map(member=>Number(this.db.prepare(
       'SELECT revision FROM history_versions WHERE account_id=? AND conversation_id=?').get(this.account,member)?.revision ?? 0)));
-    const group={id,memberIds:memberIds.sort(),mapped,contacts,revision,sourceEpoch:Number(state?.source_epoch ?? 0)};
+    const group={id,blocked,memberIds:memberIds.sort(),mapped,contacts,revision,sourceEpoch:Number(state?.source_epoch ?? 0)};
     for (const member of memberIds) this.groups.set(member,group);
     return group;
   }
@@ -112,11 +114,11 @@ export class MessageSearch {
     return records.map(r=>r.message);
   }
 
-  private eligible(group:Group,row:Row) {
+  eligible(group:Group,row:Row,mode:'search'|'activity'='search') {
     const copies=this.copies(group,row), first=copies[0];
-    if (!first || first.id!==row.id) return {partial:false};
+    if (!first || mode==='search' && first.id!==row.id) return {partial:false};
     if (copies.some(m=>partialMessage(m) || m.source==='unknown')) return {partial:true};
-    if (copies.some(m=>m.deleted || m.media || m.statusReply || m.statusContext!==null || !m.text.trim())) return {partial:false};
+    if (copies.some(m=>m.deleted || m.statusReply || m.statusContext!==null || mode==='search' && (m.media || !m.text.trim()))) return {partial:false};
     const raw=group.mapped.map(member=>this.evidence.raw(member,first.transportId));
     if (raw.some(e=>e.unverifiedRaw || e.conflict)) return {partial:true};
     if (raw.some(e=>e.deleted || e.viewOnce || e.expiresAt!==null || ('searchRestricted' in e && e.searchRestricted))) return {partial:false};

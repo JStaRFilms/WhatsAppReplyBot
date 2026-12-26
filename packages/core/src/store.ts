@@ -1,5 +1,6 @@
 import { MessageSearch } from './message-search.ts';
-import type { MessageSearchInput, MessageSearchSource } from './api.ts';
+import { readCatchUp, reviewWindow } from './catch-up.ts';
+import type { CatchUpDigest, CatchUpInput, MessageSearchInput, MessageSearchSource } from './api.ts';
 import { WritingGuidanceStore } from './writing-guidance.ts';
 import { ContactMemoryStore } from './contact-memory.ts';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
@@ -322,6 +323,12 @@ export class SqliteStore {
       throw new DomainError('search_unavailable',503);
     }
   }
+  catchUp(accountId:string,input:CatchUpInput,asOf:number):CatchUpDigest {
+    const window=reviewWindow(input,asOf);
+    try {
+      return this.searchRead(accountId,asOf,reader=>readCatchUp(this.db,accountId,reader,window));
+    } catch { throw new DomainError('review_unavailable',503); }
+  }
   searchMessages(accountId:string,input:MessageSearchInput,now=Date.now()) {
     return this.searchRead(accountId,now,reader=>reader.search(input));
   }
@@ -535,9 +542,11 @@ export class SqliteStore {
     const expires = [...candidates.map(m => m.media?.expiresAt ?? null),...allEvidence.map(e => e.expiresAt)].filter((n): n is number => n !== null);
     const expiresAt = expires.length ? Math.min(...expires) : null;
     const identity = (m: Message, i: number) => {
-      const quote = m.quotedMessageId ? this.read('messages',accountId,m.quotedMessageId,Message) : undefined;
+      // Quote normalization only needs identity, never the quoted contact's content.
+      const quote = m.quotedMessageId ? this.db.prepare(`SELECT conversation_id AS conversationId,
+        json_extract(payload,'$.transportId') AS transportId FROM messages WHERE account_id=? AND id=?`).get(accountId,m.quotedMessageId) : undefined;
       const ref = m.quotedMessageId ? /^wa:([^:]+):(.+)$/.exec(m.quotedMessageId) : null;
-      const transport = quote && group.memberIds.includes(quote.conversationId) ? quote.transportId
+      const transport = quote && typeof quote.conversationId==='string' && group.memberIds.includes(quote.conversationId) ? quote.transportId
         : ref && group.memberIds.includes(ref[1] ?? '') ? ref[2] : undefined;
       return eventIdentity({...m,quotedMessageId:transport ? 'wa:'+group.id+':'+transport : m.quotedMessageId},evidence[i]?.mediaIdentity ?? null);
     };

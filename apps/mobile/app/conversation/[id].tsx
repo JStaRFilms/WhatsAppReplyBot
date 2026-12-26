@@ -103,7 +103,7 @@ function outboxParts(box: Outbox, messages: readonly Message[], simulated?: bool
 }
 
 export default function ConversationScreen() {
-  const { id, draftId, from } = useLocalSearchParams<{ id: string; draftId?: string; from?: string }>();
+  const { id, draftId, from, nav } = useLocalSearchParams<{ id: string; draftId?: string; from?: string; nav?: string }>();
   const router = useRouter();
   const foreground = useForeground();
   const localDraftIds=useLocalDraftIds();
@@ -123,8 +123,9 @@ export default function ConversationScreen() {
   const knownMedia=useRef(new Map<string,Message>());
   const search=useSearchSession(),searchButton=useRef<View>(null);
   // A popped screen may still be mounted while the origin is already active.
-  const covered=search && (search.covered || search.selected!==id);
-  const target=search?.target?.source.conversationId===id ? search.target : undefined;
+  const activeRoute=search?.selected===id && search.nav===nav;
+  const covered=search && (search.covered || !activeRoute);
+  const target=activeRoute && search.target?.source.conversationId===id ? search.target : undefined;
   const stored = useSyncExternalStore(history.subscribe,() => history.get(id),() => undefined);
   const cached = target?.window ?? stored;
   const scopedOutboxes = [...(snapshot?.outbox ?? [])];

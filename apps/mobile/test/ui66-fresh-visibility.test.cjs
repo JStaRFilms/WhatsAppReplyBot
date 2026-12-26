@@ -21,7 +21,7 @@ function screenFixture(){
   const component=load('app/conversation/[id].tsx',{react:h.react,
     '../../lib/search-session':{useSearchSession:()=>app.search},
     'react-native':{View:'view',Text:'text',TextInput:'input',Pressable:'pressable',ScrollView:'scroll'},
-    'expo-router':{useLocalSearchParams:()=>({id:chat}),useRouter:()=>({}),useFocusEffect:fn=>h.react.useEffect(fn,[fn])},'lucide-react-native':{},
+    'expo-router':{useLocalSearchParams:()=>({id:chat,nav:app.localNav}),useRouter:()=>({}),useFocusEffect:fn=>h.react.useEffect(fn,[fn])},'lucide-react-native':{},
     '@replybot/core/contracts':{},'expo-image':{Image:'image'},'../../lib/uuid':{randomUUID:()=> 'synthetic'},'../../lib/app-state':{useApp:()=>app},'../../lib/draft-budget':{useDraftBudget:()=>null},
     '../../lib/api':{},'../../lib/pending-intents':{intentVisible:()=>true},'../../lib/media-lease':{},'../../lib/theme':{fonts:{}},
     '../../lib/local-drafts':{useLocalDraftIds:()=>[],useLocalDraft:()=>({text:'Unsent composition',setText(){},ready:true})},
@@ -64,16 +64,17 @@ async function readyScreen(){
 }
 
 function controller(f,MessageSearch='modal'){
- const h=lifecycleHooks(),events={},routes=[];let id='chat';
+ const h=lifecycleHooks(),events={},routes=[];let id='chat',nav,serial=0;
  const {SearchSession}=load('lib/search-session.tsx',{
    react:{...h.react,createContext:()=> 'provider'},'react-native':{AppState:{addEventListener:(_,fn)=>{events.state=fn;return{remove(){}};}}},
-   'expo-router':{useRouter:()=>({push:r=>routes.push(r),back:()=>routes.push('back')}),usePathname:()=>id?'/conversation/'+id:'/',useGlobalSearchParams:()=>id?{id}:{}},
+   'expo-router':{useRouter:()=>({push:r=>routes.push(r),back:()=>routes.push('back'),setParams:params=>{routes.push({params:{...params}});nav=f.app.localNav=params.nav;}}),usePathname:()=>id?'/conversation/'+id:'/',useGlobalSearchParams:()=>id?(nav?{id,nav}:{id}):{}},
+   './uuid':{randomUUID:()=>`push-${++serial}`},
    '../components/message-search':{MessageSearch},'./app-state':{useApp:()=>f.app},'./foreground':{isForeground:()=>true},
  },{...f.animation,window:{addEventListener:(name,fn)=>events[name]=fn,removeEventListener(){}}});
  f.app.discovery.capabilities.messageSearch=true;
  if(!f.app.history.searchWindow)Object.assign(f.app.history,{searchWindow:(_,page)=>page,cancelPageReads(){},commitSearch:(_,page)=>f.commitWindow(page)});
  const render=()=>{const tree=h.commit(()=>SearchSession({}));f.app.search=tree.props.value;return nodes(tree).find(n=>n.type===MessageSearch)?.props;};
- render();return {render,events,routes,route:value=>{id=value;return render();},unmount:h.unmount};
+ render();return {render,events,routes,route:value=>{id=value;nav=undefined;return render();},arrive:(index=0)=>{({id,nav}=routes[index].params);f.app.localNav=nav;return render();},unmount:h.unmount};
 }
 
 async function openFromInbox(t){
@@ -109,9 +110,9 @@ for(const phase of ['before push','after timeout before pop'])test('Close '+phas
  const {f,s,calls,close,timeout}=await openFromInbox(t);
  if(phase==='before push'){
    close();assert.equal(s.render(),undefined);assert.equal(f.app.search.covered,false);assert.equal(s.routes.length,1);
-   s.route('chat');
+   s.arrive();
  }else{
-   s.route('chat');f.render();timeout();assert.ok(s.render().openError);close();s.render();
+   s.arrive();f.render();timeout();assert.ok(s.render().openError);close();s.render();
  }
  f.render();await new Promise(resolve=>setImmediate(resolve));f.render();
  assert.deepEqual(calls,[]);assert.deepEqual(f.viewed,[]);assert.deepEqual(s.routes.slice(1),['back']);
@@ -122,23 +123,60 @@ for(const phase of ['before push','after timeout before pop'])test('Close '+phas
 
 test('a cancelled push that never arrives leaves the origin and unrelated routes alone',async t=>{
  const {f,s,close,timeout}=await openFromInbox(t);timeout();close();s.render();
- for(const id of [null,'other','chat']){s.route(id);assert.equal(f.app.search.covered,false);}
+ for(const id of [null,'chat','other']){s.route(id);assert.equal(f.app.search.covered,false);}
  assert.equal(s.routes.length,1);
 });
 
+test('an unrelated route cannot release a cancelled push',async t=>{
+ const {f,s,calls,close}=await openFromInbox(t);
+ close();s.render();s.route('other');s.arrive();
+ f.render();await new Promise(resolve=>setImmediate(resolve));f.render();
+ assert.deepEqual(calls,[]);assert.deepEqual(f.viewed,[]);
+ assert.deepEqual(s.routes.slice(1),['back']);assert.equal(f.app.search.covered,true);
+ s.route('other');assert.equal(f.app.search.covered,false);
+});
+
+test('an ordinary open cannot adopt a pending search for the same chat',async t=>{
+ const {f,s,calls}=await openFromInbox(t);
+ assert.equal(s.route('chat'),undefined);assert.equal(f.app.search.target,undefined);
+ assert.equal(f.app.search.covered,false);assert.equal(s.routes.length,1);
+ s.arrive();assert.equal(f.app.search.covered,true);assert.equal(s.routes.at(-1),'back');
+ s.route('chat');assert.equal(f.app.search.covered,false);
+ f.render();assert.deepEqual(calls,[]);assert.deepEqual(f.viewed,[]); // The cancelled screen is still mounted.
+});
+
+test('a late cancelled push cannot claim a second search to the same chat',()=>{
+ const f=screenFixture(),s=controller(f);
+ try{
+   s.route(null);
+   for(const messageId of ['first','second']){
+     f.app.search.show(null);s.render().onOpen({conversationId:'chat',messageId},{});
+     if(messageId==='first')s.render().onClose();
+     s.render();
+   }
+   assert.notEqual(s.routes[0].params.nav,s.routes[1].params.nav);
+   s.arrive(0);assert.equal(f.app.search.target,undefined);assert.equal(s.routes.at(-1),'back');
+   s.route(null);s.arrive(1);const pending=f.app.search;
+   assert.equal(pending.target.source.messageId,'second');
+   s.arrive(0);assert.equal(pending.confirm(pending.target),false);
+   s.arrive(1);assert.equal(f.app.search.confirm(pending.target),true);
+ }finally{s.unmount();f.h.unmount();}
+});
+
 test('a staged local draft syncs only after the search window commits',async t=>{
- const {f,s,calls}=await openFromInbox(t);s.route('chat');
+ const {f,s,calls}=await openFromInbox(t);s.arrive();
  const history=label(f.render(),'Conversation history');assert.deepEqual(calls,[]);
  history.props.onLayout({nativeEvent:{layout:{height:609}}});history.props.onContentSizeChange(390,6000);
  for(let i=0;i<40 && (f.frames.size || f.reads.length);i++){
    f.frame();f.reads.splice(0).forEach(fn=>fn());s.render();f.render();
  }
+ assert.deepEqual(s.routes.slice(1),[{params:{nav:undefined}}]);
  assert.equal(s.render(),undefined);assert.equal(f.app.history.anchor('chat').id,'old-coordinate');
  assert.deepEqual(calls,[{id:'chat',text:true},'revalidate']);
 });
 
 for(const change of ['session revocation','canonical regrouping'])test(change+' before confirmation rejects the staged window',async t=>{
- const {f,s}=await openFromInbox(t);s.route('chat');f.render();
+ const {f,s}=await openFromInbox(t);s.arrive();f.render();
  const session=f.app.search;
  if(change==='session revocation')f.app.client.assertActive=()=>{throw new Error('Revoked');};
  else {
@@ -189,16 +227,16 @@ test('excluded chat search is capability gated and a geometry timeout leaves the
  }finally{s.unmount();f.h.unmount();}
 });
 
-test('search routes only by id, restores opener on Escape and rejects callbacks after background or route exit',()=>{
+test('search routes only by id and opaque navigation identity, restores opener on Escape and rejects callbacks after background or route exit',()=>{
  const f=screenFixture(),s=controller(f);try{
    let focused=0;s.route(null);f.app.search.show({focus:()=>focused++});s.render();
    s.events.keydown({key:'Escape',preventDefault(){}});f.frame();assert.equal(focused,1);
    s.render();f.app.search.show(null);const old=s.render();s.events.state('background');
    const source={conversationId:'chat',messageId:'old'};
    old.onOpen(source,{});assert.deepEqual(s.routes,[]);assert.equal(s.render(),undefined);
-   f.app.search.show(null);s.render().onOpen(source,{});assert.equal(JSON.stringify(s.routes),JSON.stringify([{pathname:'/conversation/[id]',params:{id:'chat'}}]));
-   assert.ok(s.route('chat').positioning);const pending=f.app.search;
-   s.events.state('background');assert.equal(pending.confirm(pending.target),false);assert.equal(s.routes.at(-1),'back');
+   f.app.search.show(null);s.render().onOpen(source,{});assert.equal(JSON.stringify(s.routes),JSON.stringify([{pathname:'/conversation/[id]',params:{id:'chat',nav:'push-1'}}]));
+   assert.ok(s.arrive().positioning);const pending=f.app.search;
+   s.events.state('background');assert.equal(pending.confirm(pending.target),false);s.render();assert.equal(s.routes.at(-1),'back');
    s.route(null);f.app.search.show(null);s.render();assert.equal(s.route('other'),undefined);
  }finally{s.unmount();f.h.unmount();}
 });

@@ -4,16 +4,17 @@ import { useGlobalSearchParams, usePathname, useRouter } from 'expo-router';
 import type { HistoryPage, MessageSearchSource } from '@replybot/core/api';
 import { MessageSearch } from '../components/message-search';
 import { useApp } from './app-state';
+import { randomUUID } from './uuid';
 import { isForeground } from './foreground';
 import type { HistoryCache } from './history-cache';
 
 type Target = { source:MessageSearchSource; window:ReturnType<HistoryCache['searchWindow']> };
 type Dialog = {
   origin:string; conversationId?:string | undefined; opener:View | null;
-  target?:Target; failed?:boolean; destination?:string; pushed?:boolean;
+  target?:Target; failed?:boolean; destination?:string; nav?:string | undefined;
 };
 type Session = {
-  enabled:boolean; covered:boolean; selected:string | string[] | undefined; target:Target | undefined;
+  enabled:boolean; covered:boolean; nav:string | string[] | undefined; selected:string | string[] | undefined; target:Target | undefined;
   current:()=>boolean;
   show:(opener:View | null,conversationId?:string)=>void;
   confirm:(target:Target)=>boolean;
@@ -27,20 +28,16 @@ export function SearchSession({children}:{children:ReactNode}) {
   const enabled=!!(snapshot && discovery?.capabilities?.historyPaging && discovery.capabilities.messageSearch);
   const router=useRouter(),path=usePathname(),params=useGlobalSearchParams();
   const route=JSON.stringify([path,params]);
+  const activeRoute=useRef(route);
+  useLayoutEffect(()=>{activeRoute.current=route;},[route]);
   const selected=path.startsWith('/conversation/') ? params.id : undefined;
   const [dialog,setDialog]=useState<Dialog | null>(null);
-  // A push or pop may still be queued after the modal and its private state are gone.
-  const [leaving,setLeaving]=useState<{origin:string;id:string;destination?:string} | null>(null);
-  const arriving=(id:string)=>selected===id && Object.keys(params).length===1;
-  const abandon=(old:Dialog)=>{
-    if(!old.pushed || !old.target)return;
-    const id=old.target.source.conversationId;
-    if(route===old.origin && !old.destination)setLeaving({origin:old.origin,id});
-    else if(arriving(id) && route!==old.origin){
-      setLeaving({origin:old.origin,id,destination:route});
-      router.back();
-    }
-  };
+  // A cancelled push may arrive after unrelated routes or another search. Keep only
+  // its opaque identity for this account session, including browser forward visits.
+  const cancelled=useRef(new Set<string>());
+  const nav=params.nav;
+  const returning=typeof nav==='string' && cancelled.current.has(nav);
+  const abandon=(old:Dialog)=>{if(old.nav)cancelled.current.add(old.nav);};
   const live=useRef<Dialog | null>(null),revision=useRef(0);
   const generation=revision.current;
   // Invalidate timers and native measurement callbacks before React commits.
@@ -74,22 +71,19 @@ export function SearchSession({children}:{children:ReactNode}) {
       live.current=null;
     };
   },[]);
-  const target=dialog?.target;
+  const staged=dialog?.target;
+  const target=staged && selected===staged.source.conversationId &&
+    (dialog.nav ? nav===dialog.nav : route===dialog.origin) ? staged : undefined;
   useLayoutEffect(()=>{
-    if(leaving?.destination){
-      if(route===leaving.origin)setLeaving(null);
-    }else if(leaving && route!==leaving.origin){
-      if(arriving(leaving.id)){
-        setLeaving({...leaving,destination:route});
-        router.back();
-      }else setLeaving(null); // Another navigation superseded the queued push.
-    }
+    if(returning)router.back();
+  },[returning,nav]);
+  useLayoutEffect(()=>{
     if(!dialog || dialog!==live.current)return;
     if(!enabled || !isForeground()){close(false);return;}
-    if(leaving && arriving(leaving.id))return;
-    if(target && arriving(target.source.conversationId) && !dialog.destination)dialog.destination=route;
-    if((dialog.destination ?? dialog.origin)!==route)change(null);
-  },[enabled,route,dialog,leaving]);
+    if(returning)return;
+    if(target && !dialog.destination)dialog.destination=route;
+    if((dialog.destination ?? dialog.origin)!==route)close(false);
+  },[enabled,route,dialog,returning]);
   const fail=()=>{
     if(!dialog || live.current!==dialog)return;
     abandon(dialog);
@@ -97,32 +91,34 @@ export function SearchSession({children}:{children:ReactNode}) {
   };
   const failRef=useRef(fail);failRef.current=fail;
   useLayoutEffect(()=>{
-    if(!target)return;
+    if(!staged)return;
     const timer=setTimeout(()=>{if(live.current===dialog)failRef.current();},5000);
     return()=>clearTimeout(timer);
-  },[target]);
+  },[staged]);
   const open=(source:MessageSearchSource,page:HistoryPage)=>{
-    if(!dialog || live.current!==dialog || target || !enabled || !isForeground())return;
+    if(!dialog || live.current!==dialog || staged || !enabled || !isForeground())return;
     if(route!==dialog.origin){fail();return;}
     const id=source.conversationId;
     if(dialog.conversationId && dialog.conversationId!==id || !snapshot?.conversations.some(c=>c.id===id)){fail();return;}
     try {
       const window=history.searchWindow(source,page);
       history.cancelPageReads(id);
-      setLeaving(null);
-      change({...dialog,target:{source,window},failed:false,pushed:selected!==id});
-      if(selected!==id)router.push({pathname:'/conversation/[id]',params:{id}});
+      const nav=selected!==id ? randomUUID() : undefined;
+      change({...dialog,target:{source,window},failed:false,nav});
+      if(nav)router.push({pathname:'/conversation/[id]',params:{id,nav}});
     } catch {change({...dialog,failed:true});}
   };
   const confirm=(candidate:Target)=>{
-    if(!enabled || !dialog || live.current!==dialog || candidate!==target || selected!==candidate.source.conversationId || !isForeground())return false;
+    if(!enabled || !dialog || live.current!==dialog || !target || candidate!==target || activeRoute.current!==route || !isForeground())return false;
     try {history.commitSearch(candidate.source,candidate.window);}catch{fail();return false;}
-    change(null);return true;
+    change(null);
+    if(dialog.nav)router.setParams({nav:undefined});
+    return true;
   };
-  return <Context value={{enabled,selected,covered:!!dialog || !!leaving && arriving(leaving.id),target,current:()=>revision.current===generation && live.current===dialog,
+  return <Context value={{enabled,selected,nav,covered:!!dialog || returning,target,current:()=>revision.current===generation && live.current===dialog,
     show:(opener,conversationId)=>{if(enabled && !live.current && isForeground())change({origin:route,opener,conversationId});},confirm}}>
     {children}
     {dialog && <MessageSearch conversationId={dialog.conversationId} onClose={()=>{if(live.current===dialog)close(true);}}
-      onOpen={open} positioning={!!target} openError={!!dialog.failed}/>}
+      onOpen={open} positioning={!!staged} openError={!!dialog.failed}/>}
   </Context>;
 }

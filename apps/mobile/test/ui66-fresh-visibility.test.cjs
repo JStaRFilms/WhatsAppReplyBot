@@ -64,17 +64,21 @@ async function readyScreen(){
 }
 
 function controller(f,MessageSearch='modal'){
- const h=lifecycleHooks(),events={},routes=[];let id='chat',nav,serial=0;
+ const h=lifecycleHooks(),events={},routes=[],actions=[];let id='chat',nav,serial=0;
+ const navigation={
+   getRootState:()=>({key:'root',index:1,routes:[{key:'home'},{key:'route-'+nav,params:{id,nav}}]}),
+   dispatch:action=>{actions.push(action);routes.push('back');},
+ };
  const {SearchSession}=load('lib/search-session.tsx',{
    react:{...h.react,createContext:()=> 'provider'},'react-native':{AppState:{addEventListener:(_,fn)=>{events.state=fn;return{remove(){}};}}},
-   'expo-router':{useRouter:()=>({push:r=>routes.push(r),back:()=>routes.push('back'),setParams:params=>{routes.push({params:{...params}});nav=f.app.localNav=params.nav;}}),usePathname:()=>id?'/conversation/'+id:'/',useGlobalSearchParams:()=>id?(nav?{id,nav}:{id}):{}},
+   'expo-router':{useNavigationContainerRef:()=>navigation,useRouter:()=>({push:r=>routes.push(r),back:()=>{actions.push({type:'GO_BACK'});routes.push('back');},setParams:params=>{routes.push({params:{...params}});nav=f.app.localNav=params.nav;}}),usePathname:()=>id?'/conversation/'+id:'/',useGlobalSearchParams:()=>id?(nav?{id,nav}:{id}):{}},
    './uuid':{randomUUID:()=>`push-${++serial}`},
    '../components/message-search':{MessageSearch},'./app-state':{useApp:()=>f.app},'./foreground':{isForeground:()=>true},
  },{...f.animation,window:{addEventListener:(name,fn)=>events[name]=fn,removeEventListener(){}}});
  f.app.discovery.capabilities.messageSearch=true;
  if(!f.app.history.searchWindow)Object.assign(f.app.history,{searchWindow:(_,page)=>page,cancelPageReads(){},commitSearch:(_,page)=>f.commitWindow(page)});
  const render=()=>{const tree=h.commit(()=>SearchSession({}));f.app.search=tree.props.value;return nodes(tree).find(n=>n.type===MessageSearch)?.props;};
- render();return {render,events,routes,route:value=>{id=value;nav=undefined;return render();},arrive:(index=0)=>{({id,nav}=routes[index].params);f.app.localNav=nav;return render();},unmount:h.unmount};
+ render();return {render,events,routes,actions,route:value=>{id=value;nav=undefined;return render();},arrive:(index=0)=>{({id,nav}=routes[index].params);f.app.localNav=nav;return render();},unmount:h.unmount};
 }
 
 async function openFromInbox(t){
@@ -119,6 +123,21 @@ for(const phase of ['before push','after timeout before pop'])test('Close '+phas
  assert.equal(f.app.search.covered,true);s.route(null);assert.equal(f.app.search.covered,false);
  f.render();assert.deepEqual(calls,[]); // The popped screen can outlive the route change.
  s.route('chat');assert.equal(f.app.search.covered,false);assert.equal(s.routes.length,2);
+});
+
+for(const type of ['PUSH','REPLACE'])test('cancellation cannot pop a queued ordinary '+type,async t=>{
+ const {s,close}=await openFromInbox(t);
+ close();s.render();s.arrive();
+ const {StackRouter}=require('expo-router/build/react-navigation/routers/StackRouter');
+ const stack=StackRouter({});
+ const state={key:'root',index:1,routeNames:['home','chat'],preloadedRoutes:[],
+   routes:[{name:'home',key:'home'},{name:'chat',key:'route-push-1',params:s.routes[0].params}]};
+ const options={routeParamList:{},routeGetIdList:{}};
+ assert.equal(s.actions.length,1);
+ const queue=[{type,payload:{name:'chat',params:{id:'chat'}}},...s.actions];
+ const result=queue.reduce((current,action)=>stack.getStateForAction(current,action,options) ?? current,state);
+ assert.deepEqual(result.routes.map(r=>r.name),['home','chat']);
+ assert.deepEqual(result.routes[result.index].params,{id:'chat'});
 });
 
 test('a cancelled push that never arrives leaves the origin and unrelated routes alone',async t=>{

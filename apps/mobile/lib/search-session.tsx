@@ -1,6 +1,6 @@
 import { createContext, use, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AppState, type View } from 'react-native';
-import { useGlobalSearchParams, usePathname, useRouter } from 'expo-router';
+import { useGlobalSearchParams, useNavigationContainerRef, usePathname, useRouter } from 'expo-router';
 import type { HistoryPage, MessageSearchSource } from '@replybot/core/api';
 import { MessageSearch } from '../components/message-search';
 import { useApp } from './app-state';
@@ -27,6 +27,7 @@ export function SearchSession({children}:{children:ReactNode}) {
   const {history,discovery,snapshot}=useApp();
   const enabled=!!(snapshot && discovery?.capabilities?.historyPaging && discovery.capabilities.messageSearch);
   const router=useRouter(),path=usePathname(),params=useGlobalSearchParams();
+  const navigation=useNavigationContainerRef();
   const route=JSON.stringify([path,params]);
   const activeRoute=useRef(route);
   useLayoutEffect(()=>{activeRoute.current=route;},[route]);
@@ -75,8 +76,12 @@ export function SearchSession({children}:{children:ReactNode}) {
   const target=staged && selected===staged.source.conversationId &&
     (dialog.nav ? nav===dialog.nav : route===dialog.origin) ? staged : undefined;
   useLayoutEffect(()=>{
-    if(returning)router.back();
-  },[returning,nav]);
+    if(!returning)return;
+    // An ordinary push or replace can run first. Never pop whichever chat is now on top.
+    const stack=navigation.getRootState();
+    const cancelledRoute=stack.routes.find(r=>r.params && 'nav' in r.params && r.params.nav===nav);
+    if(cancelledRoute)navigation.dispatch({type:'POP',source:cancelledRoute.key,target:stack.key,payload:{count:1}});
+  },[returning,nav,navigation]);
   useLayoutEffect(()=>{
     if(!dialog || dialog!==live.current)return;
     if(!enabled || !isForeground()){close(false);return;}

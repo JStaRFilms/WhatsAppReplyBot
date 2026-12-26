@@ -2,7 +2,7 @@
 
 ## Core and backend implementation
 
-Stages 2–4 now have a backend implementation. The mobile UI and persistent contact memories remain deferred. The rest of this document records the earlier design handoff and release limits for reference.
+Stages 2–4 now have a backend implementation. [Contact memory](Contact_Memory.md) has local storage, an owner API and review controls in mobile and desktop chat permissions. Automatic inference and memory use in prompts remain deferred. The rest of this document records the earlier design handoff and release limits for reference.
 
 - The account-scoped writing profile accepts 12,000 code points and at most 24,000 UTF-8 bytes. `GET /v1/owner-instructions?extractionPrompt=1` adds the full copyable extraction prompt. Plain GET and POST keep their existing response shape for older clients. Reply requests use the approved profile, not the extraction prompt, and up to ten verified typed examples from the same chat.
 - `context_sessions` stores the start time, the last observed live human activity, a seed of up to 50 eligible message IDs and its insertion boundary. The session picks up later live messages, including accepted assistant output. Only live contact messages and verified owner messages extend the idle deadline. Backfill and replay may appear in a later seed. Verified aliases share the canonical conversation's state. SQLite reconstruction does not start provider work.
@@ -312,7 +312,7 @@ For each stage: read current types/tests, write a narrow implementation plan, sp
 
 ## Later task: inspectable persistent contact memories
 
-Keep this explicit and deferred. It is not permission to add automatic fact extraction during summaries.
+[Contact memory](Contact_Memory.md) documents the implemented storage and owner controls. The following original brief does not authorize automatic fact extraction during summaries.
 
 A future brief must define:
 

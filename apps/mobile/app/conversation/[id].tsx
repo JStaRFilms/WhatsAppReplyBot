@@ -872,6 +872,13 @@ export default function ConversationScreen() {
             && (current.media.expiresAt===null || current.media.expiresAt>clock.now()));
       }}/>}
     <PermissionSheet key={sessionKey+':'+id} conversation={c} visible={permissions} onClose={() => changePermissions(false)} desktop={isDesktopWeb} colors={palette}
+      memory={permissions && focused && foreground && status==='online' && !readOnly && acceptedScope?.accountId===c.accountId
+        && snapshot?.modelConsent && c.kind==='direct' && !c.excluded && c.mode!=='never_reply'
+        && (!id.includes('@') || /^\d+@s\.whatsapp\.net$/.test(id)) ? {
+          messages:cached?.stale || historyError || readyVersion!==version ? [] : messages.filter(m=>m.accountId===c.accountId
+            && memberIds.includes(m.conversationId) && !cached?.unavailableSourceIds?.includes(m.id)),
+          onLocate:source=>{if(currentScreen()){changePermissions(false);void locateSource(source);}},
+        } : undefined}
       continuityAvailable={!readOnly && !!acceptedScope && discovery?.capabilities?.conversationContinuity === true}/>
     {isDesktopWeb && selected && reactionAnchor && focused && foreground && !viewer && <DesktopReactions anchor={reactionAnchor} message={selected} palette={palette} disabled={readOnly || busy || status!=='online'}
       recent={recentReactions} onReact={chooseReaction} onClose={()=>changeSelected(null)}/>}

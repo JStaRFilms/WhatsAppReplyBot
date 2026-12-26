@@ -274,6 +274,7 @@ export class MediaCache {
         }
         check();if(!record || !resource.value || abort.signal.aborted || validation.deadline<=this.monotonic())throw new Error('Media cache entry is unavailable.');
         const used={...record,usedAt:this.clock.now()};await onDisk(()=>this.storage.touch(used));check();
+        if(abort.signal.aborted)throw new Error('Media read cancelled.');
         const value:Live={record:used,resource:resource.value,handles:new Set(),validation};this.live.set(id,value);retained=true;this.notice(null);
         // Waiters attach before this cleanup. A cancelled/offscreen waiter owns no URL.
         setTimeout(()=>{if(!value.handles.size && this.live.get(id)===value){this.live.delete(id);value.resource.release();unpin();if(pendingPurge.has(id))void this.sweep();}},0);

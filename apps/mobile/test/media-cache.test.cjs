@@ -296,6 +296,20 @@ test('video viewer defers until capacity frees without exceeding 16MiB or deadlo
   const recovered=await replacement.cache.acquire(reference('recovered-video'),'video','viewer');
   assert.equal(recovered.getSnapshot(),true);recovered.release();assert.equal(replacement.cache.slots,0);replacement.close();
 });
+test('reopening the same video during touch releases both object URLs',async()=>{
+  const f=fixture(),gate=deferred(),started=deferred(),abort=new AbortController();
+  f.saved.storage.touch=async()=>{started.resolve();await gate.promise;};
+  const first=f.cache.acquire(reference('same'),'video','viewer',abort.signal);
+  await started.promise;abort.abort();await assert.rejects(first,/cancelled/);
+  const next=f.cache.acquire(reference('same'),'video','viewer');
+  await settle();gate.resolve();
+  const handle=await next;handle.release();
+  await new Promise(resolve=>setTimeout(resolve,5));
+  const urls=event=>f.saved.events.filter(([type])=>type===event).map(([,url])=>url).sort();
+  assert.equal(urls('url').length,2);
+  assert.deepEqual(urls('release'),urls('url'));f.close();
+});
+
 test('closing a video during a disk read allows immediate reopening without freeing transient bytes early',async()=>{
   const f=fixture(),read=f.saved.storage.read,gate=deferred(),started=deferred();
   f.saved.storage.read=async record=>{started.resolve();await gate.promise;return read(record);};

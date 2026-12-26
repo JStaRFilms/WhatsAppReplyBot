@@ -1,6 +1,6 @@
 # AI usage
 
-The Windows backend records OpenRouter attempts for replies, conversation summaries and voice transcription. This is separate from draft limits and the transcript cache. No client or UI change is required. Tracking starts with the first call after upgrade. Existing drafts and transcripts contribute nothing.
+The backend records OpenRouter attempts for replies, conversation summaries and voice transcription. This is separate from draft limits and the transcript cache. No client or UI change is required. Tracking starts with the first call after upgrade. Existing drafts and transcripts contribute nothing.
 
 ## Storage and counting
 
@@ -32,4 +32,4 @@ SQLite stores one `ai_limits` row per configured account and indexes `ai_usage` 
 - `ai_monthly_limit`: reported spend reached the stop. Raise or disable it, or wait for the next UTC month.
 - `ai_cost_unknown`: wait for an in-flight call to settle and refresh. Missing costs and interrupted calls may remain unknown for the month. Raising the threshold does not clear them. Wait for the next UTC month or explicitly set `stopUsd` to null with a fresh request ID to accept the risk.
 
-A rejection records no provider attempt and never triggers automatic submission. A draft already in progress may have consumed a separate draft attempt or completed earlier calls. A blocked transcription releases its unused reservation. Disabling the stop does not erase the ledger, retry rejected work, or bypass consent and chat permissions. Request a fresh draft after recovery.
+A rejection records no provider attempt and never triggers automatic submission. A draft already in progress may have consumed a separate draft attempt or completed earlier calls. A blocked first transcription releases its unused reservation. A blocked retry keeps the previous unknown outcome and requires a fresh confirmation. Disabling the stop does not erase the ledger, retry rejected work, or bypass consent and chat permissions. Request a fresh draft after recovery.

@@ -163,7 +163,8 @@ export class AudioService {
             throw new DomainError('audio_attempt_unavailable',409);
           return transcript;
         }catch(error){
-          if(error instanceof AiSpendingError){
+          // A retry replaced an unknown outcome. Keep that guard with the new confirmation ID.
+          if(error instanceof AiSpendingError && retryId===undefined){
             store.cancelUndispatchedAsr(identity.accountId,attemptId);
             throw error;
           }

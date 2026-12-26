@@ -72,6 +72,11 @@ export function OwnerTasks() {
       current.current=null;
     };
   },[client,sessionKey,acceptedScope,active,identity,close]);
+  // Scope changes close the panel first. An erasure alone restarts the open group without cached rows.
+  useLayoutEffect(()=>{
+    const open = current.current;
+    if (open) void load(open.group,undefined,open);
+  },[snapshot?.taskErasureVersion]);
   if (!supported) return null;
 
   function live(expected:Panel | null) {
@@ -134,7 +139,7 @@ export function OwnerTasks() {
           </View>
           <ScrollView keyboardShouldPersistTaps="handled" style={{flexShrink:1}} contentContainerStyle={{gap:12}}>
             <Text style={muted}>Tasks stay in this app. They don't send alerts.</Text>
-            {panel.kind==='edit' && <TaskEditor target={{task:panel.task}} onCancel={refresh} onSaved={refresh}/>}
+            {panel.kind==='edit' && <TaskEditor target={{task:panel.task}} canSave={()=>live(panel)} onCancel={refresh} onSaved={refresh}/>}
             {panel.kind==='delete' && <>
                 <Text style={body}>Delete this task permanently?</Text>
                 <Text style={body}>{panel.task.text}</Text>

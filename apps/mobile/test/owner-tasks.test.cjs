@@ -4,7 +4,9 @@ const {load,nodes,deferred} = require('./render-harness.cjs');
 const {lifecycleHooks} = require('./lifecycle-harness.cjs');
 
 const tick = ()=>new Promise(resolve=>setImmediate(resolve));
-class UnconfirmedMutationError extends Error {}
+const {core,apiFixture}=require('./profile-fixture.cjs');
+const api=apiFixture(()=>assert.fail('Unexpected network request'));
+const {ApiError,UnconfirmedMutationError}=api;
 const task = {id:'private-task',conversationId:'private-chat',memberId:'private-member',contactId:'private-contact',
   messageId:'private-message',revision:4,text:'Call the bakery',dueAt:100,completedAt:null};
 function fixture(wide=false) {
@@ -19,16 +21,29 @@ function fixture(wide=false) {
       mutateTask(input){const d=deferred();writes.push({...d,input});return d.promise;}}};
   const document=Object.assign(new EventTarget(),{visibilityState:'visible',hasFocus:()=>true});
   let id=0;
+  const shared={
+    'react-native':{Text:'Text',TextInput:'TextInput',View:'View',Modal:'Modal',ScrollView:'Scroll'},
+    './ui':{Button:'Button'},'../lib/app-state':{useApp:()=>app},'../lib/api':api,
+    '../lib/theme':{fonts:{}},'../lib/uuid':{randomUUID:()=>`uuid-${++id}`},'../lib/task-time':load('lib/task-time.ts'),
+  };
   const {OwnerTasks}=load('components/owner-tasks.tsx',{
-    react:h.react,'react-native':{Text:'Text',View:'View',Modal:'Modal',ScrollView:'Scroll'},
+    ...shared,react:h.react,
     'expo-router':{useFocusEffect:fn=>h.react.useEffect(()=>{app.blur=fn();return app.blur;},[fn])},
-    'react-native-safe-area-context':{useSafeAreaInsets:()=>({top:0,bottom:0})},'./ui':{Button:'Button'},'./task-editor':{TaskEditor:'Editor'},
-    '../lib/app-state':{useApp:()=>app},'../lib/api':{sameScope:(a,b)=>a===b,UnconfirmedMutationError},
-    '../lib/theme':{fonts:{}},'../lib/responsive':{useWideLayout:()=>wide},'../lib/uuid':{randomUUID:()=>`uuid-${++id}`},
-    '../lib/task-time':load('lib/task-time.ts'),
+    'react-native-safe-area-context':{useSafeAreaInsets:()=>({top:0,bottom:0})},'./task-editor':{TaskEditor:'Editor'},
+    '../lib/responsive':{useWideLayout:()=>wide},
     '../lib/foreground':load('lib/foreground.web.ts',{react:h.react},{document,window:new EventTarget()}),
   },{AbortController});
-  const render=()=>nodes(h.commit(OwnerTasks));
+  let child;
+  function render(){
+    const tree=nodes(h.commit(OwnerTasks));
+    const editor=tree.find(n=>n.type==='Editor');
+    if(!editor){child?.unmount();child=null;return tree;}
+    if(!child){
+      child=lifecycleHooks();
+      child.Editor=load('components/task-editor.tsx',{...shared,react:child.react,'@replybot/core/api':core}).TaskEditor;
+    }
+    return tree.concat(nodes(child.commit(()=>child.Editor(editor.props))));
+  }
   const text=()=>render().filter(n=>n.type==='Text').flatMap(n=>n.props.children).join('');
   const button=label=>render().find(n=>n.type==='Button' && n.props.label===label)?.props;
   const press=label=>button(label).onPress();
@@ -36,7 +51,7 @@ function fixture(wide=false) {
     const read=reads.at(-1);
     read.resolve({items,group:read.input.group,asOf:100,nextCursor:null,...extra});await tick();
   }
-  return {app,chat,group,document,reads,writes,render,text,button,press,resolve,unmount:h.unmount};
+  return {app,chat,group,document,reads,writes,render,text,button,press,resolve,unmount:()=>{child?.unmount();h.unmount();}};
 }
 
 for(const wide of [false,true]) test(`Tasks on ${wide?'desktop':'mobile'} require capability and an explicit open, not AI access`,async()=>{
@@ -77,13 +92,50 @@ test('reject mismatched groups, identities, duplicate tasks and changed cursor b
 
 test('edit inside the same modal, refresh after save, and require confirmation to delete',async()=>{
   const f=fixture();f.press('Tasks');await f.resolve();f.press('Edit');
-  const editor=f.render().find(n=>n.type==='Editor');assert.equal(editor.props.target.task,task);
+  assert.equal(f.render().find(n=>n.type==='TextInput').props.value,task.text);
   assert.equal(f.render().filter(n=>n.type==='Modal').length,1);
-  editor.props.onSaved();await f.resolve();f.press('Delete');assert.equal(f.writes.length,0);
+  f.press('Save task');const update=f.writes.shift();assert.equal(update.input.action,'update');
+  update.resolve({});await tick();await f.resolve();f.press('Delete');assert.equal(f.writes.length,0);
   f.press('Cancel');await f.resolve();assert.equal(f.writes.length,0);
   f.press('Delete');f.press('Confirm delete');assert.equal(f.writes[0].input.action,'delete');
   f.writes[0].reject(new Error('private error'));await tick();assert.doesNotMatch(f.text(),/private|bakery/);
   assert.equal(f.button('Retry change'),undefined);assert.equal(f.writes.length,1);
+});
+
+async function openEditor(f,retry){
+  f.press('Tasks');await f.resolve();f.press('Edit');
+  if(retry){f.press('Save task');f.writes[0].reject(new UnconfirmedMutationError());await tick();}
+  return f.button(retry?'Retry save':'Save task').onPress;
+}
+
+for(const wide of [false,true]) test(`Review clears erased edits and retries (wide=${wide})`,async()=>{
+  for(const retry of [false,true])for(const reason of ['version','task_gone']){
+    const f=fixture(wide),save=await openEditor(f,retry);
+    assert.equal(f.render().find(n=>n.type==='TextInput').props.value,task.text);
+    if(reason==='version')f.app.snapshot={...f.app.snapshot,taskErasureVersion:'changed'};
+    else {save();f.writes.at(-1).reject(new ApiError('task_gone'));await tick();}
+    assert.ok(!f.render().some(n=>n.type==='TextInput'));
+    save();assert.equal(f.writes.length,Number(retry)+Number(reason==='task_gone'));
+    assert.equal(f.reads.length,2);await f.resolve([]);assert.match(f.text(),/No tasks here/);
+  }
+});
+
+test('erasure drops cached pages and late reads, then refreshes the same group once',async()=>{
+  const f=fixture();f.press('Tasks');f.press('Done');
+  const done={...task,completedAt:1};await f.resolve([done],{nextCursor:'more'});
+  f.press('Load more');const late=f.reads.at(-1);
+  f.app.snapshot={...f.app.snapshot,taskErasureVersion:'changed'};
+  assert.doesNotMatch(f.text(),/bakery/);assert.ok(late.signal.aborted);
+  assert.deepEqual(f.reads.at(-1).input,{group:'done'});
+  await f.resolve([]);late.resolve({group:'done',items:[{...done,id:'late'}],asOf:100,nextCursor:null});await tick();
+  f.app.snapshot={...f.app.snapshot};assert.match(f.text(),/No tasks here/);assert.equal(f.reads.length,4);
+});
+
+test('a delete snapshot before acknowledgement keeps Review open without a second refresh',async()=>{
+  const f=fixture();f.press('Tasks');await f.resolve();f.press('Delete');f.press('Confirm delete');
+  f.app.snapshot={...f.app.snapshot,taskErasureVersion:'deleted'};f.render();
+  f.writes[0].resolve({});await tick();await f.resolve([]);
+  assert.match(f.text(),/No tasks here/);assert.equal(f.reads.length,2);
 });
 
 for(const action of ['complete','reopen','delete']) test(`${action} retries only on request with the original frozen change`,async()=>{
@@ -101,6 +153,11 @@ for(const action of ['complete','reopen','delete']) test(`${action} retries only
   await f.resolve([]);assert.match(f.text(),/No tasks here/);
 });
 
+test('Close blocks a queued retry before React unmounts the editor',async()=>{
+  const f=fixture(),retry=await openEditor(f,true);
+  f.press('Close');retry();assert.equal(f.writes.length,1);
+});
+
 for (const [reason,reset] of Object.entries({
   blur:f=>f.app.blur(),close:f=>f.press('Close'),session:f=>f.app.sessionKey='two',client:f=>f.app.client={...f.app.client},
   stale:f=>f.app.snapshotFresh=false,scope:f=>f.app.acceptedScope=null,capability:f=>f.app.discovery.capabilities={},
@@ -112,7 +169,10 @@ for (const [reason,reset] of Object.entries({
   for(const stage of ['read','edit','write']) {
     const f=fixture();f.press('Tasks');
     if(stage!=='read'){await f.resolve();f.press(stage==='edit'?'Edit':'Complete');}
-    reset(f);if(reason!=='unmount')f.render();
+    const save=stage==='edit' && f.button('Save task').onPress;
+    reset(f);
+    if(save && ['blur','close','background'].includes(reason)){save();assert.equal(f.writes.length,0);}
+    if(reason!=='unmount')f.render();
     if(stage==='read'){assert.ok(f.reads[0].signal.aborted);await f.resolve();}
     if(stage==='write'){f.writes[0].resolve({});await tick();assert.equal(f.reads.length,1);}
     if(reason!=='unmount')assert.ok(!f.render().some(n=>['Modal','Editor'].includes(n.type)));

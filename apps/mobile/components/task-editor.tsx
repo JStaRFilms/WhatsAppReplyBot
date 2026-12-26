@@ -10,12 +10,13 @@ import { Button } from './ui';
 
 type Props = {
   target: { source: TaskSource } | { task: OwnerTask };
+  canSave?: () => boolean;
   onCancel: () => void;
   onSaved: () => void;
 };
 type Save = Extract<TaskMutation, { action: 'create' | 'update' }>;
 
-export function TaskEditor({target,onCancel,onSaved}: Props) {
+export function TaskEditor({target,canSave,onCancel,onSaved}: Props) {
   const {client,palette} = useApp();
   const task = 'task' in target ? target.task : null;
   const [text,setText] = useState(task?.text ?? '');
@@ -49,12 +50,18 @@ export function TaskEditor({target,onCancel,onSaved}: Props) {
     const request: Save = retry ?? ('source' in target
       ? {action:'create',source:{...target.source},requestId:randomUUID(),text:validText.data,dueAt}
       : {action:'update',id:target.task.id,expectedRevision:target.task.revision,requestId:randomUUID(),text:validText.data,dueAt});
+    if(canSave && !canSave())return;
     allowed.current='saving';
     setBusy(true);setError('');
     try {
       await client.mutateTask(request);
     } catch(reason) {
       if(allowed.current!=='saving')return;
+      if(task && reason instanceof ApiError && reason.code==='task_gone'){
+        allowed.current='closed';
+        onCancel();
+        return;
+      }
       setBusy(false);
       if(reason instanceof ApiError && !retry){
         allowed.current=null;

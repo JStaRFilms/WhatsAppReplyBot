@@ -110,7 +110,20 @@ export class AudioService {
     }
     const bytes=await task;check();return bytes;
   }
-  async transcript(m:Message,model:Transcriber,guard:()=>void):Promise<AudioTranscript> {
+  retryCandidate(m:Message) {
+    const {identities,identity}=this.source(m);
+    if(this.transcribing.has(historyDigest(identity)))return;
+    return this.unknownAttempt(identities);
+  }
+  private unknownAttempt(identities:AsrSource[]) {
+    const attempts=identities.flatMap(source=>{
+      const row=this.persistence.store.asrAttempt(source,this.now());
+      return row ? [{source,...row}] : [];
+    });
+    const only=attempts[0];
+    if(attempts.length===1 && only?.state==='unknown')return {source:only.source,attemptId:only.attemptId};
+  }
+  async transcript(m:Message,model:Transcriber,guard:()=>void,retryId?:string):Promise<AudioTranscript> {
     guard();const initial=this.source(m),{identity}=initial,key=historyDigest(identity),store=this.persistence.store;
     const exportGuard=()=>{
       guard();const current=this.source(m);
@@ -122,21 +135,31 @@ export class AudioService {
       return saved.find(row=>row?.state==='complete' && row.transcript!==null) ?? saved.find(row=>row!==undefined);
     };
     let task=this.transcribing.get(key);
+    if(retryId!==undefined && (task || this.unknownAttempt(initial.identities)?.attemptId!==retryId))
+      throw new DomainError('audio_attempt_unavailable',409);
     if(!task){
-      const saved=lookup(initial.identities);
+      const saved=retryId===undefined ? lookup(initial.identities) : undefined;
       if(saved?.state==='complete' && saved.transcript){exportGuard();return saved.transcript;}
       if(saved)throw new DomainError('audio_attempt_unavailable',409);
       if(this.transcribing.size>=2)throw new DomainError('audio_busy',503);
       task=(async()=>{
         const bytes=await this.preview(m);const current=exportGuard();
-        const saved=lookup(current.identities);
-        if(saved?.state==='complete' && saved.transcript){exportGuard();return saved.transcript;}
-        if(saved)throw new DomainError('audio_attempt_unavailable',409);
-        const attemptId=store.reserveAsr(identity,current.message.media?.expiresAt ?? null,this.now());
+        let target=identity,attemptId:string;
+        if(retryId!==undefined){
+          const candidate=this.unknownAttempt(current.identities);
+          if(candidate?.attemptId!==retryId)throw new DomainError('audio_attempt_unavailable',409);
+          target=candidate.source;
+          attemptId=store.reserveAsrRetry(target,retryId,this.now());
+        }else{
+          const saved=lookup(current.identities);
+          if(saved?.state==='complete' && saved.transcript){exportGuard();return saved.transcript;}
+          if(saved)throw new DomainError('audio_attempt_unavailable',409);
+          attemptId=store.reserveAsr(identity,current.message.media?.expiresAt ?? null,this.now());
+        }
         try {
           exportGuard();
           const transcript=AudioTranscript.parse(await model.transcribe(bytes,exportGuard,identity.conversationId));exportGuard();
-          if(!store.completeAsr(identity,attemptId,transcript,{...model.asrProvenance ?? {adapter:'custom',model:'unspecified'},normalizer:AUDIO_NORMALIZER},this.now()))
+          if(!store.completeAsr(target,attemptId,transcript,{...model.asrProvenance ?? {adapter:'custom',model:'unspecified'},normalizer:AUDIO_NORMALIZER},this.now()))
             throw new DomainError('audio_attempt_unavailable',409);
           return transcript;
         }catch(error){

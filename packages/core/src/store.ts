@@ -194,6 +194,16 @@ export class SqliteStore {
       return id;
     });
   }
+  reserveAsrRetry(source:AsrSource,previousId:string,now:number):string {
+    const id=randomUUID();
+    // Consume this exact confirmation even if the new attempt also ends unknown.
+    const updated=this.db.prepare(`UPDATE asr_attempts SET state='reserved',attempt_id=?,last_used=?
+      WHERE account_id=? AND profile_id=? AND source_key=? AND content_id=? AND attempt_id=?
+      AND state='unknown' AND (expires_at IS NULL OR expires_at>?)`)
+      .run(id,now,source.accountId,source.profileId,this.asrKey(source),source.contentId,previousId,now);
+    if(!updated.changes)throw new DomainError('audio_attempt_unavailable',409);
+    return id;
+  }
   completeAsr(input:AsrSource,attemptId:string,transcript:AudioTranscript,provenance:AsrProvenance,now:number):boolean {
     const source=AsrSource.parse(input),text=JSON.stringify(AudioTranscript.parse(transcript)),origin=JSON.stringify(AsrProvenance.parse(provenance));
     return this.transaction(()=>{

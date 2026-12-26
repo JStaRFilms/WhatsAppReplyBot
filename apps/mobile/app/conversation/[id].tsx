@@ -3,7 +3,7 @@ import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TextInput, View,
 import { useLocalSearchParams, useFocusEffect, useRouter } from 'expo-router';
 import { ChevronDown, ChevronLeft, Image as ImageIcon, Mic, SlidersHorizontal, Smile, WandSparkles, X } from 'lucide-react-native';
 import { randomUUID } from '../../lib/uuid';
-import { Draft, type Message, type Outbox, type OutgoingReceipt, OwnerAction } from '@replybot/core/contracts';
+import { Draft, type Message, type Outbox, type OutgoingReceipt, type TranscriptRetry, OwnerAction } from '@replybot/core/contracts';
 import { Image } from 'expo-image';
 import { VoiceComposer, type VoiceComposerHandle } from '../../components/voice-composer';
 import type { AudioClip } from '../../lib/audio-clip';
@@ -600,6 +600,32 @@ export default function ConversationScreen() {
   const showControls = !readOnly && !!c && c.kind === 'direct' && c.mode !== 'never_reply' && !c.excluded;
   const canDraft = showControls && c.control!=='manual';
   const draftDisabled = drafting || draftUnconfirmed || status!=='online';
+  const [retries,setRetries]=useState<TranscriptRetry[]>([]);
+  const [confirmation,setConfirmation]=useState<string|null>(null);
+  const [retryStatus,setRetryStatus]=useState<Record<string,string>>({});
+  const retryLock=useRef(false);
+  const checkRetries=canDraft && !!snapshot?.modelConsent && focused && foreground && !viewer && !draftDisabled
+    && !cached?.stale && !historyError && messages.some(m=>m.direction==='inbound' && m.media?.kind==='audio');
+  useEffect(()=>{
+    setRetries([]);setConfirmation(null);setRetryStatus({});
+    if(!checkRetries)return;
+    let active=true;
+    void client.transcriptRetries(id).then(rows=>{if(active)setRetries(rows);}).catch(()=>{});
+    return ()=>{active=false;};
+  },[client,id,checkRetries,c?.workflowVersion,version]);
+  const retryTranscript=async(row:TranscriptRetry)=>{
+    if(!checkRetries || !currentScreen() || retryLock.current || confirmation!==row.attemptId)return;
+    retryLock.current=true;setConfirmation(null);
+    const attemptId=row.attemptId;
+    const feedback=(text:string)=>setRetryStatus(previous=>({...previous,[attemptId]:text}));
+    feedback('Transcribing…');
+    try{
+      await client.retryTranscript(id,row);
+      if(currentScreen())feedback('Transcript saved. Request a draft when ready.');
+    }catch{
+      if(currentScreen())feedback('Transcript not confirmed. You may have been charged. Reopen this chat to check before trying again.');
+    }finally{retryLock.current=false;}
+  };
   const mobileBudget = useDraftBudget(c,!isDesktopWeb && canDraft && displayedDrafts.some(draft=>draft.state==='stale' && draft.conversationId===id),drafting);
   const mobileAllUsed = !!mobileBudget && mobileBudget.attempts>=mobileBudget.totalLimit;
   const updateDraft = {run:()=>{void requestDraft();},disabled:draftDisabled};
@@ -708,6 +734,9 @@ export default function ConversationScreen() {
           const targetReactions=m?reactions.filter(value=>matchesTarget(value,m)):[],reaction=targetReactions.at(-1);
           const reactionUnknown=targetReactions.some(value=>value.state==='unknown');
           const projected=targetReactions.filter(value=>value.state!=='failed' && value.state!=='cancelled').at(-1);
+          const retry=checkRetries && m?.direction==='inbound' && !m.deleted && m.media?.kind==='audio' && !m.media.viewOnce
+            && m.media.access==='available' && (m.media.expiresAt===null || m.media.expiresAt>clock.now()) && !cached?.unavailableSourceIds?.includes(source)
+            ? retries.find(row=>row.messageId===source && row.workflowVersion===c.workflowVersion) : undefined;
           const refs=scrolling.rowRefs?.(source);
           return <View key={source} ref={refs?.turn} collapsable={false} testID={'turn-'+source} onLayout={event=>{
             if(!currentScreen() || history.get(id)?.messages!==cached?.messages)return;
@@ -726,6 +755,14 @@ export default function ConversationScreen() {
             }}>{m ? cached?.unavailableSourceIds?.includes(source) ? <Text style={{color:palette.muted,padding:8}}>Original source unavailable. Its verified copies conflict.</Text> : <MessageBubble wide={isDesktopWeb} colors={palette} onReact={isDesktopWeb ? openDesktopReaction : undefined} message={projectReaction(m,projected)} active={focused && foreground && !viewer} visible={scrolling.visibleIds?.includes(m.id) ?? false}
               retainPreview={scrolling.previewIds?.includes(m.id) ?? false} onOpenMedia={openViewer} quoted={messages.find(q=>q.id===m.quotedMessageId)} onSelect={selectMessage} onQuote={quoteMessage} onEdit={readOnly ? undefined : openEditMessage} onDelete={readOnly ? undefined : openDeleteMessage} onQuoteSource={source=>{void locateSource(source);}}/>
               : <View style={{padding:8,gap:4}}><Text style={{color:palette.muted,fontSize:12}}>Original message not loaded.</Text><Button label="View original source" secondary disabled={paging || status!=='online'} onPress={()=>{void locateSource(source,draft?.id);}}/></View>}</View>
+            {retry && <View style={{padding:8,gap:6}}>
+              {retryStatus[retry.attemptId] ? <Text style={{color:palette.muted}}>{retryStatus[retry.attemptId]}</Text>
+                : confirmation===retry.attemptId ? <>
+                  <Text style={{color:palette.text}}>Send this voice note to OpenRouter again? The first attempt may have cost money. You may be charged again.</Text>
+                  <Button label="Confirm paid retry" onPress={()=>{void retryTranscript(retry);}}/>
+                  <Button label="Cancel" secondary onPress={()=>setConfirmation(null)}/>
+                </> : <Button label="Retry transcription" secondary disabled={retryLock.current} onPress={()=>setConfirmation(retry.attemptId)}/>}
+            </View>}
             {m && reaction && (reaction.state!=='accepted' || reactionUnknown) && !cached?.unavailableSourceIds?.includes(source) && <View accessibilityLabel="Reaction status" style={{alignSelf:'flex-end',paddingHorizontal:8,gap:4}}>
               <OutgoingStatus deliveryState={reactionUnknown?'unknown':reaction.state==='accepted'?undefined:reaction.state} simulated={reaction.simulated ?? snapshot?.demo}/>
               {reactionUnknown && <Text accessibilityRole="alert" style={{color:palette.danger,fontSize:12}}>Reaction outcome unconfirmed. Do not resend.</Text>}

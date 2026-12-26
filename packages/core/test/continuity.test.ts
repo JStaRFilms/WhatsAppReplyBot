@@ -10,6 +10,10 @@ test('fixed policy calls for human WhatsApp replies and owner handover, not bot 
   const {instructions} = buildContext(chat(),'a',[message()]);
   assert.match(instructions,/real person texting on WhatsApp, not like an AI assistant, tutor or chatbot/);
   assert.match(instructions,/No formula dumps, step-by-step textbook breakdowns, code blocks or formal walls of text/);
+  assert.match(instructions,/Use no emoji by default in generated reply text/);
+  assert.match(instructions,/at most one across the whole reply, including a text_sequence, and only if it fits both the account holder's style and this message/);
+  assert.match(instructions,/Do not start or end any message or sequence part with a decorative emoji/);
+  assert.match(instructions,/Use a separate reaction action sparingly/);
   assert.match(instructions,/"Is this AI\?", hand over\. Do not volunteer AI disclaimers or claim to be human/);
   assert.match(instructions,/Hand over directly if asked about people, roles, locations, events, schedules, plans or personal or real-world facts/);
   assert.match(instructions,/rather than guessing or asking the contact "Who is HR\?"/);

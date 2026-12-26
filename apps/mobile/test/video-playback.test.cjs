@@ -125,6 +125,15 @@ for(const platform of ['native','web']){
       f.h.unmount();c.cache.dispose(false);
     }
   });
+  test(platform+': vertical full HD is playable without autoplay',async()=>{
+    const f=fixture(platform);
+    f.player.videoWidth=1080;f.player.videoHeight=1920;
+    await f.ready();
+    if(platform==='native')f.listeners.get('sourceLoad')({duration:40,availableVideoTracks:[{size:{width:1080,height:1920}}]});
+    assert.equal(label(f.render(),'Play video').props.disabled,false);
+    assert.equal(f.events.includes('play'),false);
+    f.h.unmount();
+  });
   test(platform+': MIME, byte and decoded duration/dimension bounds fail visibly without Play',async()=>{
     for(const limit of ['mime','bytes','duration','dimensions']){
       const f=fixture(platform);if(limit==='mime')f.handle.mime='video/webm';if(limit==='bytes')f.handle.size=10*1024*1024+1;

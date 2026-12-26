@@ -56,7 +56,31 @@ export class ReadError extends Error {}
 export class UnconfirmedMutationError extends Error {
   constructor(connectionChanged = false) { super((connectionChanged ? 'Connection changed. ' : '') + 'The Otherme service did not acknowledge this request. Its outcome is unconfirmed. No action was retried.'); }
 }
+export const publicService = 'https://otherme.jstarstudios.com';
+
 export class ApiClient {
+  static async signIn(email: string, password: string): Promise<string> {
+    const abort = new AbortController();
+    const timer = setTimeout(()=>abort.abort(),15000);
+    try {
+      const response = await fetch(publicService+'/v1/auth/login', {
+        method:'POST', headers:{'Content-Type':'application/json'}, redirect:'error', signal:abort.signal,
+        body:JSON.stringify({email:email.trim(),password,device:process.env.EXPO_OS==='web'?'browser':'phone'}),
+      });
+      if (response.status===429) throw new Error('Too many sign-in attempts. Try again later.');
+      if ([400,401,422].includes(response.status)) throw new Error('Check your email and password.');
+      if (!response.ok) throw new Error('Sign-in is unavailable. Try again later.');
+      return z.object({token:z.string().min(32)}).parse(await response.json()).token;
+    } finally { clearTimeout(timer); }
+  }
+  async signOut(others: boolean): Promise<void> {
+    if (this.baseUrl!==publicService) throw new Error('Sign in to Otherme first.');
+    const result=await this.fetchResponse(others?'/v1/auth/logout-others':'/v1/auth/logout',{
+      method:'POST',headers:this.headers('application/json'),body:'{}',
+    },'json');
+    z.object({ok:z.literal(true)}).parse(result);
+  }
+
   readonly scope: ProfileScope | undefined;
   private revoked = false;
   private readonly requests = new Map<AbortController, boolean>();

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TextInput, View, type TextInputKeyPressEvent } from 'react-native';
 import { useLocalSearchParams, useFocusEffect, useRouter } from 'expo-router';
-import { ChevronDown, ChevronLeft, Image as ImageIcon, Mic, SlidersHorizontal, Smile, X } from 'lucide-react-native';
+import { ChevronDown, ChevronLeft, Image as ImageIcon, Mic, SlidersHorizontal, Smile, WandSparkles, X } from 'lucide-react-native';
 import { randomUUID } from '../../lib/uuid';
 import { Draft, type Message, type Outbox, type OutgoingReceipt, OwnerAction } from '@replybot/core/contracts';
 import { Image } from 'expo-image';
@@ -609,21 +609,14 @@ export default function ConversationScreen() {
     return draft.state==='stale' && (!!latestIncoming && isNew(latestIncoming)
       || !!snapshot?.lastMessages?.some(message=>memberIds.includes(message.conversationId) && isNew(message)));
   };
-  const controlActions = (showControls || showDismissAll) ? <>
-    {showDismissAll && <Pressable accessibilityRole="button" accessibilityLabel={'Dismiss all drafts'} disabled={dismissingAll || status !== 'online'}
+  const controlActions = showDismissAll ? <>
+    <Pressable accessibilityRole="button" accessibilityLabel={'Dismiss all drafts'} disabled={dismissingAll || status !== 'online'}
       onPress={() => { void dismissAllDrafts(); }}
       style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, minHeight: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border, opacity: dismissingAll || status !== 'online' ? 0.5 : 1 }}>
       <Text style={{ color: palette.muted, fontFamily: fonts.semibold, fontSize: 12, lineHeight: 16 }} numberOfLines={1}>
         {dismissingAll ? 'Dismissing…' : dismissableDrafts.length === 1 ? 'Dismiss stale draft' : 'Dismiss '+dismissableDrafts.length+' drafts'}
       </Text>
-    </Pressable>}
-    {showControls && <PauseControls conversation={c} onDialogVisibilityChange={pauseDialogVisibility}/>}
-    {canDraft && <Pressable accessibilityRole="button" accessibilityState={{ busy: drafting, disabled: draftDisabled || mobileAllUsed }}
-      disabled={draftDisabled || mobileAllUsed} onPress={updateDraft.run}
-      style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, minHeight: 34, paddingHorizontal: 12, borderRadius: 17, backgroundColor: palette.accentSoft, borderWidth: 1, borderColor: palette.border, opacity: draftDisabled || mobileAllUsed ? 0.5 : 1 }}>
-      {drafting && <ActivityIndicator size="small" color={palette.accent}/>}
-      <Text style={{ color: palette.accent, fontFamily: fonts.semibold, fontSize: 12, lineHeight: 16 }} numberOfLines={1}>{drafting ? 'Drafting…' : 'Draft reply'}</Text>
-    </Pressable>}
+    </Pressable>
   </> : null;
   const resolveDraft = (resolvedId:string)=>{
     setOpenDraftId(current=>current===resolvedId ? null : current);
@@ -631,21 +624,31 @@ export default function ConversationScreen() {
     setDraftFeedback(current=>current?.draft?.id===resolvedId?null:current);
   };
   const afterDraftSend = ()=>{if(discovery?.capabilities?.historyPaging)void pageHistory('latest');else scrolling.latest();};
-  const header = <View style={{minHeight:61,flexDirection:'row',alignItems:'center',paddingLeft:isDesktopWeb ? 17 : 4,paddingRight:isDesktopWeb ? 17 : 8,
-    gap:10,borderBottomWidth:1,borderColor:palette.border,backgroundColor:isDesktopWeb ? palette.surface : palette.background}}>
+  const today=new Date();
+  const yesterday=new Date(today);
+  yesterday.setDate(today.getDate()-1);
+  const header = <View style={{minHeight:isDesktopWeb ? 61 : 54,flexDirection:'row',alignItems:'center',paddingLeft:isDesktopWeb ? 17 : 4,paddingRight:isDesktopWeb ? 17 : 8,
+    gap:isDesktopWeb ? 10 : 4,borderBottomWidth:1,borderColor:palette.border,backgroundColor:isDesktopWeb ? palette.surface : palette.background}}>
     {!isDesktopWeb && <Pressable accessibilityRole="button" accessibilityLabel="Back to Chats" onPress={() => router.dismissTo('/(tabs)')}
       style={{ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' }}>
       <ChevronLeft color={palette.text} size={24}/>
     </Pressable>}
-    {c && <Avatar name={c.name} size={38}/>}
-    <View style={{ flex: 1, minWidth: 0, paddingVertical: 8, gap: 2 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'nowrap' }}>
-        <Text accessibilityRole="header" numberOfLines={1} style={{ color: palette.text, fontFamily: fonts.semibold, fontSize: 16, flexShrink: 1 }}>{c?.name ?? 'Conversation'}</Text>
-        {c && !isDesktopWeb && <ChatBadge conversation={c} pending={[...turnDrafts.values()].some(d => d.state === 'pending')}/>}
+    <Pressable accessibilityRole="button" accessibilityLabel={'View details for '+(c?.name ?? 'conversation')} disabled={!c}
+      onPress={()=>changePermissions(true)} style={{flex:1,minWidth:0,flexDirection:'row',alignItems:'center',gap:9,paddingVertical:6}}>
+      {c && <Avatar name={c.name} size={38}/>}
+      <View style={{flex:1,minWidth:0,gap:2}}>
+        <Text numberOfLines={1} style={{color:palette.text,fontFamily:fonts.semibold,fontSize:16}}>{c?.name ?? 'Conversation'}</Text>
+        {!isDesktopWeb && c?.mode==='auto_reply' && c.control!=='manual' && <ChatBadge conversation={c} compact/>}
+        {isDesktopWeb && c && <Text style={{fontFamily:fonts.regular,fontSize:12,color:palette.muted}}>{c.kind==='group' ? 'WhatsApp group' : 'WhatsApp chat'}</Text>}
       </View>
-      {isDesktopWeb && c && <Text style={{fontFamily:fonts.regular,fontSize:12,color:palette.muted}}>{c.kind==='group' ? 'WhatsApp group' : 'WhatsApp chat'}</Text>}
-    </View>
-    <View style={{flexDirection:'row',alignItems:'center',gap:6,flexShrink:0}}>
+    </Pressable>
+    <View style={{flexDirection:'row',alignItems:'center',gap:4,flexShrink:0}}>
+      {!isDesktopWeb && canDraft && <Pressable accessibilityRole="button" accessibilityLabel="Draft reply"
+        accessibilityState={{busy:drafting,disabled:draftDisabled || mobileAllUsed}} disabled={draftDisabled || mobileAllUsed}
+        onPress={updateDraft.run} style={{width:40,height:40,alignItems:'center',justifyContent:'center',opacity:draftDisabled || mobileAllUsed ? 0.5 : 1}}>
+        {drafting ? <ActivityIndicator size="small" color={palette.accent}/> : <WandSparkles size={20} color={palette.accent}/>}
+      </Pressable>}
+      {!isDesktopWeb && showControls && <PauseControls conversation={c} compact menuOnly onDialogVisibilityChange={pauseDialogVisibility}/>}
       {isDesktopWeb && showControls && c.control==='manual' && <ChatBadge conversation={c} compact colors={palette}/>}
       {isDesktopWeb && c && <Button compact colors={palette} secondary label={c.mode==='never_reply' || c.excluded || c.kind!=='direct' ? 'AI off'
         : c.mode==='auto_reply' ? 'Auto-reply' : c.mode==='draft_only' ? 'Draft only' : 'Default draft'} onPress={()=>changePermissions(true)}/>}
@@ -665,7 +668,7 @@ export default function ConversationScreen() {
       if(!alive.current || activeId.current!==id || activeClient.current!==client){if(process.env.EXPO_OS==='web' && image.uri.startsWith('blob:'))URL.revokeObjectURL(image.uri);return;}
       composeRevision.current++;setAttachment(image);
     }} onBusyChange={value=>{pickerBusy.current=value;setPicking(value);}} beforePick={holdComposer}/>;
-  return <Page scroll={false} header={header} bottomInset colors={palette} hideServiceStrip={isDesktopWeb && status === 'online'}>
+  return <Page scroll={false} header={header} bottomInset colors={palette} hideServiceStrip={status==='online' && (isDesktopWeb || snapshot?.connection==='connected' && !snapshot.demo)}>
     {readOnly && <View style={{padding:12,gap:8}}><Text style={{color:palette.muted}}>This is a retired identity. History and original pending work are read-only. Your local draft stays here.</Text><Button label="Open current conversation" secondary onPress={()=>router.push({pathname:'/conversation/[id]',params:{id:group.id}})}/></View>}
     {!isDesktopWeb && controlActions && <View style={{ paddingHorizontal: 12, paddingVertical: 6, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, borderBottomWidth: 1, borderColor: palette.border }}>{controlActions}</View>}
     {(snapshot?.conversations ?? []).filter(member=>member.id!==id && memberIds.includes(member.id) && (member.control==='manual' || member.pause?.composing || member.pause?.sending || member.pause?.handover || member.pause?.indefinite)).map(member=><View key={member.id} style={{paddingHorizontal:12,paddingVertical:6}}><Text style={{color:palette.muted,fontSize:12}}>Linked original identity: {member.name}. {member.pause?.sending?'Send in progress. ':''}{member.pause?.composing?'Composer hold. ':''}{member.pause?.handover?'Owner handover. ':''}{member.control==='manual'?'Manual control.':''} No request or local draft is moved.</Text><Button label="View original identity" secondary onPress={()=>router.push({pathname:'/conversation/[id]',params:{id:member.id}})}/></View>)}
@@ -699,7 +702,7 @@ export default function ConversationScreen() {
         {cached?.hasOlder && <Button label="Load older" secondary disabled={paging || status!=='online'} onPress={()=>{void pageHistory('older');}}/>}
         {turnIds.map((source,index)=>{
           const m=messages.find(message=>message.id===source),draft=turnDrafts.get(source);
-          const date = isDesktopWeb && m ? new Date(m.occurredAt) : null;
+          const date = m ? new Date(m.occurredAt) : null;
           const previous = messages[index-1];
           const dayBreak = date && (!previous || date.toDateString()!==new Date(previous.occurredAt).toDateString());
           const targetReactions=m?reactions.filter(value=>matchesTarget(value,m)):[],reaction=targetReactions.at(-1);
@@ -712,15 +715,16 @@ export default function ConversationScreen() {
             scrolling.refreshRows?.();finishLocation(source);
           }}>
             {dayBreak && <Text style={{alignSelf:'center',borderWidth:1,borderColor:palette.border,borderRadius:18,backgroundColor:palette.surface,
-              color:palette.muted,fontFamily:fonts.regular,fontSize:12,paddingHorizontal:11,paddingVertical:4,marginBottom:10}}>
-              {date.toDateString()===new Date().toDateString() ? 'Today' : date.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}
+              color:palette.muted,fontFamily:fonts.regular,fontSize:12,paddingHorizontal:11,paddingVertical:4,marginVertical:8}}>
+              {date.toDateString()===today.toDateString() ? 'Today' : date.toDateString()===yesterday.toDateString() ? 'Yesterday' : date.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}
             </Text>}
             <View key={m?'source':'missing-source'} ref={refs?.source} collapsable={false} onLayout={event=>{
               if(!currentScreen() || history.get(id)?.messages!==cached?.messages)return;
               const {y,height}=event.nativeEvent.layout;scrolling.refreshRows?.();
               // The card follows this measured sibling with no intervening margin. Keep its editor mounted when the source first arrives.
               if(draft)draftOffsets.current.set(draft.id,y+height);finishLocation(source);
-            }}>{m ? cached?.unavailableSourceIds?.includes(source) ? <Text style={{color:palette.muted,padding:8}}>Original source unavailable. Its verified copies conflict.</Text> : <MessageBubble wide={isDesktopWeb} colors={palette} onReact={isDesktopWeb ? openDesktopReaction : undefined} message={projectReaction(m,projected)} active={focused && foreground && !viewer} visible={scrolling.visibleIds?.includes(m.id) ?? false} onOpenMedia={openViewer} quoted={messages.find(q=>q.id===m.quotedMessageId)} onSelect={selectMessage} onQuote={quoteMessage} onEdit={readOnly ? undefined : openEditMessage} onDelete={readOnly ? undefined : openDeleteMessage} onQuoteSource={source=>{void locateSource(source);}}/>
+            }}>{m ? cached?.unavailableSourceIds?.includes(source) ? <Text style={{color:palette.muted,padding:8}}>Original source unavailable. Its verified copies conflict.</Text> : <MessageBubble wide={isDesktopWeb} colors={palette} onReact={isDesktopWeb ? openDesktopReaction : undefined} message={projectReaction(m,projected)} active={focused && foreground && !viewer} visible={scrolling.visibleIds?.includes(m.id) ?? false}
+              retainPreview={scrolling.previewIds?.includes(m.id) ?? false} onOpenMedia={openViewer} quoted={messages.find(q=>q.id===m.quotedMessageId)} onSelect={selectMessage} onQuote={quoteMessage} onEdit={readOnly ? undefined : openEditMessage} onDelete={readOnly ? undefined : openDeleteMessage} onQuoteSource={source=>{void locateSource(source);}}/>
               : <View style={{padding:8,gap:4}}><Text style={{color:palette.muted,fontSize:12}}>Original message not loaded.</Text><Button label="View original source" secondary disabled={paging || status!=='online'} onPress={()=>{void locateSource(source,draft?.id);}}/></View>}</View>
             {m && reaction && (reaction.state!=='accepted' || reactionUnknown) && !cached?.unavailableSourceIds?.includes(source) && <View accessibilityLabel="Reaction status" style={{alignSelf:'flex-end',paddingHorizontal:8,gap:4}}>
               <OutgoingStatus deliveryState={reactionUnknown?'unknown':reaction.state==='accepted'?undefined:reaction.state} simulated={reaction.simulated ?? snapshot?.demo}/>
@@ -733,7 +737,6 @@ export default function ConversationScreen() {
               onEditorFocus={scrolling.editorFocus} onEditorBlur={scrolling.editorBlur} onResolved={resolveDraft} onSent={afterDraftSend}/></View>}
           </View>;
         })}
-        {paging && <ActivityIndicator accessibilityLabel="Loading messages" size="small" color={palette.muted}/>}
         {pending.filter(row=>memberIds.includes(row.conversationId) && intentVisible(row,messages)).map(row=>{
           const parts=pendingParts(row,messages,cached);if(!parts.length)return null;
           return <View key={row.requestId} accessibilityLabel="Pending outgoing message" accessibilityLiveRegion="polite"

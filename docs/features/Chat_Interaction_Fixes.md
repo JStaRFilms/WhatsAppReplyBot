@@ -29,11 +29,15 @@ or unknown outcomes stop remaining components. Never blindly retry unknown parts
 accepted parts remain accounted for. Restart recovery must not resurrect a burst.
 
 Typing is optional ephemeral presence, not a message, receipt or model export.
-Only verified direct auto-eligible chats with consent and capacity can show it
-during the five-second window, generation and sequence gaps. Clear it on pause,
-composer occupancy, owner activity, exclusion, consent loss, window cancellation,
-completion, failure or disconnection. Stale leases cannot clear a newer turn.
-Presence errors do not turn a successful send into an unknown outcome.
+Only verified direct chats with consent and Auto-reply allowance can show it.
+Otherme picks a delay between 3 and 7 seconds after the latest eligible incoming
+message. The five-second message batch stays unchanged. If the reply finishes
+before the typing timer, it sends without showing the indicator. A sequence uses
+the same timer across generation and delivery.
+
+Clear typing on pause, composer occupancy, owner activity, exclusion, consent
+loss, window cancellation, completion, failure or disconnection. An older turn
+cannot clear a newer one. A presence error does not change delivery status.
 
 ## Ownership
 

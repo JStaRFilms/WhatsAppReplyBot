@@ -94,12 +94,15 @@ test('authenticated PC button stays connected before Continue and while WhatsApp
   const component=load('app/(tabs)/settings.tsx',{'react':h.react,'react-native':{Text:'text',TextInput:'input',View:'view'},'zod':{z},
     'expo-router':{useLocalSearchParams:()=>({})},'../../lib/responsive':{useWideLayout:()=>false},
     '../../components/ui':{Page:'page',Button:'button'},'../../lib/app-state':{useApp:()=>app},'../../components/whatsapp-connection':{WhatsAppConnection:'whatsapp'},
-    '../../components/release-settings':{ReleaseSettings:'release-settings'},'../../components/profile-controls':{ProfileControls:'profiles'},'../../lib/theme':{fonts:{}}});
+    '../../components/release-settings':{ReleaseSettings:'release-settings'},'../../components/profile-controls':{ProfileControls:'profiles'},'../../lib/theme':{fonts:{}}},{process:{env:{EXPO_OS:'android'}}});
   const render=()=>h.render(component.default);
   let tree=render();assert.equal(button(tree,'Connected to Otherme').props.disabled,true);
   assert.equal(label(tree,'Service token').props.value,'');assert.equal(label(tree,'Service token').props.secureTextEntry,true);
   assert.match(text(tree),/reuses the saved service token/);
-  app.pcStatus='offline';tree=render();button(tree,'Reconnect to Otherme').props.onPress();await settle();assert.deepEqual(calls,[['http://synthetic.local',undefined]]);
+  app.pcStatus='offline';tree=render();
+  assert.doesNotMatch(text(tree),/Service token/);
+  button(tree,'Advanced: private connection').props.onPress();
+  tree=render();button(tree,'Reconnect to Otherme').props.onPress();await settle();assert.deepEqual(calls,[['http://synthetic.local',undefined]]);
   app.pcStatus='auth-required';assert.match(text(render()),/saved service token was not accepted/);button(render(),'Update service connection');
   app.pcStatus='connecting';assert.equal(button(render(),'Connecting…').props.disabled,true);
   app.pcStatus='offline';app.hasSavedCredential=false;assert.match(text(render()),/connect to Tailscale for a private HTTPS address/);
@@ -121,4 +124,53 @@ test('desktop public build flag uses browser origin; Metro and native keep their
   assert.equal(base({EXPO_OS:'web',EXPO_PUBLIC_DESKTOP:'1',EXPO_PUBLIC_BACKEND_URL:'http://old-wifi.synthetic:3210'}),location.origin);
   assert.equal(base({EXPO_OS:'web'}),'http://127.0.0.1:3210');
   assert.equal(base({EXPO_OS:'android',EXPO_PUBLIC_DESKTOP:'1',EXPO_PUBLIC_BACKEND_URL:'http://phone.synthetic:43218'}),'http://phone.synthetic:43218');
+});
+
+test('owner sign-in stores only a session, keeps profile review and revokes devices independently',async()=>{
+  const writes=[],token='s'.repeat(64),a=scope();
+  const f=providerFixture({save:async(_,value)=>writes.push(value)});
+  f.respond(async call=>{
+    assert.equal(new URL(call.url).origin,'https://otherme.jstarstudios.com');
+    if(call.path==='/v1/auth/login'){
+      assert.equal(call.redirect,'error');
+      assert.deepEqual(JSON.parse(call.body),{device:'browser',email:'owner@example.org',password:'synthetic password'});
+      return json({token});
+    }
+    assert.equal(call.headers.Authorization,'Bearer '+token);
+    if(call.path==='/v1/session')return json(descriptor(a));
+    if(call.path==='/v1/snapshot')return json(snapshot(a));
+    return json({ok:true});
+  });
+  await f.render().signIn(' owner@example.org ','synthetic password');
+  assert.equal(f.render().acceptedScope,null);
+  await f.render().continueProfile();
+  assert.ok(f.render().snapshot);
+  assert.ok(writes.every(value=>!value.includes('synthetic password') && !value.includes('owner@example.org')));
+  await f.render().signOut(true);
+  assert.equal(f.calls.at(-1).path,'/v1/auth/logout-others');
+  assert.ok(f.render().snapshot);
+  await f.render().signOut(false);
+  assert.equal(f.calls.at(-1).path,'/v1/auth/logout');
+  assert.equal(f.render().snapshot,null);
+  assert.equal(f.render().hasSavedCredential,false);
+  assert.equal(writes.at(-1),'');
+});
+
+test('failed owner sign-in leaves an existing private connection intact',async()=>{
+  const f=providerFixture();await f.connect();
+  const original=f.render().snapshot;
+  f.respond(async()=>json({error:'invalid'},401));
+  await assert.rejects(f.render().signIn('owner@example.org','wrong'),/Check your email/);
+  assert.equal(f.render().snapshot,original);
+  assert.equal(f.calls.at(-1).headers.Authorization,undefined);
+});
+
+test('an expired device cannot claim that it revoked other sessions',async()=>{
+  const f=providerFixture();
+  f.respond(async()=>json(descriptor(scope())));
+  await f.render().connect('https://otherme.jstarstudios.com','synthetic-session');
+  f.respond(async()=>json({error:'owner_auth_required'},401));
+  await assert.rejects(f.render().signOut(true),{code:'owner_auth_required'});
+  await f.render().signOut(false);
+  assert.equal(f.render().hasSavedCredential,false);
 });

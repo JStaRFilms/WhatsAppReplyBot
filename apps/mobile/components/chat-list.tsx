@@ -18,7 +18,9 @@ export function ChatList({ active, wide = false, selectedId, review = false }: {
   const localDraftIds=useLocalDraftIds();
   const localIds=useMemo(()=>new Set(localDraftIds),[localDraftIds]);
   const [search, setSearch] = useState(''); const query = useDeferredValue(search.trim().toLowerCase());
+  const [actionsId,setActionsId]=useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
+  useEffect(()=>{setActionsId(null);},[active,query,filter,snapshot?.accountId]);
   const seen = useRef(seenFilters());
   const focused = useRef(false);
   const account = useRef<string | undefined>(undefined);
@@ -75,14 +77,16 @@ export function ChatList({ active, wide = false, selectedId, review = false }: {
     return query.length>0 || data.last.has(c.id) || data.local.has(c.id);
   }),[data,query,filter,review,snapshot?.unreadCounts]);
   const open = useCallback((id: string) => {
+    setActionsId(null);
     void history.load(id).catch(() => {});
     const draftId = review ? data.reviewDrafts.get(id)?.id : undefined;
     const route = {pathname:'/conversation/[id]' as const,params:{id,...(review ? {from:'review',...(draftId ? {draftId} : {})} : {})}};
     if (wide) router.replace(route); else router.push(route);
   },[router,history,wide,review,data.reviewDrafts]);
   const renderItem = useCallback<ListRenderItem<Conversation>>(({ item }) => <ChatRow conversation={item} last={data.last.get(item.id)}
+    actionsOpen={actionsId===item.id} onActions={active && !wide && !review && process.env.EXPO_OS==='android' ? setActionsId : undefined}
     pending={data.pending.has(item.id)} localDraft={data.local.has(item.id)} originalLocalDraft={data.originalLocal.has(item.id)} unread={snapshot?.unreadCounts[item.id] ?? 0}
-    palette={palette} onOpen={open} selected={selectedId===item.id} wide={wide} reviewDraft={review ? data.reviewDrafts.get(item.id) : undefined}/>,[data,palette,open,wide,review,snapshot?.unreadCounts,selectedId]);
+    palette={palette} onOpen={open} selected={selectedId===item.id} wide={wide} reviewDraft={review ? data.reviewDrafts.get(item.id) : undefined}/>,[data,palette,open,wide,review,snapshot?.unreadCounts,selectedId,active,actionsId]);
   const title = review ? 'Review' : 'Otherme';
   if (!snapshot) return <Page title={title}><EmptyConnection/></Page>;
   const filters: Filter[] = wide && !review ? ['all','unread','groups'] : ['all','drafts','needs'];
@@ -111,7 +115,7 @@ export function ChatList({ active, wide = false, selectedId, review = false }: {
           })}
         </ScrollView>
       </View>
-      <FlatList data={chats} renderItem={renderItem} keyExtractor={keyExtractor} contentInsetAdjustmentBehavior="automatic"
+      <FlatList onScrollBeginDrag={()=>setActionsId(null)} data={chats} renderItem={renderItem} keyExtractor={keyExtractor} contentInsetAdjustmentBehavior="automatic"
         style={{flex:1}} keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom:12,paddingHorizontal:wide ? 8 : 0}}
         ListEmptyComponent={<Text style={{color:palette.muted,fontFamily:fonts.regular,padding:12}}>{review && !query ? 'No conversations to review here.' : 'No matching conversations.'}</Text>}/>
       {wide && <View style={{borderTopWidth:1,borderColor:palette.border,paddingTop:10,paddingBottom:4}}><ServiceStrip/></View>}

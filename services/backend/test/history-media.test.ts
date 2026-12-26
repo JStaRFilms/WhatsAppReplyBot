@@ -102,7 +102,10 @@ test('ordinary owner video requires positive bounded MP4 metadata and ftyp, stay
     assert.equal((await display.content(phone,message.id,'video',source.sourceVersion)).mime,'video/mp4');
     const context:ModelContext={instructions:'Synthetic',messages:[message],memories:[],styleExamples:[],limitations:[],worstCaseTextTokens:1};assert.deepEqual(await media.visuals(context),[]);assert.equal(loads,1);
     assert.ok(value.message?.videoMessage);
-    for(const patch of [{seconds:0},{seconds:301},{fileLength:10485761},{width:1921},{height:1081},{mimetype:'video/webm'}]){
+    const portrait={...value,message:{videoMessage:{...value.message.videoMessage,width:1080,height:1920}}};
+    store.saveWaMessage('a',phone,'video',serialized(portrait));
+    assert.equal(display.source(phone,message.id,'video').state,'available');
+    for(const patch of [{seconds:0},{seconds:301},{fileLength:10485761},{width:1921},{height:1081},{width:720,height:1921},{mimetype:'video/webm'}]){
       const changed={...value,message:{videoMessage:{...value.message.videoMessage,...patch}}};store.saveWaMessage('a',phone,'video',serialized(changed));assert.equal(display.source(phone,message.id,'video').state,'unsupported');
     }
     store.saveWaMessage('a',phone,'video',serialized(value));

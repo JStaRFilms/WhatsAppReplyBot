@@ -83,7 +83,7 @@ function NativePlayback({message,canPlay,module}:VideoPlaybackProps & {module:Vi
     subscriptions.push(player.addListener('sourceLoad',event=>{
       if(!live || !handle)return;
       if(!current()){fail('Video source is unavailable. Retry to revalidate.');return;}
-      if(event.duration>300 || event.availableVideoTracks.some(track=>track.size.width>1920 || track.size.height>1080))fail('Video exceeds the supported duration or dimensions.');
+      if(event.duration>300 || event.availableVideoTracks.some(track=>Math.max(track.size.width,track.size.height)>1920 || Math.min(track.size.width,track.size.height)>1080))fail('Video exceeds the supported duration or dimensions.');
     }));
     subscriptions.push(player.addListener('timeUpdate',event=>{
       if(!live || !handle)return;if(!current()){fail('Video source is unavailable. Retry to revalidate.');return;}setElapsed(event.currentTime);
@@ -98,7 +98,12 @@ function NativePlayback({message,canPlay,module}:VideoPlaybackProps & {module:Vi
       if(!current()){fail('Video source is unavailable. Retry to revalidate.');return;}
       // Opening never claims the audio lane or starts playback.
       player.pause();replaced=true;decoded=decoded || player.status==='readyToPlay';markReady();
-    }).catch(()=>{if(live)fail('Video could not load. Retry to revalidate its source.');});
+    }).catch(error=>{
+      if(!live)return;
+      fail(error instanceof Error && error.message==='Media is unsupported.'
+        ? 'Use an MP4 up to 10 MB, 5 minutes and 1080p. Portrait and landscape are supported.'
+        : 'Video could not load. Check your connection and retry.');
+    });
     return()=>{dispose();if(session.current===commands)session.current=null;};
   },[player,mediaCache,client,identity,attempt]);
   const control=(label:string,press:()=>void,disabled=false)=><Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={press}

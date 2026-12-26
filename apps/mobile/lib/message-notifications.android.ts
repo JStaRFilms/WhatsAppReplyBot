@@ -1,0 +1,62 @@
+import { useEffect, useRef } from 'react';
+import { AppState } from 'react-native';
+import { useRouter } from 'expo-router';
+import * as Notifications from 'expo-notifications';
+import { z } from 'zod';
+import { useApp } from './app-state';
+
+const route='/v1/android/notifications';
+const target=z.object({conversationId:z.string().min(1)});
+
+Notifications.setNotificationHandler({
+  handleNotification:async()=>({
+    shouldPlaySound:true,shouldSetBadge:false,shouldShowBanner:true,shouldShowList:true,
+  }),
+});
+
+export function useMessageNotifications() {
+  const {client,publicAccess,status,reportError,refresh}=useApp();
+  const router=useRouter();
+  const online=status==='online';
+  const lastTap=useRef<string|null>(null);
+  useEffect(()=>{
+    if (!publicAccess || !online || !client.scope) return;
+    let active=true;
+    const register=async(prompt:boolean,rotated?:string)=>{
+      await Notifications.setNotificationChannelAsync('messages',{
+        name:'Messages',importance:Notifications.AndroidImportance.HIGH,sound:'default',
+      });
+      let permission=await Notifications.getPermissionsAsync();
+      if (active && prompt && permission.status==='undetermined')
+        permission=await Notifications.requestPermissionsAsync();
+      if (!active) return;
+      const token=permission.granted ? rotated ?? (await Notifications.getDevicePushTokenAsync()).data : null;
+      if (active) await client.request(route,z.object({ok:z.literal(true)}),{token});
+    };
+    const sync=(prompt:boolean,rotated?:string)=>void register(prompt,rotated).catch(()=>{
+      if (active) reportError('Message alerts could not be set up. Reopen Otherme to try again.');
+    });
+    sync(true);
+    const foreground=AppState.addEventListener('change',state=>{if(state==='active') sync(false);});
+    const rotation=Notifications.addPushTokenListener(token=>{if(token.type==='android') sync(false,token.data);});
+    const received=Notifications.addNotificationReceivedListener(()=>{void refresh();});
+    const open=async(response:Notifications.NotificationResponse)=>{
+      const {content,trigger}=response.notification.request;
+      const id=content.data?.alertId ?? (trigger && 'remoteMessage' in trigger ? trigger.remoteMessage?.data.alertId : undefined);
+      if (typeof id!=='string' || !z.uuid().safeParse(id).success || id===lastTap.current) return;
+      lastTap.current=id;
+      try {
+        const {conversationId}=await client.request(route+'/'+id,target);
+        if (active && lastTap.current===id) router.push({pathname:'/conversation/[id]',params:{id:conversationId}});
+      } catch {
+        if (active) reportError('Open Chats to find this message.');
+      } finally {
+        if (active && lastTap.current===id) Notifications.clearLastNotificationResponse();
+      }
+    };
+    const tapped=Notifications.addNotificationResponseReceivedListener(response=>{void open(response);});
+    const initial=Notifications.getLastNotificationResponse();
+    if (initial) void open(initial);
+    return ()=>{active=false;foreground.remove();rotation.remove();received.remove();tapped.remove();};
+  },[client,publicAccess,online,router,refresh]);
+}

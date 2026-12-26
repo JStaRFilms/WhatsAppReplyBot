@@ -114,33 +114,81 @@ the next successful inbox refresh even when the last message is unchanged.
 On desktop, the X in the chat header returns to the inbox during loading or
 after the conversation opens.
 
-### Planned HTTPS access at `otherme.jstarstudios.com`
+### Owner sign-in at `otherme.jstarstudios.com`
 
-Keep Tailscale Serve running throughout rollout. Both routes should reach the
-same headless process at `127.0.0.1:3210`. Keep the existing systemd restart
-policy and leave port 3210 closed on public interfaces.
+The website and phone use one owner email and password. There is no public
+registration. The private Tailscale address still uses the original service
+token. Both routes reach the same headless process at `127.0.0.1:3210`.
+Keep port 3210 closed on public interfaces.
 
-1. Before opening public access, test failed-auth rate limits at the proxy and
-   require a separate revocable credential per device. The current shared owner
-   token cannot revoke a lost phone independently. Implement and verify that
-   change first. Preserve the app's Authorization header and profile checks.
-   Avoid logging chat paths, request bodies or credentials.
-2. Add `https://otherme.jstarstudios.com` to `OTHERME_ALLOWED_ORIGINS` alongside
-   the existing Tailscale origin. Verify headless mode rejects local provisioning.
-   Schedule the service restart when no sends are pending.
-3. Point the subdomain's A record at the verified VPS public IPv4 address. Add
-   AAAA only if public IPv6 works. Bind [Caddy](https://caddyserver.com/docs/automatic-https)
-   to the public interfaces on ports 80 and 443 so it leaves Tailscale's listeners
-   alone. Redirect HTTP to HTTPS. [Proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)
-   the web app and API to loopback, deny public access to `/v1/local-provision`
-   and `/v1/launcher`, and keep API responses out of shared caches.
-4. With Tailscale off, verify certificate trust and that anonymous session and
-   snapshot requests return 401. Connect a browser and phone with separate
-   credentials. Check chat loading, media, reconnect and receipt updates with
-   a test account. Compare session, snapshot and history timings on both routes.
-5. For rollback, disable the public proxy route first, remove the public DNS
-   record and origin, and reconnect through the saved Tailscale address.
-   Verify the private route still works before ending the maintenance window.
+To initialize the account, run
+`pnpm exec tsx services/backend/src/configure-owner.ts <emailFile> <passwordFile>`
+from the repository root using two private, single-line secret files. Choose a
+unique password of at least 15 characters. The command creates the owner-only
+file `.runtime/public-owner.json` with the email, salt and scrypt hash. It refuses
+to overwrite an existing account. Keep both input files out of the repository
+and discard them after setup. No WhatsApp data or SQLite schema changes.
+
+Settings sends credentials only to the fixed HTTPS login endpoint. The server
+issues a new random bearer token for each successful login. It stores a digest
+in memory. The app saves the token with the accepted profile in browser session
+storage or native SecureStore. The browser session lasts up to 12 hours and
+the phone session up to 30 days. Restarting the backend ends all public sessions.
+Use **Sign out** on this device or **Sign out other devices** to revoke every
+other public session. Neither action disconnects WhatsApp or Tailscale.
+
+Caddy must overwrite `X-Otherme-Public-IP` with the remote socket address and
+preserve the Host and Authorization headers. The backend limits failed password
+checks per address and globally. Keep access logging off. Block public access
+to the launcher, local provisioning and health endpoints. Activate the proxy
+only after the backend rejects anonymous and private-token public requests.
+Verify the private fallback before and after the change. To roll back, restore
+the Caddy test response and reload Caddy.
+
+## Android message alerts (0.1.5, version code 6)
+
+Sign in with the owner email on Android and allow notifications. The app
+registers its Firebase Cloud Messaging device token with the phone session
+at `POST /v1/android/notifications`. Turning off notifications in Android
+settings clears that registration the next time Otherme comes to the foreground.
+Sign in again after a backend restart, session expiry or revocation.
+
+Unreleased: Android opens email sign-in first when signed out. Saved private
+connections remain available under Advanced. In a chat, tap the contact name
+for details, reply rules and the rolling chat summary. The wand requests a draft.
+Play and pause open AI controls. Photo previews can crop tall or wide images;
+tap to see the full image. Stickers use the source transparency.
+
+On Android, swipe left or hold a direct chat in Chats to reveal Resume AI,
+Snooze 5 min and Pause indefinitely. A tap applies the action. Snooze adds
+five minutes to an existing timed pause. It does not mute notifications or
+override indefinite pauses. Reply rules and sending safeguards still apply.
+
+Open video loads a private MP4 paused. Tap Play to start. The size limit is
+10 MiB and the duration limit is five minutes. Both orientations are supported:
+the longer edge can be up to 1920 pixels and the shorter up to 1080.
+
+The VPS sends previews for live inbound messages, excluding history imports
+and edits. Firebase receives the device token, chat display name, up to 180
+characters of message text, a per-chat opaque replacement tag and a random
+alert ID. View-once and expired media get generic bodies. Android requests
+private lock-screen visibility; device settings control what actually shows.
+The latest notification replaces the previous one for that chat until the
+backend restarts and rotates the tag key. The phone resolves the alert ID at
+`GET /v1/android/notifications/:id` to open the chat. The server keeps the
+latest 512 mappings and phone registrations in memory. No database changes.
+If the mapping has expired, find the message in Chats.
+
+Use Firebase Spark with billing disabled. Place the Android configuration for
+`com.jstarstudios.otherme` in `apps/mobile/google-services.json` before preparing
+the build copy. Keep the service account key on the VPS in
+`.runtime/firebase-messaging.json` with mode 0600. It needs only
+`cloudmessaging.messages.create`. The live headless backend loads it at startup.
+Keep both files out of Git. Only the Android configuration belongs in the build.
+
+To check delivery, close the app normally and receive a new WhatsApp message
+from another account. Check that the alert hides the sender and text, then tap
+it to open the conversation. Android force-stop can block alerts until relaunch.
 
 ## Batch 1 selected UI source evidence
 

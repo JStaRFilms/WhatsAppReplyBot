@@ -12,13 +12,15 @@ import gif from '../assets/demo-clock.gif';
 const fixtures={image,sticker,gif};
 const idle=()=>()=>{};
 const invalid=()=>false;
-export function MediaAttachment({message,visible=false,onOpen}:{message:Message;visible?:boolean;onOpen?:(message:Message)=>void}) {
+export function MediaAttachment({message,visible=false,retainPreview=false,onOpen}:{message:Message;visible?:boolean;retainPreview?:boolean;onOpen?:(message:Message)=>void}) {
   const {client,palette,clock,mediaCache,discovery}=useApp();
   const media=message.media,identity=JSON.stringify([message.conversationId,message.id,message.transportId]);
   const [lease,setLease]=useState<{client:typeof client;identity:string;handle:MediaHandle} | null>(null);
   const handle=lease?.client===client && lease.identity===identity?lease.handle:undefined;
   const valid=useSyncExternalStore(handle?.subscribe ?? idle,handle?.getSnapshot ?? invalid,invalid);
   const [legacy,setLegacy]=useState<{client:typeof client;identity:string;uri:string} | null>(null);
+  // A pending layout can keep an existing preview, never start a new one.
+  const showPreview=visible || retainPreview && (valid || legacy?.client===client && legacy?.identity===identity);
   const [failed,setFailed]=useState(false),[attempt,setAttempt]=useState(0),[expired,setExpired]=useState(false);
   const supported=!!media && ['image','sticker','animated_sticker','gif','video'].includes(media.kind);
   const allowed=supported && !media?.viewOnce && media?.access!=='expired' && !expired
@@ -30,7 +32,7 @@ export function MediaAttachment({message,visible=false,onOpen}:{message:Message;
   useEffect(()=>{
     setLease(null);setLegacy(null);setFailed(false);
     if(!allowed){if(media && privateCache && (media.viewOnce || media.access==='expired' || expired || media.expiresAt!==null && media.expiresAt<=clock.now()))mediaCache.invalidate(message);return;}
-    if(!visible || media?.fixture || media?.kind==='video')return;
+    if(!showPreview || media?.fixture || media?.kind==='video')return;
     const controller=new AbortController();let active=true,acquired:MediaHandle | undefined;
     if(privateCache){
       void mediaCache.acquire(message,'preview','thumbnail',controller.signal).then(handle=>{
@@ -42,7 +44,7 @@ export function MediaAttachment({message,visible=false,onOpen}:{message:Message;
       // reaches that cleanup, so the acquiring effect still owns its handle.
       if(acquired && acquired!==committed.current)acquired.release();
     };
-  },[client,mediaCache,identity,media?.kind,media?.viewOnce,media?.access,media?.fixture,media?.expiresAt,attempt,visible,privateCache,allowed]);
+  },[client,mediaCache,identity,media?.kind,media?.viewOnce,media?.access,media?.fixture,media?.expiresAt,attempt,showPreview,privateCache,allowed]);
   useEffect(()=>{
     setExpired(false);if(media?.expiresAt===null || media?.expiresAt===undefined)return;
     const expiresAt=media.expiresAt;let timer:ReturnType<typeof setTimeout> | undefined;
@@ -56,12 +58,18 @@ export function MediaAttachment({message,visible=false,onOpen}:{message:Message;
     style={{minHeight:48,paddingVertical:10,paddingHorizontal:12,marginBottom:6}}><Text style={{color:palette.accent,fontFamily:fonts.semibold}}>Open video</Text></Pressable>
     : <Text style={{color:palette.muted}}>Video viewing unavailable.</Text>;
   const fixture=media.fixture ? fixtures[media.fixture] : undefined;
-  const uri=visible && valid ? handle?.uri : visible && legacy?.client===client && legacy.identity===identity ? legacy.uri : undefined;
-  return <View style={{width:220,height:160,marginBottom:6,justifyContent:'center',alignItems:'center'}}>
+  const uri=showPreview && valid ? handle?.uri : showPreview && legacy?.client===client && legacy.identity===identity ? legacy.uri : undefined;
+  const isSticker=media.kind==='sticker' || media.kind==='animated_sticker';
+  const photo=media.kind==='image';
+  const ratio=media.width && media.height ? media.width/media.height : 0.85;
+  const size={width:isSticker ? 144 : photo ? 270 : 220,maxWidth:'100%' as const,
+    aspectRatio:isSticker ? 1 : photo ? Math.max(0.75,Math.min(1.9,ratio)) : 220/160};
+  return <View style={{...size,justifyContent:'center',alignItems:'center'}}>
     {uri || fixture ? <Pressable accessibilityRole="button" accessibilityLabel={privateCache && !fixture?'Open '+media.kind:'Photo preview only'}
-      disabled={!privateCache || !!fixture} onPress={()=>onOpen?.(message)}>
-      <Image accessibilityLabel={media.kind+' attachment'} source={fixture ?? {uri:uri ?? ''}} contentFit="contain" autoplay cachePolicy="none" style={{width:220,height:160}}/>
+      style={{width:'100%',height:'100%'}} disabled={!privateCache || !!fixture} onPress={()=>onOpen?.(message)}>
+      <Image accessibilityLabel={media.kind+' attachment'} source={fixture ?? {uri:uri ?? ''}} contentFit={photo && privateCache && !fixture ? 'cover' : 'contain'} autoplay cachePolicy="none"
+        style={{width:'100%',height:'100%',borderRadius:isSticker ? 0 : 12}}/>
     </Pressable> : failed || handle && !valid ? <Pressable accessibilityRole="button" accessibilityLabel="Retry attachment" onPress={()=>setAttempt(n=>n+1)} style={{minHeight:48,padding:18}}><Text style={{color:palette.muted,fontFamily:fonts.regular,fontSize:13}}>Media unavailable. Tap to retry.</Text></Pressable>
-      : visible ? <ActivityIndicator accessibilityLabel="Loading attachment" color={palette.accent}/> : <Text style={{color:palette.muted,fontSize:12}}>Photo preview</Text>}
+      : visible ? <ActivityIndicator accessibilityLabel="Loading attachment" color={palette.accent}/> : <Text style={{color:palette.muted,fontSize:12}}>{isSticker ? 'Sticker' : 'Photo preview'}</Text>}
   </View>;
 }

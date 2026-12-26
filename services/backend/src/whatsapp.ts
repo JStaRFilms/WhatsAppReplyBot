@@ -9,6 +9,7 @@ import { directJid, normalizeWhatsApp, isViewOnce, inspectHistoryRaw, decodeStor
 import { downloadAttachment, mediaDeadline } from './whatsapp-media.ts';
 import { baileysLogger, safeWhatsAppError } from './whatsapp-diagnostics.ts';
 import { decryptSecretEdit } from './whatsapp-secret-edit.ts';
+import type { ReplyPresence } from './reply-window.ts';
 
 export const WhatsAppStatus = z.object({
   state: z.enum(['disconnected','connecting','qr','connected','error']), qr: z.string().nullable(),
@@ -683,18 +684,20 @@ export class WhatsAppAdapter {
     if(!this.mediaCurrent(message))throw new DomainError('media_unavailable',404);
     return bytes;
   }
-  beginPresence(chat: string, isCurrent: () => boolean, outboxId?: string): () => void {
+  schedulePresence(chat: string, isCurrent: () => boolean): ReplyPresence | undefined {
     this.presence.get(chat)?.();
     const socket = this.socket;
     const c = this.flow.effectiveConversation(chat);
     const sourceEpoch = this.flow.store.historyGroup(this.flow.accountId,chat).sourceEpoch;
+    let outboxId: string | undefined;
     const eligible = () => {
       if (!socket || this.socket !== socket || this.verifiedSocket !== socket || this.status.state !== 'connected'
         || !isCurrent() || !this.flow.store.modelConsent(this.flow.accountId)) return false;
       const current = this.flow.effectiveConversation(chat);
-      if (!chat.endsWith('@s.whatsapp.net') || !aiAccess(current,this.flow.accountId) || current.control !== 'assistant_allowed'
+      if (!chat.endsWith('@s.whatsapp.net') || !aiAccess(current,this.flow.accountId) || current.mode !== 'auto_reply' || current.control !== 'assistant_allowed'
         || current.workflowVersion !== c.workflowVersion || current.policyVersion !== c.policyVersion
-        || !inPermittedHours(current,this.clock()) || sourceEpoch !== this.flow.store.historyGroup(this.flow.accountId,chat).sourceEpoch) return false;
+        || !inPermittedHours(current,this.clock()) || sourceEpoch !== this.flow.store.historyGroup(this.flow.accountId,chat).sourceEpoch
+        || this.flow.groupUnknown(chat,outboxId)) return false;
       const grant = this.flow.store.grants(this.flow.accountId,chat).find(g => g.state === 'active');
       if (!outboxId) return automaticDecision(current,this.flow.effectiveConversations(),this.flow.accountId,this.clock(),'live',grant) === 'auto';
       const outbox = this.flow.store.outbox(this.flow.accountId,outboxId);
@@ -704,28 +707,38 @@ export class WhatsAppAdapter {
         && (grant.maxUnits === null || grant.successfulUnits + grant.reservedUnits <= grant.maxUnits)
         && outbox.components.some(p => p.state === 'queued' || p.state === 'dispatching');
     };
-    if (!eligible()) return () => {};
-    let timer: ReturnType<typeof setInterval>;
-    let unsubscribe = () => {};
+    if (!eligible()) return;
+    let refresh: ReturnType<typeof setInterval> | undefined;
+    let announced = false;
     const send = (state: 'composing' | 'paused') => {
       const previous = this.presenceLanes.get(chat) ?? Promise.resolve();
       const job = previous.then(async () => {
         if (!socket || this.socket !== socket || this.verifiedSocket !== socket) return;
-        if (state === 'composing' ? this.presence.get(chat) !== finish || !eligible() : this.presence.has(chat)) return;
+        if (state === 'composing') {
+          if (this.presence.get(chat) !== finish || !eligible()) return;
+          announced = true;
+        }
         await socket.sendPresenceUpdate(state,chat);
       }).catch(() => {}).finally(() => { if (this.presenceLanes.get(chat) === job) this.presenceLanes.delete(chat); });
       this.presenceLanes.set(chat,job);
     };
     const finish = () => {
       if (this.presence.get(chat) !== finish) return;
-      this.presence.delete(chat); clearInterval(timer); unsubscribe(); send('paused');
+      this.presence.delete(chat); clearTimeout(start); clearInterval(refresh); unsubscribe();
+      if (announced) send('paused');
     };
     this.presence.set(chat,finish);
-    unsubscribe = this.flow.onChange(id => { if (id === chat) finish(); });
-    let ticks = 0;
-    timer = setInterval(() => { if (!eligible()) finish(); else if (++ticks % 4 === 0) send('composing'); },1000);
-    timer.unref(); send('composing');
-    return finish;
+    const unsubscribe = this.flow.onChange(id => { if (id === chat) finish(); });
+    const start = setTimeout(() => {
+      if (!eligible()) { finish(); return; }
+      send('composing');
+      let ticks = 0;
+      refresh = setInterval(() => { if (!eligible()) finish(); else if (++ticks % 4 === 0) send('composing'); },1000);
+      refresh.unref();
+    },3000 + Math.floor(Math.random() * 4001));
+    start.unref();
+    // Dispatch uses the same turn timer, but checks its reserved allowance instead.
+    return { finish, trackOutbox: id => { outboxId = id; } };
   }
   private clearPresence(): void { for (const finish of this.presence.values()) finish(); }
   prepareMutation(chat: string, target: Message, mutation: MessageMutation): () => Promise<number | null> {
@@ -757,53 +770,49 @@ export class WhatsAppAdapter {
     const c = this.flow.conversation(outbox.conversationId);
     if (c.kind !== 'direct' || !c.id.endsWith('@s.whatsapp.net')) throw new DomainError('unverified_chat_identity',403);
     const dispatchSocket = this.socket;
-    const finishPresence = outbox.action.kind === 'text_sequence' && outbox.origin === 'assistant_auto'
-      ? this.beginPresence(c.id,() => true,outboxId) : () => {};
-    try {
-      return await this.flow.dispatch(outboxId, async component => {
-        const socket = this.socket;
-        if (!socket || this.verifiedSocket !== socket || this.status.state !== 'connected') return { state: 'failed' };
-        const transportId = generateMessageIDV2(socket.user?.id);
-        const current = this.flow.store.outbox(this.flow.accountId,outboxId);
-        if (!current) return { state: 'failed' };
-        const part = current.components.find(p => p.id === component.id);
-        if (!part) return { state: 'failed' };
-        part.transportId = transportId; this.flow.store.saveOutbox(current);
-        const target = component.reaction ? this.flow.store.historySource(this.flow.accountId,c.id,component.reaction.targetMessageId,this.clock())?.message : undefined;
-        const reactionRaw = target ? this.raw(c.id,target.transportId) : undefined;
-        const quoteId = component.quotedMessageId !== undefined ? component.quotedMessageId : outbox.quotedMessageId;
-        const quote = quoteId ? this.flow.store.historySource(this.flow.accountId,c.id,quoteId,this.clock())?.message : undefined;
-        const quoted = quote ? this.raw(c.id,quote.transportId) : undefined;
-        if (component.kind === 'reaction' && !reactionRaw || quoteId && (!quote || !quoted || quote.media?.viewOnce || quote.media?.expiresAt!==undefined && quote.media.expiresAt!==null && quote.media.expiresAt<=this.clock())) return { state: 'failed' };
-        const audio = component.kind==='audio' && component.uploadId ? this.flow.store.audioUpload(this.flow.accountId,c.id,component.uploadId) : undefined;
-        if(component.kind==='audio' && (!audio || outbox.origin!=='owner_manual'))return {state:'failed'};
-        const upload = component.kind==='image' && component.uploadId ? this.flow.store.imageUpload(this.flow.accountId,c.id,component.uploadId) : undefined;
-        if (component.kind === 'image' && (!upload || outbox.origin !== 'owner_manual')) return {state:'failed'};
-        const content = component.kind==='audio' && audio
-          ? {audio:Buffer.from(audio.bytes),mimetype:audio.mime,ptt:true,seconds:Math.ceil(audio.duration)}
-          : component.kind === 'image' && upload
-          ? {image:Buffer.from(upload.bytes),mimetype:upload.mime,caption:component.text ?? ''}
-          : component.kind === 'reaction' && component.reaction && reactionRaw
-            ? {react:{text:component.reaction.emoji,key:reactionRaw.key}} : {text:component.text ?? ''};
-        const sent = await socket.sendMessage(c.id,content,{messageId:transportId,...(quoted ? {quoted} : {})});
-        if (this.socket !== socket || this.verifiedSocket !== socket || sent?.key.id !== transportId) return {state:'unknown'};
-        if (sent.message && sent.key.fromMe === true && component.kind !== 'reaction' && !isViewOnce(sent)
-          && !this.hasTombstone(c.id,transportId)) this.flow.store.saveWaMessage(this.flow.accountId,c.id,transportId,encodeMessage(sent));
-        return sent?.key.id ? { state: 'accepted', transportId: sent.key.id } : { state: 'unknown' };
-      }, {signal:this.connectionLife.signal,check:() => {
-        this.requireReady();
-        if (!dispatchSocket || this.socket !== dispatchSocket || this.verifiedSocket !== dispatchSocket) throw new DomainError('whatsapp_not_connected',503);
-        if (outbox.origin !== 'owner_manual') {
-          if (!this.flow.store.modelConsent(this.flow.accountId)) throw new DomainError('model_consent_revoked',403);
-          for (const id of outbox.audioSourceIds ?? []) {
-            const message = this.flow.store.message(this.flow.accountId,id);
-            const uploaded = message && !this.hasTombstone(message.conversationId,message.transportId)
-              && !!this.flow.store.sentAudioIdentity(this.flow.accountId,message.conversationId,message.transportId);
-            if (!message || (!uploaded && !this.mediaCurrent(message))) throw new DomainError('audio_source_unavailable',410);
-          }
+    return this.flow.dispatch(outboxId, async component => {
+      const socket = this.socket;
+      if (!socket || this.verifiedSocket !== socket || this.status.state !== 'connected') return { state: 'failed' };
+      const transportId = generateMessageIDV2(socket.user?.id);
+      const current = this.flow.store.outbox(this.flow.accountId,outboxId);
+      if (!current) return { state: 'failed' };
+      const part = current.components.find(p => p.id === component.id);
+      if (!part) return { state: 'failed' };
+      part.transportId = transportId; this.flow.store.saveOutbox(current);
+      const target = component.reaction ? this.flow.store.historySource(this.flow.accountId,c.id,component.reaction.targetMessageId,this.clock())?.message : undefined;
+      const reactionRaw = target ? this.raw(c.id,target.transportId) : undefined;
+      const quoteId = component.quotedMessageId !== undefined ? component.quotedMessageId : outbox.quotedMessageId;
+      const quote = quoteId ? this.flow.store.historySource(this.flow.accountId,c.id,quoteId,this.clock())?.message : undefined;
+      const quoted = quote ? this.raw(c.id,quote.transportId) : undefined;
+      if (component.kind === 'reaction' && !reactionRaw || quoteId && (!quote || !quoted || quote.media?.viewOnce || quote.media?.expiresAt!==undefined && quote.media.expiresAt!==null && quote.media.expiresAt<=this.clock())) return { state: 'failed' };
+      const audio = component.kind==='audio' && component.uploadId ? this.flow.store.audioUpload(this.flow.accountId,c.id,component.uploadId) : undefined;
+      if(component.kind==='audio' && (!audio || outbox.origin!=='owner_manual'))return {state:'failed'};
+      const upload = component.kind==='image' && component.uploadId ? this.flow.store.imageUpload(this.flow.accountId,c.id,component.uploadId) : undefined;
+      if (component.kind === 'image' && (!upload || outbox.origin !== 'owner_manual')) return {state:'failed'};
+      const content = component.kind==='audio' && audio
+        ? {audio:Buffer.from(audio.bytes),mimetype:audio.mime,ptt:true,seconds:Math.ceil(audio.duration)}
+        : component.kind === 'image' && upload
+        ? {image:Buffer.from(upload.bytes),mimetype:upload.mime,caption:component.text ?? ''}
+        : component.kind === 'reaction' && component.reaction && reactionRaw
+          ? {react:{text:component.reaction.emoji,key:reactionRaw.key}} : {text:component.text ?? ''};
+      const sent = await socket.sendMessage(c.id,content,{messageId:transportId,...(quoted ? {quoted} : {})});
+      if (this.socket !== socket || this.verifiedSocket !== socket || sent?.key.id !== transportId) return {state:'unknown'};
+      if (sent.message && sent.key.fromMe === true && component.kind !== 'reaction' && !isViewOnce(sent)
+        && !this.hasTombstone(c.id,transportId)) this.flow.store.saveWaMessage(this.flow.accountId,c.id,transportId,encodeMessage(sent));
+      return sent?.key.id ? { state: 'accepted', transportId: sent.key.id } : { state: 'unknown' };
+    }, {signal:this.connectionLife.signal,check:() => {
+      this.requireReady();
+      if (!dispatchSocket || this.socket !== dispatchSocket || this.verifiedSocket !== dispatchSocket) throw new DomainError('whatsapp_not_connected',503);
+      if (outbox.origin !== 'owner_manual') {
+        if (!this.flow.store.modelConsent(this.flow.accountId)) throw new DomainError('model_consent_revoked',403);
+        for (const id of outbox.audioSourceIds ?? []) {
+          const message = this.flow.store.message(this.flow.accountId,id);
+          const uploaded = message && !this.hasTombstone(message.conversationId,message.transportId)
+            && !!this.flow.store.sentAudioIdentity(this.flow.accountId,message.conversationId,message.transportId);
+          if (!message || (!uploaded && !this.mediaCurrent(message))) throw new DomainError('audio_source_unavailable',410);
         }
-      }});
-    } finally { finishPresence(); }
+      }
+    }});
   }
   quiesce(): Promise<void> { this.sealed = true; return this.stop(); }
   stop(): Promise<void> {

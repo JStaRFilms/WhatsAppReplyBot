@@ -1,0 +1,47 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {load,hooks}=require('./render-harness.cjs');
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('Android registers after public sign-in, follows one cold tap and clears registration on permission loss',async()=>{
+  const h=hooks(),listeners=new Map(),tokens=[],opened=[];
+  const listen=name=>fn=>{listeners.set(name,fn);return {remove:()=>listeners.delete(name)};};
+  let granted=true,reads=0,cleared=0;
+  const alertId='ad53f477-c0be-4387-86c9-452cabc34a10';
+  const response={notification:{request:{content:{data:{alertId}}}}};
+  const app={publicAccess:false,status:'online',client:{scope:{},async request(path,schema,body){
+    if(body){tokens.push(body.token);return schema.parse({ok:true});}
+    assert.equal(path,'/v1/android/notifications/'+alertId);
+    return schema.parse({conversationId:'chat'});
+  }},reportError:assert.fail,refresh:async()=>{}};
+  const {useMessageNotifications}=load('lib/message-notifications.android.ts',{
+    react:h.react,zod:require('zod'),'./app-state':{useApp:()=>app},
+    'expo-router':{useRouter:()=>({push:r=>opened.push(r.params.id)})},
+    'react-native':{AppState:{addEventListener:(name,fn)=>listen(name)(fn)}},
+    'expo-notifications':{
+      setNotificationHandler(){},AndroidImportance:{HIGH:4},async setNotificationChannelAsync(){},
+      getPermissionsAsync:async()=>({granted}),getDevicePushTokenAsync:async()=>{reads++;return {data:'first'};},
+      addPushTokenListener:listen('rotate'),addNotificationReceivedListener:listen('received'),
+      addNotificationResponseReceivedListener:listen('tap'),getLastNotificationResponse:()=>response,
+      clearLastNotificationResponse:()=>cleared++,
+    },
+  });
+  h.render(useMessageNotifications);h.flush();
+  assert.equal(listeners.size,0);
+  app.publicAccess=true;
+  h.render(useMessageNotifications);
+  const [cleanup]=h.flush();
+  await flush();
+  listeners.get('tap')(response);
+  listeners.get('rotate')({type:'android',data:'second'});
+  await flush();
+  granted=false;
+  listeners.get('change')('active');
+  await flush();
+  assert.deepEqual(tokens,['first','second',null]);
+  assert.equal(reads,1);
+  assert.deepEqual(opened,['chat']);
+  assert.equal(cleared,1);
+  cleanup();
+  assert.equal(listeners.size,0);
+});

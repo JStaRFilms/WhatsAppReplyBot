@@ -64,7 +64,8 @@ export function ConversationContinuityDetails({conversationId,colors}: {conversa
         <Text style={copy}>A session goes idle after 60 minutes. A new session starts with up to 50 recent eligible messages.</Text>
       </View>
       {summary ? <View style={{gap:8}}>
-        <Text accessibilityRole="header" style={{...body,fontFamily:fonts.semibold}}>Session summary</Text>
+        <Text accessibilityRole="header" style={{...body,fontFamily:fonts.semibold}}>Chat summary</Text>
+        <Text style={copy}>One summary carries over between sessions. As the chat grows, Otherme rewrites it using the previous summary and newer messages. Some details may drop out.</Text>
         {!expanded && <Text numberOfLines={3} style={body}>{summary.text}</Text>}
         <Pressable accessibilityRole="button" accessibilityLabel={disclosure} accessibilityState={{expanded}}
           onPress={()=>setExpanded(value=>!value)} style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',minHeight:48,gap:12,borderTopWidth:1,borderBottomWidth:1,borderColor:colors.border}}>
@@ -83,7 +84,7 @@ export function ConversationContinuityDetails({conversationId,colors}: {conversa
           </View>
         </View> : <Button label="Reset summary" secondary colors={colors} style={{alignSelf:'flex-start'}}
           disabled={status!=='online'} onPress={()=>{setFeedback('');setConfirming(true);}}/>}
-      </View> : <Text style={copy}>There’s no summary yet. Otherme can summarize earlier messages when a session gets long.</Text>}
+      </View> : <Text style={copy}>There’s no summary yet. Otherme can summarize earlier messages as this chat grows.</Text>}
       {!!feedback && <Text accessibilityLiveRegion="polite" style={copy}>{feedback}</Text>}
     </>}
     <Text style={copy}>Otherme does not keep long-term memories about this contact.</Text>

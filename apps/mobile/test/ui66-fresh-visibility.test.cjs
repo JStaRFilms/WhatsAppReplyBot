@@ -86,9 +86,9 @@ for(const transition of ['background','scope','navigate','replace','dialog','dia
  const f=await readyScreen();try{
   f.fireViewed();f.frame();assert.ok(f.reads.length);
   f.reads.shift()();const old=f.reads.splice(0);
-  if(transition==='dialog')nodes(f.render()).find(n=>n.type==='pause').props.onDialogVisibilityChange(true);
+  if(transition==='dialog')nodes(f.render().props.header).find(n=>n.type==='pause').props.onDialogVisibilityChange(true);
   else if(transition==='dialog-cycle'){
-   const change=nodes(f.render()).find(n=>n.type==='pause').props.onDialogVisibilityChange;change(true);change(false);
+   const change=nodes(f.render().props.header).find(n=>n.type==='pause').props.onDialogVisibilityChange;change(true);change(false);
   }else if(transition==='page-without-render'){const page=f.app.history.get();f.app.history.get=()=>({...page});}
   else if(transition==='offline'){f.app.status='offline';f.render();}
   else if(transition==='viewport-ref')label(f.render(),'Conversation history').props.ref.current=null;

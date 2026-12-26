@@ -53,3 +53,4 @@ apps/mobile/android-export/
 .vscode/
 .idea/
 *.swp
+apps/mobile/google-services.json

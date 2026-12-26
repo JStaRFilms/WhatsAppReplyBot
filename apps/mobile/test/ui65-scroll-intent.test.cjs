@@ -44,6 +44,17 @@ for(const hasNewer of [true,false])for(const order of ['before-restore','after-r
   }finally{f.close();}
 });
 
+test('remeasurement keeps previews mounted without marking stale rows viewed',()=>{
+  const f=fixture();try{
+    f.scrolled(4550);f.complete();
+    f.render().refreshRows();
+    assert.deepEqual([...f.render().previewIds],['source046','source049']);
+    assert.deepEqual([...f.render().visibleIds],[]);
+    f.complete();
+    assert.deepEqual([...f.render().visibleIds],['source046','source049']);
+  }finally{f.close();}
+});
+
 test('ui65 old loaded-window bottom is not actual-tail following, including drag end and editor close',()=>{
   const f=fixture();try{
     f.scrolled(4550);f.complete();assert.equal(f.render().atBottom,true);assert.equal(f.render().position.following,false);

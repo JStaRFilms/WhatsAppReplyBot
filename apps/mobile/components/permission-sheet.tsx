@@ -55,7 +55,16 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
         </> : <>
         {desktop ? <Text accessibilityRole="header" style={{fontFamily:fonts.semibold,fontSize:20,color:palette.text}}>Reply rules</Text>
           : <SecondaryHeader title={conversation.name} colors={palette} disabled={busy} onBack={proposal ? ()=>setProposal(null) : close}/>}
-        {desktop && <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>{conversation.name} · Current mode: {labels[conversation.mode ?? 'draft_only']}</Text>}
+        {!proposal && <View style={{gap:4}}>
+          <Text selectable style={{fontFamily:fonts.medium,fontSize:15,color:palette.text}}>
+            {desktop ? conversation.name : conversation.kind==='group' ? 'WhatsApp group' : 'WhatsApp contact'}
+            {conversation.kind==='direct' && /^\d+@s\.whatsapp\.net$/.test(conversation.id) ? ' · +'+conversation.id.split('@')[0] : ''}
+          </Text>
+          <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>
+            {conversation.excluded || conversation.kind!=='direct' ? 'AI off' : labels[conversation.mode ?? 'draft_only']}
+            {conversation.control==='manual' ? ' · Paused' : ''}
+          </Text>
+        </View>}
         {continuityAvailable && !proposal && <Button label="Conversation continuity" secondary colors={palette}
           style={{alignSelf:'flex-start'}} disabled={busy} onPress={()=>setContinuity(true)}/>}
         <ErrorNotice/>

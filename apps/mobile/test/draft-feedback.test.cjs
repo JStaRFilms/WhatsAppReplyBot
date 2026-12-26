@@ -34,11 +34,11 @@ function fixture(options={}){
       VoiceComposer:'voice',AttachmentPicker:'attachment',Avatar:'avatar',Page:'page',Button:'button',ChatBadge:'badge',MessageBubble:'bubble',DraftCard:'draft',PauseControls:'pause',PermissionSheet:'permissions',OutboxStatus:'outbox'}])),
   },{Map,requestAnimationFrame:fn=>{frames.push(fn);return frames.length;},clearTimeout:id=>timers.delete(id),setTimeout:(fn,delay)=>{const id=++timerSerial;timers.set(id,{fn,delay});return id;}});
   const render=()=>h.commit(component.default);
-  const request=()=>{const node=nodes(render()).find(node=>node.type==='pressable' && nodes(node).some(child=>child.type==='text' && ['Draft reply','Drafting…'].includes(child.props.children)));node.props.onPress();return render();};
+  const request=()=>{label(render().props.header,'Draft reply').props.onPress();return render();};
   return{h,app,response,reads,requests,locates,render,request,api,historyCalls,viewedIds,scrolling,fireFrames:()=>frames.splice(0).forEach(fn=>fn()),fireVisible:()=>{for(const [id,timer] of timers)if(timer.delay===600){timers.delete(id);timer.fn();}},background:()=>{foreground=false;return render();},context:value=>{cached=value;return render();},route:next=>{id=next;return render();}};
 }
 test('Drafting is immediate, typing/history/quote stay available; validated result and View do not wait for snapshot/history reads',async()=>{
-  const f=fixture();let tree=f.request();assert.match(copy(tree),/Drafting/);assert.equal(label(tree,'Message').props.editable,true);
+  const f=fixture();let tree=f.request();assert.equal(label(tree.props.header,'Draft reply').props.accessibilityState.busy,true);assert.equal(label(tree,'Message').props.editable,true);
   label(tree,'Message').props.onChangeText('New owner composition');nodes(tree).find(node=>node.type==='bubble').props.onQuote({id:'source',text:'Invented source'});
   f.response.resolve(draft());await settle();tree=f.render();assert.match(copy(tree),/Draft ready/);assert.equal(label(tree,'Message').props.value,'New owner composition');assert.ok(label(tree,'Remove quote'));
   assert.equal(nodes(tree).filter(node=>node.type==='spinner').length,0);assert.deepEqual(f.locates,[]);

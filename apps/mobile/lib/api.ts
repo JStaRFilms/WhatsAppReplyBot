@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { randomUUID } from './uuid';
-import { Conversation, Draft, Outbox, Message, ImageUpload, AudioUpload } from '@replybot/core/contracts';
+import { Conversation, Draft, Outbox, Message, ImageUpload, AudioUpload, TranscriptRetry } from '@replybot/core/contracts';
 import { ProfileScope, ProfileOperation, SessionDiscovery, MediaSource, DismissAllDraftsResult, MessageMutationResult, type MediaVariant } from '@replybot/core/api';
 export const PauseResult = z.object({ acknowledged: z.literal(true), conversation: Conversation });
 export const DecisionResult = z.object({ draft: Draft.nullable().optional(), outbox: Outbox.nullable().optional(), simulated: z.boolean().optional() });
@@ -116,7 +116,7 @@ export class ApiClient {
     if(init.signal?.aborted) abort.abort();
     const readOnly = init.method === undefined || init.method === 'GET';
     this.requests.set(abort,readOnly);
-    const timeout = setTimeout(()=>abort.abort(),expectedVersion ? 45000 : path === '/v1/snapshot' ? 20000 : 10000);
+    const timeout = setTimeout(()=>abort.abort(),path.endsWith('/transcript-retry') && init.method==='POST' ? 100000 : expectedVersion ? 45000 : path === '/v1/snapshot' ? 20000 : 10000);
     const interrupted = () => readOnly
       ? new ReadError('Could not refresh from the Otherme service. Showing cached data, if available.')
       : new UnconfirmedMutationError();
@@ -254,6 +254,12 @@ export class ApiClient {
   }
   async mediaSource(conversationId:string,messageId:string,variant:MediaVariant,signal?:AbortSignal):Promise<MediaSource> {
     return this.request('/v1/conversations/'+encodeURIComponent(conversationId)+'/media/'+encodeURIComponent(messageId)+'/source?variant='+variant,MediaSource,undefined,signal);
+  }
+  transcriptRetries(id:string) {
+    return this.request('/v1/conversations/'+encodeURIComponent(id)+'/transcript-retry',TranscriptRetry.array());
+  }
+  retryTranscript(id:string,retry:TranscriptRetry) {
+    return this.request('/v1/conversations/'+encodeURIComponent(id)+'/transcript-retry',z.object({completed:z.literal(true)}),{...retry,confirmCharge:true});
   }
   dismissAllDrafts(conversationId:string,requestId:string) {
     return this.request('/v1/conversations/'+encodeURIComponent(conversationId)+'/drafts/dismiss-all',DismissAllDraftsResult,{requestId});

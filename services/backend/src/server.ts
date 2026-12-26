@@ -4,7 +4,7 @@ import cors from '@fastify/cors';
 import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
-import { Action, OwnerAction, DomainError, Workflow, WRITING_STYLE_EXTRACTION_PROMPT, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
+import { Action, OwnerAction, DomainError, Workflow, WRITING_STYLE_EXTRACTION_PROMPT, TranscriptRetry, requiredContextMessageIds, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
 import { MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContinuityResetInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
 import { ProfileRegistry, bounded } from './profiles.ts';
 import { assistantTurn, attention } from './assistant.ts';
@@ -501,6 +501,48 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     const {id} = Id.parse(request.params);
     flow.conversation(id);
     return draftBudget(flow,options.store.historyGroup(accountId,id).memberIds,now(),accountBackgroundDraftLimit);
+  });
+  function retryContext(id:string) {
+    flow.assertFreshAction(id);
+    const c=flow.effectiveConversation(id);
+    const epoch=options.store.contextSourceEpoch(accountId,id,now());
+    const historyRevision=options.store.historyGroup(accountId,id).revision;
+    const guard=()=>{
+      const current=flow.effectiveConversation(id);
+      if(!options.remoteModel?.transcribe || !options.store.modelConsent(accountId) || !aiAccess(current,accountId)
+        || current.control==='manual' || !inPermittedHours(current,now()))throw new DomainError('ai_access_denied',403);
+      if(flow.groupUnknown(id))throw new DomainError('delivery_unknown');
+      if(current.workflowVersion!==c.workflowVersion || current.policyVersion!==c.policyVersion
+        || options.store.contextSourceEpoch(accountId,id,now())!==epoch
+        || options.store.historyGroup(accountId,id).revision!==historyRevision)throw new DomainError('stale_workflow');
+    };
+    guard();
+    const {messages}=flow.context(id,new Map(),{measureOnly:true});
+    const required=requiredContextMessageIds(messages);
+    return {guard,workflowVersion:c.workflowVersion,notes:messages.filter(m=>required.has(m.id) && m.direction==='inbound' && readableAudio(m,now()))};
+  }
+  app.get('/v1/conversations/:id/transcript-retry',async request=>{
+    const {id}=Id.parse(request.params);
+    const {notes,workflowVersion}=retryContext(id);
+    return notes.flatMap(note=>{
+      try{
+        const candidate=audio.retryCandidate(note);
+        return candidate ? [{messageId:note.id,attemptId:candidate.attemptId,workflowVersion}] : [];
+      }catch(error){
+        if(error instanceof DomainError && error.code==='media_unavailable')return [];
+        throw error;
+      }
+    });
+  });
+  app.post('/v1/conversations/:id/transcript-retry',async request=>{
+    const {id}=Id.parse(request.params);
+    const body=Request.extend({...TranscriptRetry.shape,confirmCharge:z.literal(true)}).strict().parse(request.body);
+    const {notes,guard,workflowVersion}=retryContext(id);
+    const note=notes.find(m=>m.id===body.messageId);
+    const remote=options.remoteModel;
+    if(!note || !remote?.transcribe || workflowVersion!==body.workflowVersion)throw new DomainError('audio_attempt_unavailable',409);
+    await audio.transcript(note,{transcribe:remote.transcribe,...(remote.asrProvenance ? {asrProvenance:remote.asrProvenance} : {})},guard,body.attemptId);
+    return {completed:true};
   });
   app.post('/v1/conversations/:id/draft', async request => {
     const { id } = Id.parse(request.params); const body = Request.strict().parse(request.body);

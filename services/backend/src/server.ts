@@ -505,6 +505,12 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     const {requestId,expected,...limits}=Request.loose().parse(request.body);
     return options.store.saveAiLimits(accountId,requestId,limits,expected);
   });
+  app.get('/v1/conversations/:id/insights', async (request,reply) => {
+    const {id}=Id.parse(request.params);
+    flow.conversation(id);
+    reply.header('Cache-Control','no-store');
+    return options.store.contactInsights(accountId,id,now());
+  });
   app.get('/v1/ai-usage/periods', async () => options.store.aiUsagePeriods(accountId,now()));
   app.get('/v1/conversations/:id/ai-usage/periods', async request => {
     const {id}=Id.parse(request.params);

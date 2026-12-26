@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Snapshot, Message, Proposal } from './contracts.ts';
+import { Snapshot, Message, Proposal, OutgoingReceipt } from './contracts.ts';
 export const ProfileScope = z.object({
   profileId: z.string().min(1), accountId: z.string().min(1), revision: z.number().int().nonnegative(),
 }).strict();
@@ -98,6 +98,19 @@ export const ContactNamesImportInput = ReleaseRequest.extend({ entries: z.array(
 export type ContactNamesImportInput = z.infer<typeof ContactNamesImportInput>;
 export const ContactNamesImportResult = z.object({ settings: ContactNameSettings }).strict();
 export type ContactNamesImportResult = z.infer<typeof ContactNamesImportResult>;
+const count = z.number().int().nonnegative();
+const MessageCounts = z.object({
+  total:count, byDirection:z.record(Message.shape.direction,count), byAuthorship:z.record(Message.shape.authorship,count),
+}).strict();
+export const ContactInsights = z.object({
+  asOf:z.number(), coverage:z.enum(['recorded','partial']),
+  today:MessageCounts, month:MessageCounts, recorded:MessageCounts,
+  recent:z.array(Message.pick({occurredAt:true,direction:true,authorship:true}).extend({
+    receipt:OutgoingReceipt.shape.level.nullable(),
+  }).strict()).max(20),
+}).strict();
+export type ContactInsights = z.infer<typeof ContactInsights>;
+
 export const HistoryGroup = z.object({
   id: z.string(), memberIds: z.array(z.string()), revision: Revision, sourceEpoch: Revision,
   lastMessageId: z.string().nullable(), aiBlocked: z.boolean(),

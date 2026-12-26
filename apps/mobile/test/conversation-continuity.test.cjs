@@ -15,7 +15,7 @@ test('chat reply rules open continuity as a detail on mobile and desktop only wh
     const focus=[];
     const {PermissionSheet}=load('components/permission-sheet.tsx',{react:h.react,'react-native':native,
       '@replybot/core/contracts':contracts,'../lib/app-state':{useApp:()=>({palette:{},status:'online'})},
-      '../lib/theme':{fonts:{}},'./ui':ui,'./date-time-field':{DateTimeField:'date'},'./ai-usage':{AiUsage:'usage'},'./contact-insights':{ContactInsightsDetails:'insights'},'./writing-guidance':{WritingGuidanceDetails:'guidance'},'./contact-memory':{ContactMemoryDetails:'memory'},'./conversation-continuity':{ConversationContinuityDetails:'continuity'}},
+      '../lib/theme':{fonts:{}},'./ui':ui,'./date-time-field':{DateTimeField:'date'},'./ai-usage':{AiUsage:'usage'},'./delegation-activity':{DelegationActivityDetails:'delegation'},'./contact-insights':{ContactInsightsDetails:'insights'},'./writing-guidance':{WritingGuidanceDetails:'guidance'},'./contact-memory':{ContactMemoryDetails:'memory'},'./conversation-continuity':{ConversationContinuityDetails:'continuity'}},
       {requestAnimationFrame:fn=>fn(),cancelAnimationFrame(){}});
     let continuityAvailable=false,guidanceAvailable=false,memory;
     const render=()=>h.commit(()=>{
@@ -37,6 +37,21 @@ test('chat reply rules open continuity as a detail on mobile and desktop only wh
     insights.props.onRequestClose();
     assert.equal(label(render(),'Custom reply limit').props.value,'17');
     assert.deepEqual(focus,['Contact insights','Insights']);
+    const activity='Delegation activity';
+    assert.equal(button(render(),activity).props.style.minHeight,44);
+    for(const escape of [true,false]){
+      button(render(),activity).props.onPress();
+      const page=render();
+      assert.equal(nodes(page).find(n=>n.type==='delegation').props.conversation,conversation);
+      assert.equal(nodes(page).some(n=>n.props?.label==='Save'),false);
+      if(escape)page.props.onRequestClose();
+      else nodes(page).find(n=>n.type==='secondary-header').props.onBack();
+      assert.equal(label(render(),'Custom reply limit').props.value,'17');
+      assert.deepEqual(focus.slice(-2),[activity,activity]);
+    }
+    conversation.kind='group';
+    assert.equal(nodes(render()).some(n=>n.props?.label===activity),false);
+    conversation.kind='direct';
     assert.equal(nodes(render()).some(n=>n.props?.label==='Writing guidance'),false);
     guidanceAvailable=true;button(render(),'Writing guidance').props.onPress();
     const guidance=render();

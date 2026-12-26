@@ -64,7 +64,7 @@ export function ContactInsightsDetails({conversation,colors,desktop,focusHeading
     {counts.total===0 ? <Text style={body}>{partial ? 'Partial coverage. There is not enough history to count messages for this period.' : 'No messages recorded for this period.'}</Text> : <>
       {partial && <Text style={body}>Partial coverage. All counts are minimums. Recent activity may be incomplete.</Text>}
       <View style={{gap:10}}>
-        {countRow('Recorded messages',counts.total)}
+        {countRow(period==='recorded' ? 'Recorded messages' : period==='today' ? 'Messages today' : 'Messages this month',counts.total)}
         {countRow('Incoming',counts.byDirection.inbound)}
         {countRow('Outgoing',counts.byDirection.outbound)}
       </View>

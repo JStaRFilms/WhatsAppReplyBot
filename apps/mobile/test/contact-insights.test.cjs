@@ -40,10 +40,10 @@ test('scoped GET defaults to Recorded and filters activity and paired counts at 
   assert.equal(copy(render()),'Loading insights…');assert.equal(calls[0].path,'/v1/conversations/chat%2F1/insights');assert.equal(calls[0].payload,undefined);
   calls[0].resolve(data);await settle();
   assert.equal(button(render(),'Recorded').selected,true);
-  for(const [name,total] of [['Recorded',6],['This month',2],['Today',1]]){
+  for(const [name,total,totalLabel] of [['Recorded',6,'Recorded messages'],['This month',2,'Messages this month'],['Today',1,'Messages today']]){
     button(render(),name).onPress();const tree=render();
     assert.equal(button(tree,name).selected,true);assert.match(copy(tree),/Partial coverage.*Otherme may not have received/);
-    for(const key of ['Recorded messages','Outgoing','AI drafts you edited'])assert.equal(label(tree,key+': at least '+total).props.accessible,true);
+    for(const key of [totalLabel,'Outgoing','AI drafts you edited'])assert.equal(label(tree,key+': at least '+total).props.accessible,true);
     assert.equal(label(tree,'Incoming: at least 0').props.role,'group');assert.equal(copy(tree).match(/AI draft you edited/g).length,Math.min(5,total));
     assert.match(copy(tree),/12 Jun, 00:00 UTC/);
   }

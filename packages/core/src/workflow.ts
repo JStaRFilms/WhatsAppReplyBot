@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { setTimeout as wait } from 'node:timers/promises';
 import { Action, Component, Conversation, DomainError, Draft, Grant, Message, Outbox, Proposal, Snapshot, OwnerAction, ImageUpload, AudioUpload, ReactionObservation, actionUnits, normalizeGeneratedAction, type NameSource } from './contracts.ts';
-import { aiAccess, inPermittedHours } from './policy.ts';
+import { aiAccess, automaticDecision, inPermittedHours } from './policy.ts';
 import { buildContext, CONTEXT_INPUT_BUDGET } from './context.ts';
 import { partialMessage, automaticTrigger } from './history.ts';
 import { held, OWNER_COOLDOWN, pauseState } from './pause.ts';
@@ -540,7 +540,7 @@ export class Workflow {
       if (rawPayload !== undefined) this.store.saveWaMessage(this.accountId,message.conversationId,message.transportId,rawPayload);
       if (message.source === 'live' && automaticTrigger(message) && !message.editedAt
         && (message.direction === 'inbound' && message.authorship === 'contact_written' || verifiedOwner && message.direction === 'outbound'))
-        this.store.noteLiveHumanActivity(this.accountId,message.conversationId,this.clock());
+        this.store.noteLiveHumanActivity(this.accountId,message.conversationId,this.clock(),message.id);
       if (!partialMessage(message) && (message.direction === 'inbound' || verifiedOwner)) this.store.saveConversation({ ...c,
         lastHumanActivityAt: Math.max(c.lastHumanActivityAt, message.occurredAt) });
       return true;
@@ -623,6 +623,15 @@ export class Workflow {
   viewedMessages(conversationId: string, messageIds: string[], requestId: string): {viewed:true} {
     return this.request(requestId,{operation:'viewed-messages',conversationId,messageIds},z.object({viewed:z.literal(true)}),() => {
       this.conversation(conversationId); this.store.markViewedMessages(this.accountId,conversationId,messageIds); return {viewed:true};
+    });
+  }
+  assessMemoryProposals(id:string) {
+    if (this.suspended) return;
+    const now = this.clock();
+    return this.store.memory.assessProposals(this.accountId,id,now,() => {
+      const chats = this.effectiveConversations(undefined,undefined,now);
+      const chat = chats.find(c => c.id === id);
+      return !!chat && automaticDecision(chat,chats,this.accountId,now,'live',undefined) !== 'none';
     });
   }
   contactMemories(conversationId:string): ContactMemoriesWithReplyConsent {
@@ -1075,7 +1084,7 @@ export class Workflow {
                 statusReply: false, statusContext: null, media: !deleted && audio ? {kind:'audio',access:'available',fixture:null,description:'Owner voice note',viewOnce:false,expiresAt:null,mime:audio.mime,duration:audio.duration} : !deleted && upload ? {kind:'image',access:'available',fixture:null,
                   description:'Owner image',viewOnce:false,expiresAt:null,mime:upload.mime,width:upload.width,height:upload.height} : null, reaction: null });
               if (!deleted && outbox.authoredAs === 'owner_written')
-                this.store.noteLiveHumanActivity(this.accountId,outbox.conversationId,acceptedAt);
+                this.store.noteLiveHumanActivity(this.accountId,outbox.conversationId,acceptedAt,outbox.origin === 'owner_manual' ? messageId : undefined);
             } else if (component.reaction) {
               const target = this.store.historySource(this.accountId,outbox.conversationId,component.reaction.targetMessageId,this.clock())?.message;
               const currentReaction=target?.observedReactions?.filter(r=>r.actor==='owner' || r.actor==='assistant').at(-1);

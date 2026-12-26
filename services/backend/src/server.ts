@@ -359,10 +359,15 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     ...(z.object({extractionPrompt:z.literal('1')}).safeParse(request.query).success ? {extractionPrompt:WRITING_STYLE_EXTRACTION_PROMPT} : {})}));
   app.post('/v1/owner-instructions', {bodyLimit:80*1024}, async request => flow.setOwnerInstructions(OwnerInstructionsInput.parse(request.body)));
   app.get('/v1/conversations/:id/continuity', async request => flow.continuity(Id.parse(request.params).id));
+  // Installed clients validate the original response with a strict schema.
+  const memoryResponse = (query:unknown, collection:ReturnType<Workflow['contactMemories']>) => {
+    const {replyConsent,...legacy} = collection;
+    return z.object({replyConsent:z.literal('1')}).safeParse(query).success ? collection : legacy;
+  };
   app.get('/v1/conversations/:id/memories', async request =>
-    flow.contactMemories(Id.parse(request.params).id));
+    memoryResponse(request.query,flow.contactMemories(Id.parse(request.params).id)));
   app.post('/v1/conversations/:id/memories', async request =>
-    flow.changeContactMemory(Id.parse(request.params).id,ContactMemoryInput.parse(request.body)));
+    memoryResponse(request.query,flow.changeContactMemory(Id.parse(request.params).id,ContactMemoryInput.parse(request.body))));
   app.post('/v1/conversations/:id/continuity/reset', async request =>
     flow.resetContinuity(Id.parse(request.params).id,ContinuityResetInput.parse(request.body).requestId));
   app.get('/v1/contact-names', async () => options.store.contactNameSettings(accountId));

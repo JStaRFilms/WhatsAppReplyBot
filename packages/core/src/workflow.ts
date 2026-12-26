@@ -7,7 +7,7 @@ import { buildContext, CONTEXT_INPUT_BUDGET } from './context.ts';
 import { partialMessage, automaticTrigger } from './history.ts';
 import { held, OWNER_COOLDOWN, pauseState } from './pause.ts';
 import { SqliteStore, type ContextInputs, type HistoryRead } from './store.ts';
-import { ContactMemoryInput, type ContactMemories, OwnerInstructions, OwnerInstructionsInput, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult, DismissAllDraftsResult, DismissStaleDraftsInput, EditMessageInput, MessageMutationResult, ConversationContinuity } from './api.ts';
+import { ContactMemoryInput, type ContactMemoriesWithReplyConsent, OwnerInstructions, OwnerInstructionsInput, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult, DismissAllDraftsResult, DismissStaleDraftsInput, EditMessageInput, MessageMutationResult, ConversationContinuity } from './api.ts';
 
 export type MessageMutation = { kind: 'edit'; text: string } | { kind: 'delete' };
 const reactionClockSkewMs = 2 * 60 * 1000;
@@ -625,15 +625,19 @@ export class Workflow {
       this.conversation(conversationId); this.store.markViewedMessages(this.accountId,conversationId,messageIds); return {viewed:true};
     });
   }
-  contactMemories(conversationId:string): ContactMemories {
+  contactMemories(conversationId:string): ContactMemoriesWithReplyConsent {
     if (this.suspended) throw new DomainError('profile_transition_in_progress');
     return this.store.memory.inspect(this.accountId,conversationId,this.clock());
   }
-  changeContactMemory(conversationId:string,raw:ContactMemoryInput): ContactMemories {
+  changeContactMemory(conversationId:string,raw:ContactMemoryInput): ContactMemoriesWithReplyConsent {
     const input = ContactMemoryInput.parse(raw);
     // Cache only a revision. A retry must never return erased text or bypass current consent.
     this.request(input.requestId,{operation:'contact-memory',conversationId,input},z.object({revision:z.number()}),
-      () => this.store.memory.change(this.accountId,conversationId,input,this.clock()));
+      () => {
+        const result = this.store.memory.change(this.accountId,conversationId,input,this.clock());
+        if (result.invalidate) this.invalidate(this.conversation(conversationId),false,true);
+        return result;
+      });
     return this.contactMemories(conversationId);
   }
   continuity(conversationId:string): ConversationContinuity {
@@ -677,13 +681,14 @@ export class Workflow {
     }
   }
   createDraft(conversationId: string, proposed: Action, expectedVersion: number, requestId: string, audioSourceIds:string[] = [],
-    options?: {replaceReview:true;triggerMessageId?:string}): Draft {
+    options?: {replaceReview:true;triggerMessageId?:string;memoryRevision?:number}): Draft {
     const action = normalizeGeneratedAction(proposed);
     return this.request(requestId, { operation: 'draft', conversationId, action, expectedVersion, ...(audioSourceIds.length ? {audioSourceIds} : {}), ...options }, Draft, () => {
       let c = this.conversation(conversationId);
       const effective = this.effectiveConversation(c.id);
       if (!aiAccess(effective, this.accountId) || effective.control === 'manual' || !inPermittedHours(effective,this.clock())) throw new DomainError('ai_access_denied', 403);
-      if (c.workflowVersion !== expectedVersion) throw new DomainError('stale_workflow');
+      if (c.workflowVersion !== expectedVersion || options?.memoryRevision !== undefined
+        && this.store.memory.replyRevision(this.accountId,c.id,this.clock()) !== options.memoryRevision) throw new DomainError('stale_workflow');
       this.targets(c, action);this.checkAudioSources(c,audioSourceIds);
       const source = options?.triggerMessageId && this.store.historySource(this.accountId,c.id,options.triggerMessageId,this.clock());
       const trigger = options?.triggerMessageId ? (source && source.state === 'available' ? source.message : undefined)
@@ -693,7 +698,8 @@ export class Workflow {
       const replaced = options?.replaceReview ? this.store.reviewDrafts(this.accountId,group.memberIds) : [];
       if (action.kind === 'handover') c = this.takeOver(c,true);
       const draft = Draft.parse({ id: randomUUID(), accountId: this.accountId, conversationId, triggerMessageId: trigger.id,
-        workflowVersion: c.workflowVersion, policyVersion: c.policyVersion, sourceEpoch:group.sourceEpoch, revision: 1, action, ...(audioSourceIds.length ? {audioSourceIds} : {}),
+        workflowVersion: c.workflowVersion, policyVersion: c.policyVersion, sourceEpoch:group.sourceEpoch,
+        ...(options?.memoryRevision !== undefined ? {memoryRevision:options.memoryRevision} : {}), revision: 1, action, ...(audioSourceIds.length ? {audioSourceIds} : {}),
         state: action.kind === 'handover' ? 'needs_owner' : action.kind === 'silence' ? 'dismissed' : 'pending',
         createdAt: this.clock(), handoverAt: action.kind === 'handover' ? this.clock() : null, edited: false,
         ...(options?.replaceReview && action.kind !== 'handover' && action.kind !== 'silence' ? {reviewHold:true} : {}) });
@@ -942,7 +948,8 @@ export class Workflow {
       const stale = draft.state === 'stale' || draft.state === 'pending'
         && (draft.workflowVersion !== c.workflowVersion || draft.policyVersion !== c.policyVersion
           || draft.sourceEpoch !== undefined && draft.sourceEpoch !== this.store.contextSourceEpoch(this.accountId,c.id,this.clock()));
-      if (!stale || draft.revision !== revision) throw new DomainError('stale_draft');
+      if (!stale || draft.revision !== revision || draft.memoryRevision !== undefined
+        && this.store.memory.replyRevision(this.accountId,c.id,this.clock()) !== draft.memoryRevision) throw new DomainError('stale_draft');
       const outbox = this.queue(this.takeOver(c), draft.action, requestId, 'owner_manual', draft.edited ? 'owner_edited_assistant' : 'assistant_written', null);
       this.store.saveDraft({ ...draft, state: 'approved' }); return outbox;
     });

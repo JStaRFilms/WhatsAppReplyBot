@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Draft, DomainError, aiAccess, CONTEXT_COMPACTION_THRESHOLD, inPermittedHours, requiredContextMessageIds, type AudioTranscript, type Action, type ModelContext, type Workflow } from '@replybot/core';
+import { Draft, DomainError, addReplyMemories, aiAccess, CONTEXT_COMPACTION_THRESHOLD, inPermittedHours, requiredContextMessageIds, type AudioTranscript, type Action, type ModelContext, type Workflow } from '@replybot/core';
 import { ConversationSummary, type DraftBudget } from '@replybot/core/api';
 import { demoReply } from './demo-model.ts';
 import type { VisualFrame } from './media.ts';
@@ -127,10 +127,15 @@ export function draftGenerator(flow:Workflow,remote?:RemoteModel,media?:{visuals
           const visuals=remote && media ? await media.visuals(prepared) : [];
           guard();
           for(const message of prepared.messages)if(message.audioTranscript)audio?.check(message);
+          const background=remote && store.memory.forReply(accountId,groupId,now());
+          if (background) {
+            addReplyMemories(prepared,background.memories);
+            guard();
+          }
           const action=remote ? await remote.generate(prepared,visuals,conversationId) : demoReply(prepared);
           guard();
           return flow.createDraft(conversationId,action,c.workflowVersion,requestId+'-result',
-            prepared.messages.filter(m=>m.audioTranscript).map(m=>m.id),draftOptions);
+            prepared.messages.filter(m=>m.audioTranscript).map(m=>m.id),background && prepared.memories.length ? {...draftOptions,memoryRevision:background.revision} : draftOptions);
         })().finally(()=>generations.delete(key));
         generations.set(key,{autoReply,result:job});
       }

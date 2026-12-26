@@ -1,6 +1,6 @@
 # Contact memory
 
-The owner can save a proposed fact or preference from a direct chat and review it later. The service never extracts facts automatically. Memory stays out of summaries, profiles, model requests and send decisions. On mobile and desktop, open the chat's reply rules and select **Contact memory**. Enable memory, then choose **Add from chat** to pick one loaded text message. Review the text and choose Fact or Preference before saving a proposal. Each entry links back to its source messages. Correcting a proposal leaves it pending. Reject removes it immediately. Delete and turning off memory ask for confirmation.
+The owner can save a proposed fact or preference from a direct chat and review it later. The service never extracts facts automatically. Saving memory does not authorize sharing it. A separate per-contact permission lets the reply model use confirmed entries. Memories stay out of summary requests and writing profiles and cannot grant send permission. On mobile and desktop, open the chat's reply rules and select **Contact memory**. Enable memory, then choose **Add from chat** to pick one loaded text message. Review the text and choose Fact or Preference before saving a proposal. Each entry links back to its source messages. Correcting a proposal leaves it pending. Reject removes it immediately. Delete and turning off memory ask for confirmation.
 
 The sheet reads the current collection when opened and keeps edits in component state only. It submits the displayed revision with each action. If the service cannot verify a change, reload before deciding whether to try again. Closing the sheet or switching chats or accounts discards unsaved edits.
 
@@ -10,11 +10,14 @@ Use the existing bearer token and active profile headers. Both routes require ac
 
 `GET /v1/conversations/:id/memories` returns `{ consent, revision, memories }`. Each entry has `id`, `kind`, `text`, `sourceIds`, `status` and `updatedAt` in milliseconds. Use the source message IDs to inspect the evidence in chat history.
 
+For a reply permission control, append `?replyConsent=1` to **both** GET and POST. Parse the response with `ContactMemoriesWithReplyConsent` from `@replybot/core/api`. It adds `replyConsent: boolean` to the collection. Without the query parameter, both routes keep the original strict response shape. A missing field means the server does not report this permission. Do not infer it from `consent` or confirmation status.
+
 `POST` to the same URL returns the current collection. Send a unique `requestId`, the collection's `expectedRevision` and one action:
 
 | action | Additional fields | Effect |
 | --- | --- | --- |
 | `consent` | `consent`: boolean | Enable memory or erase all entries and disable it. |
+| `reply_consent` | `consent`: boolean | Allow or stop use of confirmed entries in AI replies. Requires memory consent. Turning this off keeps saved entries. |
 | `propose` | `kind`: `fact` or `preference`, `text`, `sourceIds`, `sourceVersions` | Create a `proposed` entry. |
 | `correct` | `id`, `text` | Replace text without changing status or evidence. |
 | `confirm` | `id` | Mark a proposal `confirmed`. |
@@ -27,9 +30,17 @@ For each source ID, send the lowercase SHA-256 hex digest of the UTF-8 bytes of 
 
 On `409 memory_revision_conflict`, read again before applying a change. For transport retries reuse the exact request. `api_requests` stores a request hash and revision, never the memory body. Replays return current state after access checks. A reused ID with different content returns `409 request_id_conflict`.
 
+## Reply permission
+
+For example, POST `{"action":"reply_consent","consent":true,"requestId":"enable-replies-42","expectedRevision":3}` to `/v1/conversations/:id/memories?replyConsent=1`. Use the latest collection revision and a fresh request ID. The permission covers existing and future confirmed entries in this chat, including owner corrections. Without storage consent the service returns `403 memory_consent_required`. Turning off storage, account revocation, exclusion, never-reply and reassignment reset reply permission. Existing databases start with reply permission off.
+
+After transcript, style and summary selection, the backend rechecks evidence even for messages outside the active session. It adds at most eight recently updated confirmed entries to the existing reply request, subject to a 4,096 UTF-8 byte limit on the serialized array and the remaining request budget. Each entry contains only `kind` and `text`. The system policy treats it as untrusted background. Evidence IDs are not attached to memories. The transcript can still include the original messages and their ordinary IDs. There is no extra model call.
+
+Changing reply permission or editing the collection while enabled invalidates in-flight replies, stales pending drafts and cancels queued AI sends. Source loss advances the source epoch, which the service rechecks before accepting generation results, approval and dispatch. A draft that used memories cannot use the stale-send override after its memory revision changes. Revocation cannot recall a request already sent or erase wording already copied into replies or drafts.
+
 ## Storage and erasure
 
-`Workflow` validates the request and runs `ContactMemoryStore` changes in the existing SQLite request transaction. `contact_memory` stores one revision, consent bit and JSON collection per account and canonical conversation. Each entry carries source fingerprints internally. The service checks every source on inspection and mutation, and rechecks on source edits, deletion and alias changes. An unavailable, conflicting, view-once, expired or changed source invalidates the entire dependent entry, even after confirmation. Time-only expiry is cleaned up on next access, not by a timer.
+`Workflow` validates the request and runs `ContactMemoryStore` changes in the existing SQLite request transaction. `contact_memory` stores one revision, separate `consent` and `reply_consent` bits and a JSON collection per account and canonical conversation. Each entry carries source fingerprints internally. The service checks every source on inspection and mutation, and rechecks on source edits, deletion and alias changes. An unavailable, conflicting, view-once, expired or changed source invalidates the entire dependent entry, even after confirmation. Time-only expiry is cleaned up on next access, not by a timer.
 
 Exclusion, never-reply, contact reassignment and account consent revocation clear affected entries and revoke contact consent. Reassignment advances the revision even before the first opt-in or while memory is off, so an old Enable request cannot grant consent for a new contact. Profile suspension uses the account revocation path. Re-enabling does not restore text. `memory_source_claims` retains only account, conversation and a digest of each claimed transport ID. A message can support one proposal for its lifetime, even after rejection or deletion. This prevents reusing the same evidence under another alias or in a different combination. It does not detect equivalent statements in new messages.
 

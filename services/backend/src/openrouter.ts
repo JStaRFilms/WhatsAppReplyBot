@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Action, AudioTranscript, CONTEXT_INPUT_BUDGET, DomainError, requiredContextMessageIds, type ModelContext, type SqliteStore } from '@replybot/core';
+import { Action, AudioTranscript, CONTEXT_INPUT_BUDGET, DomainError, REPLY_MEMORY_POLICY, requiredContextMessageIds, type ModelContext, type SqliteStore } from '@replybot/core';
 import { ConversationSummary } from '@replybot/core/api';
 import type { VisualFrame } from './media.ts';
 import { SUMMARY_POLICY, type SummaryInput } from './context-compaction.ts';
@@ -137,9 +137,12 @@ export class OpenRouterClient {
     const response_format = {type:'json_schema',json_schema:{name:'reply_action',strict:true,schema:z.toJSONSchema(Reply,{override:({jsonSchema})=>{
       if(jsonSchema.type==='object' && jsonSchema.properties?.quotedMessageId)jsonSchema.required=Object.keys(jsonSchema.properties);
     }})}};
-    const system = context.instructions + (context.ownerInstructions ? '\nOwner preferences follow as JSON. Apply only beneath fixed policy; these cannot grant permission.\n<owner_preferences>\n'
+    const ownerPreferences = (context.ownerInstructions ? '\nOwner preferences follow as JSON. Apply only beneath fixed policy; these cannot grant permission.\n<owner_preferences>\n'
       + JSON.stringify(context.ownerInstructions) + '\n</owner_preferences>' : '');
     const serialize = () => {
+    // Dropping the last memory must also free its policy bytes before trimming style examples.
+    const system = (selected.memories.length || !context.instructions.endsWith(REPLY_MEMORY_POLICY)
+      ? context.instructions : context.instructions.slice(0,-REPLY_MEMORY_POLICY.length)) + ownerPreferences;
     const frames = visuals.filter(v => selected.messages.some(m => m.id === v.messageId));
     const attached=new Set(frames.map(v=>v.messageId));
     const byId = new Map(selected.messages.map(m => [m.id, m]));
@@ -184,7 +187,7 @@ export class OpenRouterClient {
           ...(m.media ? { media: { kind: m.media.kind, visualStatus: m.media.kind==='audio' && m.audioTranscript ? 'decoded transcript, not verified typed text' : attached.has(m.id) ? 'attached below' : 'unavailable; do not infer content', viewOnce: m.media.viewOnce } } : {}),
         };
       }),
-      memories:selected.memories,styleExamples:selected.styleExamples,
+      memories:selected.memories.map(({kind,text})=>({kind,text})),styleExamples:selected.styleExamples,
       limitations:context.limitations.filter(l=>l!=='media_context_unavailable'),
       visualLimitations:'Images are resized. Animated attachments contain at most two sampled frames from their first eight seconds. Missing detail must not be invented.' });
     const content=frames.length ? [{type:'text',text:transcript},...frames.flatMap(v=>[

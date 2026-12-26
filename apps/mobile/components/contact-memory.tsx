@@ -6,11 +6,13 @@ import { ContactMemoriesWithReplyConsent, ContactMemory, ContactMemoryInput } fr
 import type { Message } from '@replybot/core/contracts';
 import { useApp } from '../lib/app-state';
 import { fonts, type Palette } from '../lib/theme';
+import { UnconfirmedMutationError } from '../lib/api';
 import { randomUUID } from '../lib/uuid';
 import { Button } from './ui';
 
-// Each session owns a distinct client. Keep only a settlement signal across sheet mounts.
-const pendingPermissions=new WeakMap<ReturnType<typeof useApp>['client'],Map<string,Promise<void>>>();
+// A timeout can precede a server commit. Keep its revision fence across sheet mounts.
+type PermissionWrites=Map<string,Promise<number | undefined>>;
+const pendingPermissions=new WeakMap<ReturnType<typeof useApp>['client'],PermissionWrites>();
 
 export type MemoryChat = { messages: Message[]; onLocate: (id:string)=>void };
 type Editor = {action:'correct'|'delete'; id:string} | {action:'propose'; source:Message} | {action:'erase'|'choose'|'allowReplies'};
@@ -42,12 +44,19 @@ export function ContactMemoryDetails({conversationId,colors,messages,onLocate}:M
     const controller=new AbortController();read.current=controller;
     setEditor(null);setText('');setError('');setBusy(false);setData(null);
     const load=async()=>{
-      const pending=pendingPermissions.get(client)?.get(path);
-      if(pending)await pending;
+      const writes=pendingPermissions.get(client);
+      const pending=writes?.get(path);
+      const unconfirmed=pending ? await pending : undefined;
       if(controller.signal.aborted)return;
       try{
         const result=await client.request(path,ContactMemoriesWithReplyConsent,undefined,controller.signal);
-        if(!controller.signal.aborted){current.current=result;setData(result);}
+        if(controller.signal.aborted)return;
+        if(unconfirmed!==undefined && result.revision<=unconfirmed){
+          setError('Could not verify the reply permission change. Reload memory to check again.');
+          return;
+        }
+        if(pending && writes?.get(path)===pending)writes.delete(path);
+        current.current=result;setData(result);
       }catch{
         if(!controller.signal.aborted)setError('Could not load memory. Check your connection and whether the service supports memory.');
       }
@@ -82,11 +91,14 @@ export function ContactMemoryDetails({conversationId,colors,messages,onLocate}:M
         }:action==='correct'?{id,text:text.trim()}:{id})});
       const write=mutate(path,ContactMemoriesWithReplyConsent,request);
       if(action==='reply_consent'){
-        const pending=pendingPermissions.get(client) ?? new Map<string,Promise<void>>();
-        pendingPermissions.set(client,pending);
-        const clear=()=>{if(pending.get(path)===settled)pending.delete(path);};
-        const settled=write.then(clear,clear);
-        pending.set(path,settled);
+        const writes:PermissionWrites=pendingPermissions.get(client) ?? new Map();
+        pendingPermissions.set(client,writes);
+        const revision=data.revision;
+        const settled=write.then(()=>undefined,error=>error instanceof UnconfirmedMutationError ? revision : undefined);
+        writes.set(path,settled);
+        void settled.then(unconfirmed=>{
+          if(unconfirmed===undefined && writes.get(path)===settled)writes.delete(path);
+        });
       }
       const result=await write;
       if(read.current!==controller || controller?.signal.aborted)return;

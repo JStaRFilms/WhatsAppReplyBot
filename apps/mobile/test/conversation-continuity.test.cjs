@@ -14,10 +14,11 @@ test('chat reply rules open continuity as a detail on mobile and desktop only wh
     const h=lifecycleHooks(),conversation=snapshot(scope()).conversations[0];
     const {PermissionSheet}=load('components/permission-sheet.tsx',{react:h.react,'react-native':native,
       '@replybot/core/contracts':contracts,'../lib/app-state':{useApp:()=>({palette:{},status:'online'})},
-      '../lib/theme':{fonts:{}},'./ui':ui,'./date-time-field':{DateTimeField:'date'},'./conversation-continuity':{ConversationContinuityDetails:'continuity'}});
+      '../lib/theme':{fonts:{}},'./ui':ui,'./date-time-field':{DateTimeField:'date'},'./ai-usage':{AiUsage:'usage'},'./conversation-continuity':{ConversationContinuityDetails:'continuity'}});
     let continuityAvailable=false;
     const render=()=>h.commit(()=>PermissionSheet({conversation,visible:true,desktop,continuityAvailable,onClose:()=>assert.fail('Back should return to reply rules')}));
     assert.equal(nodes(render()).some(n=>n.props?.label==='Conversation continuity'),false);
+    assert.equal(nodes(render()).find(n=>n.type==='usage').props.conversationId,conversation.id);
     continuityAvailable=true;button(render(),'Conversation continuity').props.onPress();const detail=render();
     assert.equal(nodes(detail).find(n=>n.type==='continuity').props.conversationId,conversation.id);
     assert.equal(nodes(detail).some(n=>['Done','Save'].includes(n.props?.label)),false);

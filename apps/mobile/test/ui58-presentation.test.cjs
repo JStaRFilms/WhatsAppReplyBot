@@ -123,7 +123,7 @@ function settingsFixture(snapshot,{wide=false,settings}={}) {
   const component=load('app/(tabs)/settings.tsx',{react:h.react,'react-native':{Modal:'modal',View:'view',Text:'text',TextInput:'input'},zod:require('zod'),
     'expo-router':{useLocalSearchParams:()=>({settings})},'../../lib/responsive':{useWideLayout:()=>wide},
     '../../lib/app-state':{useApp:()=>app},'../../lib/theme':{fonts:{}},'../../components/ui':{Page:'page',Button:'button',SecondaryHeader:'secondary-header'},
-    '../../components/profile-controls':{ProfileControls:'profiles'},'../../components/whatsapp-connection':{WhatsAppConnection:'whatsapp'},'../../components/release-settings':{ReleaseSettings:'release'}});
+    '../../components/profile-controls':{ProfileControls:'profiles'},'../../components/whatsapp-connection':{WhatsAppConnection:'whatsapp'},'../../components/ai-usage':{AiUsage:'usage'},'../../components/release-settings':{ReleaseSettings:'release'}});
   return{h,app,calls,render:()=>h.commit(component.default)};
 }
 test('Writing Profile opens a Back detail on mobile and stays in AI instructions on desktop',()=>{
@@ -135,6 +135,7 @@ test('Writing Profile opens a Back detail on mobile and stays in AI instructions
   assert.equal(header.props.title,'Writing Profile');assert.equal(detail.props.children.props.hideServiceStrip,true);
   header.props.onBack();assert.equal(nodes(mobile.render()).some(n=>n.type==='modal'),false);mobile.h.unmount();
   const desktop=settingsFixture(null,{wide:true,settings:'ai'}),tree=desktop.render();
+  assert.equal(nodes(tree).find(n=>n.type==='usage').props.conversationId,undefined);
   assert.equal(nodes(tree).find(n=>n.type==='release').props.section,'instructions');
   assert.equal(nodes(tree).some(n=>n.type==='modal'),false);desktop.h.unmount();
 });

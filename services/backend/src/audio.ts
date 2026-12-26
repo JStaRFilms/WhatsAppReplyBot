@@ -41,7 +41,7 @@ export function readableAudio(message:Message,now=Date.now()):boolean {
 }
 export const AUDIO_NORMALIZER='ffmpeg-mono16k-mp3-48k-v1';
 export interface Transcriber {
-  transcribe:(bytes:Buffer,guard:()=>void)=>Promise<AudioTranscript>;
+  transcribe:(bytes:Buffer,guard:()=>void,conversationId:string)=>Promise<AudioTranscript>;
   asrProvenance?:Pick<AsrProvenance,'adapter'|'model'>;
 }
 export interface AudioPersistence {
@@ -135,7 +135,7 @@ export class AudioService {
         const attemptId=store.reserveAsr(identity,current.message.media?.expiresAt ?? null,this.now());
         try {
           exportGuard();
-          const transcript=AudioTranscript.parse(await model.transcribe(bytes,exportGuard));exportGuard();
+          const transcript=AudioTranscript.parse(await model.transcribe(bytes,exportGuard,identity.conversationId));exportGuard();
           if(!store.completeAsr(identity,attemptId,transcript,{...model.asrProvenance ?? {adapter:'custom',model:'unspecified'},normalizer:AUDIO_NORMALIZER},this.now()))
             throw new DomainError('audio_attempt_unavailable',409);
           return transcript;

@@ -5,12 +5,13 @@ import { useApp } from '../lib/app-state';
 import { fonts, type Palette } from '../lib/theme';
 import { Button, ErrorNotice, SecondaryHeader } from './ui';
 import { ConversationContinuityDetails } from './conversation-continuity';
+import { AiUsage } from './ai-usage';
 import { DateTimeField } from './date-time-field';
 const labels={never_reply:'AI off',draft_only:'Drafts only',auto_reply:'Auto reply'};
 export function PermissionSheet({conversation,visible,onClose,desktop=false,colors,continuityAvailable=false}: {
   conversation:Conversation;visible:boolean;onClose:()=>void;desktop?:boolean;colors?:Palette;continuityAvailable?:boolean;
 }) {
-  const {palette:theme,perform,status}=useApp();
+  const {palette:theme,perform,status,sessionKey}=useApp();
   const palette=colors ?? theme;
   const [proposal,setProposal]=useState<Proposal | null>(null);
   const [mode,setMode]=useState<Mode>(conversation.mode ?? 'draft_only');
@@ -103,6 +104,7 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
           </>}
           <Button label={busy ? 'Saving…' : 'Save'} disabled={busy || status!=='online' || mode==='auto_reply' && (!validLimit || !validEnd || risky && !riskAccepted)} onPress={()=>{void apply();}}/>
           {desktop && <Button label="Close" secondary disabled={busy} onPress={close}/>}
+          {visible && <AiUsage key={JSON.stringify([sessionKey,conversation.id])} conversationId={conversation.id} colors={palette}/>}
         </>}
         </>}
       </ScrollView>

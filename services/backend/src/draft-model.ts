@@ -5,7 +5,7 @@ import { demoReply } from './demo-model.ts';
 import type { VisualFrame } from './media.ts';
 import { readableAudio, type AudioService, type Transcriber } from './audio.ts';
 import { planCompaction, type SummaryInput } from './context-compaction.ts';
-export interface RemoteModel { generate:(context:ModelContext,visuals?:VisualFrame[])=>Promise<Action>; summarize?:(input:SummaryInput)=>Promise<string>; transcribe?:Transcriber['transcribe']; asrProvenance?:Transcriber['asrProvenance'] }
+export interface RemoteModel { generate:(context:ModelContext,visuals:VisualFrame[],conversationId:string)=>Promise<Action>; summarize?:(input:SummaryInput,conversationId:string)=>Promise<string>; transcribe?:Transcriber['transcribe']; asrProvenance?:Transcriber['asrProvenance'] }
 const dayMs = 86_400_000;
 type DraftSource = 'owner' | 'background' | 'auto_reply';
 
@@ -100,7 +100,7 @@ export function draftGenerator(flow:Workflow,remote?:RemoteModel,media?:{visuals
             if (batch) {
               guard();
               let text:string|undefined;
-              try { text=ConversationSummary.shape.text.parse(await remote.summarize(batch)); }
+              try { text=ConversationSummary.shape.text.parse(await remote.summarize(batch,conversationId)); }
               catch { /* The complete prior context still gets a budget check below. */ }
               guard();
               if (text !== undefined) {
@@ -127,7 +127,7 @@ export function draftGenerator(flow:Workflow,remote?:RemoteModel,media?:{visuals
           const visuals=remote && media ? await media.visuals(prepared) : [];
           guard();
           for(const message of prepared.messages)if(message.audioTranscript)audio?.check(message);
-          const action=remote ? await remote.generate(prepared,visuals) : demoReply(prepared);
+          const action=remote ? await remote.generate(prepared,visuals,conversationId) : demoReply(prepared);
           guard();
           return flow.createDraft(conversationId,action,c.workflowVersion,requestId+'-result',
             prepared.messages.filter(m=>m.audioTranscript).map(m=>m.id),draftOptions);

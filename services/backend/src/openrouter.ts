@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Action, AudioTranscript, CONTEXT_INPUT_BUDGET, DomainError, requiredContextMessageIds, type ModelContext } from '@replybot/core';
+import { Action, AudioTranscript, CONTEXT_INPUT_BUDGET, DomainError, requiredContextMessageIds, type ModelContext, type SqliteStore } from '@replybot/core';
 import { ConversationSummary } from '@replybot/core/api';
 import type { VisualFrame } from './media.ts';
 import { SUMMARY_POLICY, type SummaryInput } from './context-compaction.ts';
@@ -31,8 +31,13 @@ async function readBoundedJson(response:Response,limit:number):Promise<unknown> 
   }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
 }
-async function readTranscript(response:Response):Promise<z.infer<typeof AudioTranscript>> {
-  const result=SttResponse.parse(await readBoundedJson(response,256*1024));
+const tokenCount=z.number().int().nonnegative().nullable().catch(null);
+const Usage=z.object({usage:z.object({
+  cost:z.number().finite().nonnegative().nullable().catch(null),
+  prompt_tokens:tokenCount,completion_tokens:tokenCount,total_tokens:tokenCount,
+})});
+function readTranscript(raw:unknown):z.infer<typeof AudioTranscript> {
+  const result=SttResponse.parse(raw);
   const uncertain=result.confidence===undefined || result.confidence<0.9 || !!result.segments?.some(s=>
     s.confidence!==undefined && s.confidence<0.9 || s.avg_logprob!==undefined && s.avg_logprob < -1
       || s.no_speech_prob!==undefined && s.no_speech_prob>0.6);
@@ -44,8 +49,20 @@ const Envelope = z.object({ choices: z.array(z.object({ message: z.object({ cont
 export class OpenRouterClient {
   constructor(private readonly options: {
     apiKey: string; allowRemote: boolean; ownerConsent: boolean; fetcher?: typeof fetch;
+    usage?:{store:SqliteStore;accountId:string;conversationId:string};
     appName?:string; appUrl?:string; audioModel?:string;
   }) {}
+  private beginCall(purpose:'reply'|'summary'|'asr') {
+    const scope=this.options.usage;
+    const finish=scope?.store.beginAiCall(scope.accountId,scope.conversationId,purpose,purpose==='asr'?AUDIO_MODEL:REPLY_MODEL);
+    return (raw:unknown)=>{
+      if(!finish)return;
+      const parsed=Usage.safeParse(raw);
+      if(!parsed.success)return;
+      const usage=parsed.data.usage;
+      finish({costUsd:usage.cost,promptTokens:usage.prompt_tokens,completionTokens:usage.completion_tokens,totalTokens:usage.total_tokens});
+    };
+  }
   async transcribe(bytes:Buffer,guard:()=>void):Promise<z.infer<typeof AudioTranscript>> {
     if(!this.options.allowRemote || !this.options.ownerConsent)throw new DomainError('live_model_disabled',403);
     if(!this.options.apiKey)throw new DomainError('model_key_missing',503);
@@ -53,6 +70,7 @@ export class OpenRouterClient {
     const body=JSON.stringify({model:resolveAudioModel(this.options.audioModel),
       input_audio:{data:bytes.toString('base64'),format:'mp3'},response_format:'verbose_json',temperature:0});
     guard();
+    const record=this.beginCall('asr');
     let response:Response;
     try {
       response=await (this.options.fetcher ?? fetch)('https://openrouter.ai/api/v1/audio/transcriptions',{
@@ -63,7 +81,9 @@ export class OpenRouterClient {
     try {
       guard();
       if(!response.ok){console.warn('Voice transcription failed.',{stage:'request',httpStatus:response.status});throw new DomainError('model_request_failed',502);}
-      const transcript=await readTranscript(response);guard();return transcript;
+      const raw=await readBoundedJson(response,256*1024);
+      record(raw);
+      const transcript=readTranscript(raw);guard();return transcript;
     }catch(error){if(error instanceof DomainError)throw error;console.warn('Voice transcription failed.',{stage:'response',httpStatus:response.status});throw new DomainError('invalid_transcript_response',502);}
     finally{await response.body?.cancel().catch(()=>{});}
   }
@@ -71,7 +91,8 @@ export class OpenRouterClient {
     if (!this.options.allowRemote || !this.options.ownerConsent) throw new DomainError('live_model_disabled',403);
     if (!this.options.apiKey) throw new DomainError('model_key_missing',503);
   }
-  private async complete(body:string): Promise<string> {
+  private async complete(body:string,purpose:'reply'|'summary'): Promise<string> {
+    const record=this.beginCall(purpose);
     const response = await (this.options.fetcher ?? fetch)('https://openrouter.ai/api/v1/chat/completions', {
       method:'POST',redirect:'error',signal:AbortSignal.timeout(30000),
       headers:{ Authorization:'Bearer '+this.options.apiKey,'Content-Type':'application/json',
@@ -81,7 +102,9 @@ export class OpenRouterClient {
     });
     try {
       if (!response.ok) throw new DomainError('model_request_failed',502);
-      const choice=Envelope.parse(await readBoundedJson(response,64*1024)).choices[0];
+      const raw=await readBoundedJson(response,64*1024);
+      record(raw);
+      const choice=Envelope.parse(raw).choices[0];
       if (!choice || choice.finish_reason && choice.finish_reason !== 'stop') throw new Error('incomplete_choice');
       return choice.message.content;
     } catch (error) {
@@ -95,7 +118,7 @@ export class OpenRouterClient {
       {role:'system',content:SUMMARY_POLICY},{role:'user',content:JSON.stringify(input)},
     ]});
     if (Buffer.byteLength(body)+512 > CONTEXT_INPUT_BUDGET) throw new DomainError('context_budget_exceeded',422);
-    const result = ConversationSummary.shape.text.safeParse(await this.complete(body));
+    const result = ConversationSummary.shape.text.safeParse(await this.complete(body,'summary'));
     if (!result.success) throw new DomainError('invalid_summary_response',502);
     return result.data;
   }
@@ -182,7 +205,7 @@ export class OpenRouterClient {
       else throw new DomainError('context_budget_exceeded',422);
       request = serialize();
     }
-    const content = await this.complete(JSON.stringify(request));
+    const content = await this.complete(JSON.stringify(request),'reply');
     try { return Reply.parse(JSON.parse(content)).action; }
     catch { throw new DomainError('invalid_model_response',502); }
   }

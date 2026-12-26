@@ -94,7 +94,7 @@ test('authenticated PC button stays connected before Continue and while WhatsApp
   const component=load('app/(tabs)/settings.tsx',{'react':h.react,'react-native':{Text:'text',TextInput:'input',View:'view'},'zod':{z},
     'expo-router':{useLocalSearchParams:()=>({})},'../../lib/responsive':{useWideLayout:()=>false},
     '../../components/ui':{Page:'page',Button:'button'},'../../lib/app-state':{useApp:()=>app},'../../components/whatsapp-connection':{WhatsAppConnection:'whatsapp'},
-    '../../components/release-settings':{ReleaseSettings:'release-settings'},'../../components/profile-controls':{ProfileControls:'profiles'},'../../lib/theme':{fonts:{}}},{process:{env:{EXPO_OS:'android'}}});
+    '../../components/ai-usage':{AiUsage:'usage'},'../../components/release-settings':{ReleaseSettings:'release-settings'},'../../components/profile-controls':{ProfileControls:'profiles'},'../../lib/theme':{fonts:{}}},{process:{env:{EXPO_OS:'android'}}});
   const render=()=>h.render(component.default);
   let tree=render();assert.equal(button(tree,'Connected to Otherme').props.disabled,true);
   assert.equal(label(tree,'Service token').props.value,'');assert.equal(label(tree,'Service token').props.secureTextEntry,true);

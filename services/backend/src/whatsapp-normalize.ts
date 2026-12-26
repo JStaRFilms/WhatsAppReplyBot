@@ -22,7 +22,9 @@ export function attachmentIdentity(raw: WAMessage): string | null {
 export function hasReplayRestriction(raw: WAMessage): boolean {
   // Inspect the original envelope even when normalization yields no body.
   const message = raw.message;
-  if (message?.ephemeralMessage || raw.messageStubType != null || raw.revokeMessageTimestamp
+  // A ciphertext stub requests a retry; only independent markers restrict a missing body.
+  if (message?.ephemeralMessage || raw.messageStubType != null && raw.messageStubType !== proto.WebMessageInfo.StubType.CIPHERTEXT
+    || raw.revokeMessageTimestamp
     || raw.ephemeralDuration || Number(raw.ephemeralStartTimestamp) > 0 || raw.keepInChat
     || raw.statusPsa || raw.isMentionedInStatus || raw.statusMentionMessageInfo || raw.statusMentions?.length
     || raw.statusMentionSources?.length || raw.statusAlreadyViewed || raw.quarantinedMessage) return true;
@@ -42,7 +44,7 @@ export function hasReplayRestriction(raw: WAMessage): boolean {
 }
 function ordinaryContent(raw: WAMessage, protobuf: unknown): boolean {
   const message = raw.message;
-  if (!message || !raw.key.id || !/^\d+(?::\d+)?@(?:s\.whatsapp\.net|c\.us|lid)$/.test(raw.key.remoteJid ?? '')
+  if (!message || raw.messageStubType != null || !raw.key.id || !/^\d+(?::\d+)?@(?:s\.whatsapp\.net|c\.us|lid)$/.test(raw.key.remoteJid ?? '')
     || !(Number(raw.messageTimestamp) > 0) || hasReplayRestriction(raw)) return false;
   const field = message.imageMessage ? 'imageMessage' : message.audioMessage ? 'audioMessage' : message.extendedTextMessage ? 'extendedTextMessage' : 'conversation';
   if (Object.keys(message).some(key => key !== 'messageContextInfo' && key !== field)) return false;
@@ -74,8 +76,9 @@ export function inspectHistoryRaw(payload: string): RawHistoryEvidence {
     || !('protobuf' in record && ordinaryContent(raw,record.protobuf));
   const kind = raw.message?.imageMessage ? 'image' : raw.message?.audioMessage ? 'audio' : null;
   const blank = !kind && !(raw.message?.conversation ?? raw.message?.extendedTextMessage?.text)?.trim();
+  const quote = raw.message?.extendedTextMessage?.contextInfo;
   const plainPlaceholder = blank && !restricted && !('historySearchRestricted' in record)
-    && !raw.message?.messageContextInfo && !raw.message?.extendedTextMessage?.contextInfo;
+    && !raw.message?.messageContextInfo && (!quote || !!quote.stanzaId);
   const activityMedia:RawHistoryEvidence['activityMedia'] = !restricted && kind && raw.key.id && raw.key.remoteJid
     && !('historySearchRestricted' in record && record.historySearchRestricted !== false)
     ? {kind,transportId:raw.key.id,chat:jidNormalizedUser(raw.key.remoteJid),direction:raw.key.fromMe ? 'outbound' : 'inbound',

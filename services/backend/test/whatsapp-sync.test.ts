@@ -74,6 +74,8 @@ const review=(store:SqliteStore)=>store.catchUp('a',{clientRequestId:'manual',st
 for (const [name,replay] of Object.entries({
   blank:{...voice,message:null}, empty:blank, once:{...voice,message:{viewOnceMessage:{}}},
   ephemeral:{...voice,message:null,ephemeralDuration:10},
+  retry:{...voice,message:null,messageStubType:proto.WebMessageInfo.StubType.CIPHERTEXT},
+  expiredRetry:{...voice,message:null,messageStubType:proto.WebMessageInfo.StubType.CIPHERTEXT,ephemeralDuration:10},
 })) test(`bodyless ${name} replay only applies explicit restrictions to matching replies`,async t=>{
   const f=await fixture(t);
   await f.upsert([raw('question',chat,false,98),voice],'append');
@@ -84,8 +86,9 @@ for (const [name,replay] of Object.entries({
     assert.equal(f.store.waMessage('a',chat,'unknown'),undefined);
   }
   await f.upsert([replay,voice],'append');
-  assert.equal(review(f.store).partial,name==='once'||name==='ephemeral');
-  if(name==='blank'||name==='empty')assert.equal(f.store.waMessage('a',chat,'voice'),before);
+  const restricted=name==='once'||name==='ephemeral'||name==='expiredRetry';
+  assert.equal(review(f.store).partial,restricted);
+  if(!restricted)assert.equal(f.store.waMessage('a',chat,'voice'),before);
   if(name==='once')assert.equal(f.store.historySource('a',chat,'wa:'+chat+':voice',now)?.state,'view_once');
   if(name==='ephemeral') {
     f.store.saveWaMessage('a',chat,'voice',before);
@@ -103,6 +106,17 @@ for(const restricted of [false,true]) test(`voice recovery preserves only explic
   assert.equal(source?.state,'available');assert.equal(source.message.contentRecovered,true);
   assert.equal(review(f.store).partial,restricted);
   assert.deepEqual(review(f.store).items,[]);
+});
+
+for(const restricted of [false,true]) test(`quoted placeholder recovers voice, restricted=${restricted}`,async t=>{
+  const f=await fixture(t);
+  const quote={stanzaId:'question',remoteJid:chat,quotedMessage:{conversation:'Original question'}};
+  await f.upsert([raw('question',chat,false,98),{...voice,message:{extendedTextMessage:{text:'',contextInfo:quote}}}],'append');
+  if(restricted)await f.upsert([{...voice,message:{extendedTextMessage:{text:'',contextInfo:{...quote,expiration:10}}}}],'append');
+  await f.upsert([{...voice,message:{audioMessage:{ptt:true,seconds:2,contextInfo:quote}}}],'append');
+  assert.equal(review(f.store).partial,restricted);
+  assert.deepEqual(review(f.store).items,[]);
+  if(!restricted)assert.equal(f.store.historySource('a',chat,'wa:'+chat+':voice',now)?.message?.contentRecovered,true);
 });
 
 test('bodyless expiry only blocks search for a matching sender and stored event',async t=>{

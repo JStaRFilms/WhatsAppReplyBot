@@ -66,7 +66,9 @@ async function readyScreen(){
 function controller(f,MessageSearch='modal'){
  const h=lifecycleHooks(),events={},routes=[],actions=[];let id='chat',nav,serial=0;
  const navigation={
-   getRootState:()=>({key:'root',index:1,routes:[{key:'home'},{key:'route-'+nav,params:{id,nav}}]}),
+   getRootState:()=>({key:'container',index:0,routes:[{name:'__root',key:'wrapper',state:{
+     key:'app',index:1,routes:[{key:'home'},{key:'route-'+nav,params:{id,nav}}],
+   }}]}),
    dispatch:action=>{actions.push(action);routes.push('back');},
  };
  const {SearchSession}=load('lib/search-session.tsx',{
@@ -125,19 +127,21 @@ for(const phase of ['before push','after timeout before pop'])test('Close '+phas
  s.route('chat');assert.equal(f.app.search.covered,false);assert.equal(s.routes.length,2);
 });
 
-for(const type of ['PUSH','REPLACE'])test('cancellation cannot pop a queued ordinary '+type,async t=>{
+for(const type of [null,'PUSH','REPLACE'])test('nested stack cancellation '+(type?'with queued '+type:'alone'),async t=>{
  const {s,close}=await openFromInbox(t);
  close();s.render();s.arrive();
  const {StackRouter}=require('expo-router/build/react-navigation/routers/StackRouter');
  const stack=StackRouter({});
- const state={key:'root',index:1,routeNames:['home','chat'],preloadedRoutes:[],
+ const state={key:'app',index:1,routeNames:['home','chat'],preloadedRoutes:[],
    routes:[{name:'home',key:'home'},{name:'chat',key:'route-push-1',params:s.routes[0].params}]};
  const options={routeParamList:{},routeGetIdList:{}};
  assert.equal(s.actions.length,1);
- const queue=[{type,payload:{name:'chat',params:{id:'chat'}}},...s.actions];
+ assert.equal(s.actions[0].target,state.key);
+ assert.equal(s.actions[0].source,state.routes[1].key);
+ const queue=type?[{type,payload:{name:'chat',params:{id:'chat'}}},...s.actions]:s.actions;
  const result=queue.reduce((current,action)=>stack.getStateForAction(current,action,options) ?? current,state);
- assert.deepEqual(result.routes.map(r=>r.name),['home','chat']);
- assert.deepEqual(result.routes[result.index].params,{id:'chat'});
+ assert.deepEqual(result.routes.map(r=>r.name),type?['home','chat']:['home']);
+ if(type)assert.deepEqual(result.routes[result.index].params,{id:'chat'});
 });
 
 test('a cancelled push that never arrives leaves the origin and unrelated routes alone',async t=>{

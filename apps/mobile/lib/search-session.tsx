@@ -78,7 +78,8 @@ export function SearchSession({children}:{children:ReactNode}) {
   useLayoutEffect(()=>{
     if(!returning)return;
     // An ordinary push or replace can run first. Never pop whichever chat is now on top.
-    const stack=navigation.getRootState();
+    const root=navigation.getRootState();
+    const stack=root.routes.find(r=>r.name==='__root')?.state ?? root;
     const cancelledRoute=stack.routes.find(r=>r.params && 'nav' in r.params && r.params.nav===nav);
     if(cancelledRoute)navigation.dispatch({type:'POP',source:cancelledRoute.key,target:stack.key,payload:{count:1}});
   },[returning,nav,navigation]);

@@ -52,6 +52,12 @@ export type OwnerInstructions = z.infer<typeof OwnerInstructions>;
 export const OwnerInstructionsInput = ReleaseRequest.extend({ text: OwnerInstructions.shape.text }).strict();
 export type OwnerInstructionsInput = z.infer<typeof OwnerInstructionsInput>;
 export const OwnerInstructionsResponse = OwnerInstructions.extend({ extractionPrompt: z.string().optional() });
+const guidanceFields = {text:plainText(1000,2000),replyEnabled:z.boolean()};
+const validGuidance = ({text,replyEnabled}:{text:string;replyEnabled:boolean}) => !replyEnabled || !!text.trim();
+export const WritingGuidance = z.object({...guidanceFields,revision:Revision}).strict().refine(validGuidance);
+export type WritingGuidance = z.infer<typeof WritingGuidance>;
+export const WritingGuidanceInput = ReleaseRequest.extend(guidanceFields).strict().refine(validGuidance);
+export type WritingGuidanceInput = z.infer<typeof WritingGuidanceInput>;
 export const ContinuityResetInput = RequestId;
 const MemoryText = plainText(500, 1500).refine(text => !!text.trim());
 const MemorySources = z.array(z.string().min(1).max(512)).min(1).max(8)

@@ -7,7 +7,7 @@ import { buildContext, CONTEXT_INPUT_BUDGET } from './context.ts';
 import { partialMessage, automaticTrigger } from './history.ts';
 import { held, OWNER_COOLDOWN, pauseState } from './pause.ts';
 import { SqliteStore, type ContextInputs, type HistoryRead } from './store.ts';
-import { ContactMemoryInput, type ContactMemoriesWithReplyConsent, OwnerInstructions, OwnerInstructionsInput, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult, DismissAllDraftsResult, DismissStaleDraftsInput, EditMessageInput, MessageMutationResult, ConversationContinuity } from './api.ts';
+import { WritingGuidanceInput, ContactMemoryInput, type ContactMemoriesWithReplyConsent, OwnerInstructions, OwnerInstructionsInput, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult, DismissAllDraftsResult, DismissStaleDraftsInput, EditMessageInput, MessageMutationResult, ConversationContinuity } from './api.ts';
 
 export type MessageMutation = { kind: 'edit'; text: string } | { kind: 'delete' };
 const reactionClockSkewMs = 2 * 60 * 1000;
@@ -144,6 +144,8 @@ export class Workflow {
           }
         }
       }
+      if (!original && this.store.guidance.enabled(this.accountId,canonical))
+        this.invalidate(this.conversation(canonical),false,true);
       this.store.saveWaAlias(this.accountId,alias,canonical);
       if (original) this.store.mergeReleaseContext(this.accountId,alias,canonical);
     });
@@ -633,6 +635,19 @@ export class Workflow {
       const chat = chats.find(c => c.id === id);
       return !!chat && automaticDecision(chat,chats,this.accountId,now,'live',undefined) !== 'none';
     });
+  }
+  writingGuidance(conversationId:string) {
+    if (this.suspended) throw new DomainError('profile_transition_in_progress');
+    return this.store.transaction(() => this.store.guidance.inspect(this.accountId,conversationId));
+  }
+  setWritingGuidance(conversationId:string,raw:WritingGuidanceInput) {
+    const input = WritingGuidanceInput.parse(raw);
+    this.request(input.requestId,{operation:'writing-guidance',conversationId,input},z.object({revision:z.number()}),() => {
+      const {revision,invalidate} = this.store.guidance.change(this.accountId,conversationId,input);
+      if (invalidate) this.invalidate(this.conversation(conversationId),false,true);
+      return {revision};
+    });
+    return this.writingGuidance(conversationId);
   }
   contactMemories(conversationId:string): ContactMemoriesWithReplyConsent {
     if (this.suspended) throw new DomainError('profile_transition_in_progress');

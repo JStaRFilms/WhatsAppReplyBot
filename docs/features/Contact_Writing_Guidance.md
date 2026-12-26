@@ -1,0 +1,24 @@
+# Contact writing guidance
+
+The owner can save private writing instructions for one direct chat and separately allow their use in replies. Guidance is independent of contact memory, summaries and account writing preferences. Saving does not call a model. This change adds storage and owner routes only. Do not ship or advertise reply support yet.
+
+## Owner API
+
+Use the existing bearer token and active profile headers for `/v1/conversations/:id/writing-guidance`. Both methods require account model consent and an eligible direct chat. A verified WhatsApp alias can read the canonical chat. Writes require the canonical ID. Exclusion or Never reply on any member blocks access. Manual control and quiet hours still allow editing.
+
+- GET returns `{text, revision, replyEnabled}`. The initial state is empty text, revision 0 and use off.
+- POST requires exactly `{text, expectedRevision, replyEnabled, requestId}` and returns the current GET shape. Use the revision last read and a fresh request ID for each change. Text accepts up to 1,000 Unicode code points and 2,000 UTF-8 bytes under the same plain text rules as account instructions. Enabling requires nonblank text. To clear, send empty text with `replyEnabled: false`.
+
+Invalid input returns 422. A stale revision or reused request ID with different input returns 409. `Workflow.request` serializes writes in a SQLite `BEGIN IMMEDIATE` transaction. It saves the payload hash and revision receipt, never the guidance text. An exact retry reads current authorized state without repeating the change. The text stays out of snapshots and logs.
+
+## Storage and retention
+
+`contact_writing_guidance` uses the account and physical conversation IDs as its composite primary and foreign key. Only the canonical row holds text and the `reply_enabled` flag. `revision` protects owner edits. Policy and identity changes advance it even when no record existed, so delayed first saves cannot restore use. Existing accounts start without guidance regardless of other permissions.
+
+Suspension, profile switching, account consent loss, exclusion and Never reply turn use off but retain the text. Restoring access never enables it. A verified join retains only canonical text, disables use and advances both identities' fences. Reassigning a contact erases the canonical text. Clearing or erasing preserves the counters.
+
+## Pending reply integration
+
+`store.guidance.generation(accountId, canonicalId)` reads a durable integer, initially zero. Enabling, changing enabled text, disabling, joining or reassigning advances it. Disabled edits and identical saves do not. Effective owner changes invalidate current AI work while preserving owner messages.
+
+Before release, capture the generation even when use is off. Check it again before accepting model output, approving or explicitly sending stale drafts, and dispatching queued AI content. Wire only authorized, enabled guidance into replies. Contact tone may override global defaults but never hard boundaries or permissions. Draft provenance, provider prompts, client controls and capability discovery are outside this change.

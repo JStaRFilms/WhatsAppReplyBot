@@ -15,7 +15,7 @@ export type ProfileOperation = z.infer<typeof ProfileOperation>;
 export const PcDisplay = z.object({ requestId: z.string().min(1).max(96), state: z.enum(['requested', 'ready', 'unavailable', 'expired']) }).strict();
 export type PcDisplay = z.infer<typeof PcDisplay>;
 export const SessionDiscovery = z.object({ protocol: z.literal(2), scope: ProfileScope, label: z.string(), transition: ProfileOperation.nullable(),
-  capabilities: z.object({ pcQrDisplay: z.boolean().optional(), desktopBrowser: z.boolean().optional(), ownerInstructions: z.boolean().optional(), contactBookNames: z.boolean().optional(), historyPaging: z.boolean().optional(), privateMediaCache: z.boolean().optional(), conversationContinuity: z.boolean().optional(), writingGuidance: z.boolean().optional(), messageSearch: z.boolean().optional() }).strict().optional(),
+  capabilities: z.object({ pcQrDisplay: z.boolean().optional(), desktopBrowser: z.boolean().optional(), ownerInstructions: z.boolean().optional(), contactBookNames: z.boolean().optional(), historyPaging: z.boolean().optional(), privateMediaCache: z.boolean().optional(), conversationContinuity: z.boolean().optional(), writingGuidance: z.boolean().optional(), messageSearch: z.boolean().optional(), catchUp: z.literal(true).optional() }).strict().optional(),
 }).strict();
 export type SessionDiscovery = z.infer<typeof SessionDiscovery>;
 export const ProfileList = z.object({ profiles: z.array(ProfileDescriptor) }).strict();
@@ -150,6 +150,27 @@ export const MessageSearchPage = z.object({
   partial: z.boolean(), // Incomplete coverage, independent of pagination.
 }).strict();
 export type MessageSearchPage = z.infer<typeof MessageSearchPage>;
+
+const clientRequestId = z.string().min(1).max(128);
+const epochMs = z.int().nonnegative();
+const validReviewWindow = ({start,end}: {start:number;end:number}) => end > start && end - start <= 30 * 86_400_000;
+// The server checks absolute end times and resolves presets against its own clock.
+export const CatchUpInput = z.union([
+  z.object({clientRequestId, start:epochMs, end:epochMs}).strict().refine(validReviewWindow),
+  z.object({clientRequestId, lookbackHours:z.literal([5,24,168,720])}).strict(),
+]);
+export type CatchUpInput = z.infer<typeof CatchUpInput>;
+export const CatchUpDigest = z.object({
+  start:epochMs, end:epochMs, asOf:epochMs, incompleteHistory:z.literal(true),
+  partial:z.boolean(), excludedActivity:z.int().nonnegative(),
+  items:z.array(z.object({
+    conversationId:z.string().min(1), messageId:z.string().min(1), occurredAt:epochMs,
+    reason:z.literal('no_later_reply_found'),
+  }).strict()).max(20),
+}).strict().refine(validReviewWindow).refine(({start,end,asOf,items}) =>
+  end <= asOf && items.every(({occurredAt}) => occurredAt >= start && occurredAt < end));
+export type CatchUpDigest = z.infer<typeof CatchUpDigest>;
+
 export const MediaVariant = z.enum(['preview','image','video']);
 export type MediaVariant = z.infer<typeof MediaVariant>;
 export const MediaSource = z.object({

@@ -67,6 +67,72 @@ async function fixture(t: TestContext, sendMessage?: Send, open = true, saved = 
   return {store,flow,adapter,incoming,sockets,upsert,wait,...first};
 }
 
+const voice:WAMessage={...raw('voice',chat,true,99),message:{audioMessage:{ptt:true,seconds:2}}};
+const blank={...voice,message:{conversation:''}};
+const review=(store:SqliteStore)=>store.catchUp('a',{clientRequestId:'manual',start:90000,end:now},now);
+
+for (const [name,replay] of Object.entries({
+  blank:{...voice,message:null}, empty:blank, once:{...voice,message:{viewOnceMessage:{}}},
+  ephemeral:{...voice,message:null,ephemeralDuration:10},
+  retry:{...voice,message:null,messageStubType:proto.WebMessageInfo.StubType.CIPHERTEXT},
+  expiredRetry:{...voice,message:null,messageStubType:proto.WebMessageInfo.StubType.CIPHERTEXT,ephemeralDuration:10},
+})) test(`bodyless ${name} replay only applies explicit restrictions to matching replies`,async t=>{
+  const f=await fixture(t);
+  await f.upsert([raw('question',chat,false,98),voice],'append');
+  assert.equal(review(f.store).partial,false);
+  const before=f.store.waMessage('a',chat,'voice');assert.ok(before);
+  if(name!=='empty') {
+    await f.upsert([{...replay,key:{...voice.key,id:'unknown'}}],'append');
+    assert.equal(f.store.waMessage('a',chat,'unknown'),undefined);
+  }
+  await f.upsert([replay,voice],'append');
+  const restricted=name==='once'||name==='ephemeral'||name==='expiredRetry';
+  assert.equal(review(f.store).partial,restricted);
+  if(!restricted)assert.equal(f.store.waMessage('a',chat,'voice'),before);
+  if(name==='once')assert.equal(f.store.historySource('a',chat,'wa:'+chat+':voice',now)?.state,'view_once');
+  if(name==='ephemeral') {
+    f.store.saveWaMessage('a',chat,'voice',before);
+    assert.equal(review(f.store).partial,true);
+    assert.equal(f.store.historySource('a',chat,'wa:'+chat+':voice',now)?.state,'available');
+  }
+});
+
+for(const restricted of [false,true]) test(`voice recovery preserves only explicit restrictions, restricted=${restricted}`,async t=>{
+  const f=await fixture(t);
+  await f.upsert([raw('question',chat,false,98),blank],'append');
+  if(restricted)await f.upsert([{...voice,message:null,ephemeralDuration:10}],'append');
+  await f.upsert([voice],'append');
+  const source=f.store.historySource('a',chat,'wa:'+chat+':voice',now);
+  assert.equal(source?.state,'available');assert.equal(source.message.contentRecovered,true);
+  assert.equal(review(f.store).partial,restricted);
+  assert.deepEqual(review(f.store).items,[]);
+});
+
+for(const restricted of [false,true]) test(`quoted placeholder recovers voice, restricted=${restricted}`,async t=>{
+  const f=await fixture(t);
+  const quote={stanzaId:'question',remoteJid:chat,quotedMessage:{conversation:'Original question'}};
+  await f.upsert([raw('question',chat,false,98),{...voice,message:{extendedTextMessage:{text:'',contextInfo:quote}}}],'append');
+  if(restricted)await f.upsert([{...voice,message:{extendedTextMessage:{text:'',contextInfo:{...quote,expiration:10}}}}],'append');
+  await f.upsert([{...voice,message:{audioMessage:{ptt:true,seconds:2,contextInfo:quote}}}],'append');
+  assert.equal(review(f.store).partial,restricted);
+  assert.deepEqual(review(f.store).items,[]);
+  if(!restricted)assert.equal(f.store.historySource('a',chat,'wa:'+chat+':voice',now)?.message?.contentRecovered,true);
+});
+
+test('bodyless expiry only blocks search for a matching sender and stored event',async t=>{
+  const f=await fixture(t), original=raw('searchable');
+  await f.upsert([original],'append');
+  const search=()=>f.store.searchMessages('a',{query:'searchable'}).hits;
+  const replay={...original,message:{conversation:''},ephemeralDuration:10};
+  await f.upsert([{...replay,key:{...original.key,fromMe:true}},{...replay,key:{...original.key,id:'unknown'}}],'append');
+  assert.equal(search().length,1);
+  assert.equal(f.store.waMessage('a',chat,'unknown'),undefined);
+  const version=f.flow.conversation(chat).workflowVersion;
+  await f.upsert([replay,original],'append');
+  assert.deepEqual(search(),[]);
+  assert.equal(f.flow.conversation(chat).workflowVersion,version);
+});
+
 test('duplicate add-on expiry blocks search and reopening without replacing original evidence',async t=>{
   const f=await fixture(t), original=raw('duplicate-expiry');
   await f.upsert([original]);

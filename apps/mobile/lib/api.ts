@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { randomUUID } from './uuid';
 import { Conversation, Draft, Outbox, Message, ImageUpload, AudioUpload, TranscriptRetry } from '@replybot/core/contracts';
-import { ProfileScope, ProfileOperation, SessionDiscovery, HistoryPage, MessageSearchInput, MessageSearchPage, MessageSearchSource, MediaSource, DismissAllDraftsResult, MessageMutationResult, type MediaVariant } from '@replybot/core/api';
+import { ProfileScope, ProfileOperation, SessionDiscovery, HistoryPage, CatchUpInput, CatchUpDigest, MessageSearchInput, MessageSearchPage, MessageSearchSource, MediaSource, DismissAllDraftsResult, MessageMutationResult, type MediaVariant } from '@replybot/core/api';
 export const PauseResult = z.object({ acknowledged: z.literal(true), conversation: Conversation });
 export const DecisionResult = z.object({ draft: Draft.nullable().optional(), outbox: Outbox.nullable().optional(), simulated: z.boolean().optional() });
 export const SendResult = z.object({ simulated: z.boolean(), outbox: Outbox });
@@ -10,8 +10,10 @@ export const History=z.object({messages:Messages,watermark:z.number().int().nonn
 export type History=z.infer<typeof History>;
 const searchPath = '/v1/message-search';
 const openSearchPath = '/v1/message-search/open';
-const searchErrors = new Set(['profile_scope_changed','profile_transition_in_progress','client_upgrade_required',
-  'owner_auth_required','message_not_found','invalid_search_cursor','search_source_changed','invalid_search_input']);
+const reviewPath = '/v1/reviews';
+const scopeErrors = ['profile_scope_changed','profile_transition_in_progress','client_upgrade_required','owner_auth_required'];
+const searchErrors = new Set([...scopeErrors,'message_not_found','invalid_search_cursor','search_source_changed','invalid_search_input']);
+const reviewErrors = new Set([...scopeErrors,'invalid_review_input']);
 const Failure = z.object({ error: z.string() });
 const labels: Record<string, string> = {
   composer_has_text: 'Send or clear your draft first.',
@@ -45,6 +47,8 @@ const labels: Record<string, string> = {
   profile_transition_in_progress: 'An account change is still in progress. No action was retried.',
   launcher_restart_required: 'Start the service with the Otherme launcher before changing accounts.',
   profile_busy: 'A send is still in progress. Wait for its outcome before changing accounts.',
+  invalid_review_input: 'Check the catch-up time range and try again.',
+  review_unavailable: 'Catch-up is unavailable. Try again later.',
   invalid_search_input: 'Check your search and try again.',
   invalid_search_cursor: 'Search results changed. Search again.',
   search_source_changed: 'This message changed or is no longer available.',
@@ -123,7 +127,8 @@ export class ApiClient {
     init.signal?.addEventListener('abort',cancel,{once:true});
     if(init.signal?.aborted) abort.abort();
     const searchRead = init.method === 'POST' && (path === searchPath || path === openSearchPath);
-    const readOnly = init.method === undefined || init.method === 'GET' || searchRead;
+    const reviewRead = init.method === 'POST' && path === reviewPath;
+    const readOnly = init.method === undefined || init.method === 'GET' || searchRead || reviewRead;
     this.requests.set(abort,readOnly);
     const timeout = setTimeout(()=>abort.abort(),path.endsWith('/transcript-retry') && init.method==='POST' ? 100000 : expectedVersion ? 45000 : path === '/v1/snapshot' ? 20000 : 10000);
     const interrupted = () => readOnly
@@ -152,11 +157,12 @@ export class ApiClient {
         check();
         if (parsed.success && !upgradeRequired) code = parsed.data.error;
         // A proxy error page is not an authoritative rejection from Otherme.
-        const refreshRead = readOnly && (searchRead || endpoint === '/v1/session' || endpoint === '/v1/snapshot'
+        const refreshRead = readOnly && (searchRead || reviewRead || endpoint === '/v1/session' || endpoint === '/v1/snapshot'
           || endpoint.endsWith('/history') || endpoint.endsWith('/history-page'));
         const gatewayFailure = (refreshRead || !parsed.success) && [408, 502, 503, 504].includes(response.status);
         if (gatewayFailure || readOnly && (response.status === 429 || code === 'service_stopping')) throw interrupted();
         if (searchRead && !searchErrors.has(code)) code = 'search_unavailable';
+        if (reviewRead && !reviewErrors.has(code)) code = 'review_unavailable';
         const error = new ApiError(code);
         if (code === 'profile_scope_changed' || code === 'profile_transition_in_progress' || code === 'client_upgrade_required') {
           this.invalidScope?.(error);this.revoke();
@@ -214,28 +220,33 @@ export class ApiClient {
       throw error;
     }
   }
-  private async searchRead<T>(path: typeof searchPath | typeof openSearchPath, input: MessageSearchInput | MessageSearchSource,
-    schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+  private async postRead<T>(path: typeof searchPath | typeof openSearchPath | typeof reviewPath,
+    input: MessageSearchInput | MessageSearchSource | CatchUpInput, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
     this.requireScope();
-    const body = (path === searchPath ? MessageSearchInput : MessageSearchSource).safeParse(input);
-    if (!body.success) throw new ApiError('invalid_search_input');
-    if (signal?.aborted) throw new ReadError(labels.search_unavailable);
+    const review = path === reviewPath;
+    const unavailable = review ? labels.review_unavailable : labels.search_unavailable;
+    const body = (review ? CatchUpInput : path === searchPath ? MessageSearchInput : MessageSearchSource).safeParse(input);
+    if (!body.success) throw new ApiError(review ? 'invalid_review_input' : 'invalid_search_input');
+    if (signal?.aborted) throw new ReadError(unavailable);
     const result = await this.fetchResponse(path,{
       method:'POST', headers:this.headers('application/json'), body:JSON.stringify(body.data), signal, redirect:'error',
     },'json');
     this.assertActive();
     const parsed = schema.safeParse(result);
-    if (!parsed.success || signal?.aborted) throw new ReadError(labels.search_unavailable);
+    if (!parsed.success || signal?.aborted) throw new ReadError(unavailable);
     return parsed.data;
   }
   searchMessages(input: MessageSearchInput, signal?: AbortSignal): Promise<MessageSearchPage> {
-    return this.searchRead(searchPath,input,MessageSearchPage,signal);
+    return this.postRead(searchPath,input,MessageSearchPage,signal);
   }
   openSearchSource(source: MessageSearchSource, signal?: AbortSignal): Promise<HistoryPage> {
-    return this.searchRead(openSearchPath,source,HistoryPage,signal);
+    return this.postRead(openSearchPath,source,HistoryPage,signal);
+  }
+  catchUp(input: CatchUpInput, signal?: AbortSignal): Promise<CatchUpDigest> {
+    return this.postRead(reviewPath,input,CatchUpDigest,signal);
   }
   async session(signal?: AbortSignal): Promise<SessionDiscovery> {
-    const result = await this.fetchResponse('/v1/session?capabilities=1&historyMedia=1&continuity=1&writingGuidance=1&messageSearch=1',{headers:this.headers(),signal},'json');
+    const result = await this.fetchResponse('/v1/session?capabilities=1&historyMedia=1&continuity=1&writingGuidance=1&messageSearch=1&catchUp=1',{headers:this.headers(),signal},'json');
     this.assertActive();
     const parsed = SessionDiscovery.safeParse(result);
     if (!parsed.success) throw new ApiError('client_upgrade_required');

@@ -5,7 +5,7 @@ import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { Action, OwnerAction, AiSpendingError, DomainError, Workflow, WRITING_STYLE_EXTRACTION_PROMPT, TranscriptRetry, requiredContextMessageIds, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
-import { MessageSearchInput, MessageSearchSource, WritingGuidanceInput, ContactMemoryInput, MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContinuityResetInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
+import { CatchUpInput, MessageSearchInput, MessageSearchSource, WritingGuidanceInput, ContactMemoryInput, MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContinuityResetInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
 import { ProfileRegistry, bounded } from './profiles.ts';
 import { assistantTurn, attention } from './assistant.ts';
 import { draftBudget, draftGenerator, type RemoteModel } from './draft-model.ts';
@@ -227,8 +227,9 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     if (request.routeOptions.url === '/v1/contact-names/import' && error && typeof error === 'object'
       && 'code' in error && error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') return reply.code(413).send({error:'body_too_large'});
     const route = request.routeOptions.url;
-    if ((route==='/v1/message-search' || route==='/v1/message-search/open') && error && typeof error==='object' && 'statusCode' in error
-      && (error.statusCode===400 || error.statusCode===413 || error.statusCode===415)) return reply.code(422).send({error:'invalid_search_input'});
+    if ((route==='/v1/reviews' || route==='/v1/message-search' || route==='/v1/message-search/open') && error && typeof error==='object' && 'statusCode' in error
+      && (error.statusCode===400 || error.statusCode===413 || error.statusCode===415))
+      return reply.code(422).send({error:route==='/v1/reviews'?'invalid_review_input':'invalid_search_input'});
     if (route && authRoutes.has(route) && error && typeof error === 'object' && 'statusCode' in error
       && (error.statusCode === 400 || error.statusCode === 413 || error.statusCode === 415))
       return reply.code(error.statusCode).send({ error: 'invalid_request' });
@@ -299,6 +300,7 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     label: registry?.list().find(p => p.profileId === scope.profileId)?.label ?? 'Original account', transition: registry?.current() ?? null,
     ...(z.object({ capabilities: z.literal('1') }).safeParse(request.query).success ? { capabilities: { pcQrDisplay, desktopBrowser, ownerInstructions: true, contactBookNames: true,
       ...(z.object({historyMedia:z.literal('1')}).safeParse(request.query).success ? {historyPaging:true,privateMediaCache:true} : {}),
+      ...(z.object({catchUp:z.literal('1')}).safeParse(request.query).success ? {catchUp:true} : {}),
       ...(z.object({messageSearch:z.literal('1')}).safeParse(request.query).success ? {messageSearch:true} : {}),
       ...(z.object({continuity:z.literal('1')}).safeParse(request.query).success ? {conversationContinuity:true} : {}),
       ...(z.object({writingGuidance:z.literal('1')}).safeParse(request.query).success ? {writingGuidance:true} : {}) } } : {}) }));
@@ -438,18 +440,28 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     const messages=options.store.recentMessages(accountId,id,100,now());
     return{messages,watermark:options.store.historyWatermark(accountId,id,messages.map(m=>m.id))};
   });
-  const checkSearchSession=(request:FastifyRequest)=>{
+  const checkHistorySession=(request:FastifyRequest)=>{
     // A session admitted before body parsing may have expired or been revoked.
     if (publicPeers.has(request) && !ownerSessions?.authenticate(request.headers.authorization)) throw ownerAuthRequired();
   };
+  app.post('/v1/reviews',async request=>{
+    checkHistorySession(request);
+    if (blocked()) throw new DomainError('profile_transition_in_progress',409);
+    const active=registry?.scope();
+    if (active && (active.profileId!==scope.profileId || active.revision!==scope.revision || active.accountId!==accountId))
+      throw new DomainError('profile_scope_changed',409);
+    const input=CatchUpInput.safeParse(request.body);
+    if (!input.success) throw new DomainError('invalid_review_input',422);
+    return options.store.catchUp(accountId,input.data,now());
+  });
   app.post('/v1/message-search',async request=>{
-    checkSearchSession(request);
+    checkHistorySession(request);
     const input=MessageSearchInput.safeParse(request.body);
     if (!input.success) throw new DomainError('invalid_search_input',422);
     return options.store.searchMessages(accountId,input.data,now());
   });
   app.post('/v1/message-search/open',async request=>{
-    checkSearchSession(request);
+    checkHistorySession(request);
     const source=MessageSearchSource.safeParse(request.body);
     if (!source.success) throw new DomainError('invalid_search_input',422);
     return options.store.openSearchSource(accountId,source.data,now());

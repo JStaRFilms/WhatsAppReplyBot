@@ -1,5 +1,6 @@
 import { MessageSearch } from './message-search.ts';
-import type { MessageSearchInput, MessageSearchSource } from './api.ts';
+import { readCatchUp, reviewWindow } from './catch-up.ts';
+import type { CatchUpDigest, CatchUpInput, MessageSearchInput, MessageSearchSource } from './api.ts';
 import { WritingGuidanceStore } from './writing-guidance.ts';
 import { ContactMemoryStore } from './contact-memory.ts';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
@@ -296,10 +297,12 @@ export class SqliteStore {
       expiresAt:typeof record.historyExpiresAt === 'number' ? record.historyExpiresAt : null,
       mediaIdentity:historyDigest(value)};
   }
-  private searchEvidence(payload:string|undefined) {
+  private searchEvidence(payload:string|undefined):RawHistoryEvidence {
     const evidence=this.rawEvidence(payload);
-    if (payload && payload.includes('historySearchRestricted') && z.object({historySearchRestricted:z.literal(true)}).safeParse(JSON.parse(payload)).success)
-      return {...evidence,searchRestricted:true};
+    if (payload && payload.includes('historySearchRestricted') && z.object({historySearchRestricted:z.literal(true)}).safeParse(JSON.parse(payload)).success) {
+      const {activityMedia:_media,...restricted}=evidence;
+      return {...restricted,searchRestricted:true};
+    }
     return evidence;
   }
   private invalidateSearch(accountId:string) {
@@ -311,7 +314,10 @@ export class SqliteStore {
       if (!nested) this.db.exec('BEGIN');
       const result=read(new MessageSearch(this.db,accountId,{
         conversation:id=>this.conversation(accountId,id),
-        raw:(id,transport)=>this.searchEvidence(this.waMessage(accountId,id,transport)),
+        raw:(id,transport)=>{
+          const payload=this.waMessage(accountId,id,transport);
+          return {present:payload!==undefined,evidence:this.searchEvidence(payload)};
+        },
         resolve:(group,copies)=>this.resolveHistorySource(accountId,{id:group.id,memberIds:group.mapped},copies,now),
       }));
       if (!nested) this.db.exec('COMMIT');
@@ -321,6 +327,12 @@ export class SqliteStore {
       if (error instanceof DomainError) throw error;
       throw new DomainError('search_unavailable',503);
     }
+  }
+  catchUp(accountId:string,input:CatchUpInput,asOf:number):CatchUpDigest {
+    const window=reviewWindow(input,asOf);
+    try {
+      return this.searchRead(accountId,asOf,reader=>readCatchUp(this.db,accountId,reader,window));
+    } catch { throw new DomainError('review_unavailable',503); }
   }
   searchMessages(accountId:string,input:MessageSearchInput,now=Date.now()) {
     return this.searchRead(accountId,now,reader=>reader.search(input));
@@ -535,9 +547,11 @@ export class SqliteStore {
     const expires = [...candidates.map(m => m.media?.expiresAt ?? null),...allEvidence.map(e => e.expiresAt)].filter((n): n is number => n !== null);
     const expiresAt = expires.length ? Math.min(...expires) : null;
     const identity = (m: Message, i: number) => {
-      const quote = m.quotedMessageId ? this.read('messages',accountId,m.quotedMessageId,Message) : undefined;
+      // Quote normalization only needs identity, never the quoted contact's content.
+      const quote = m.quotedMessageId ? this.db.prepare(`SELECT conversation_id AS conversationId,
+        json_extract(payload,'$.transportId') AS transportId FROM messages WHERE account_id=? AND id=?`).get(accountId,m.quotedMessageId) : undefined;
       const ref = m.quotedMessageId ? /^wa:([^:]+):(.+)$/.exec(m.quotedMessageId) : null;
-      const transport = quote && group.memberIds.includes(quote.conversationId) ? quote.transportId
+      const transport = quote && typeof quote.conversationId==='string' && group.memberIds.includes(quote.conversationId) ? quote.transportId
         : ref && group.memberIds.includes(ref[1] ?? '') ? ref[2] : undefined;
       return eventIdentity({...m,quotedMessageId:transport ? 'wa:'+group.id+':'+transport : m.quotedMessageId},evidence[i]?.mediaIdentity ?? null);
     };
@@ -986,8 +1000,12 @@ export class SqliteStore {
       if (old.deleted) payload = JSON.stringify({deleted:true});
       else {
         const next = z.record(z.string(),z.unknown()).parse(JSON.parse(payload));
+        // Ordinary media is never searchable, but saving it again is not a restrictive replay.
+        const incoming=old.activityMedia || old.plainPlaceholder ? this.searchEvidence(payload) : undefined;
+        const ordinaryMedia=incoming?.activityMedia && (old.plainPlaceholder || incoming.mediaIdentity===old.mediaIdentity
+          && historyDigest(incoming.activityMedia)===historyDigest(old.activityMedia));
         payload = JSON.stringify({...next,...(old.conflict ? {historyConflict:true} : {}),
-          ...('searchRestricted' in old && old.searchRestricted ? {historySearchRestricted:true} : {}),
+          ...(old.searchRestricted && !ordinaryMedia ? {historySearchRestricted:true} : {}),
           ...(old.viewOnce ? {historyViewOnce:true} : {}),...(old.expiresAt !== null ? {historyExpiresAt:Math.min(old.expiresAt,this.rawEvidence(payload).expiresAt ?? Infinity)} : {})});
       }
     }
@@ -995,10 +1013,10 @@ export class SqliteStore {
     this.db.prepare('INSERT INTO wa_messages VALUES(?,?,?,?) ON CONFLICT(account_id,conversation_id,transport_id) DO UPDATE SET payload=excluded.payload').run(accountId, conversationId, transportId, payload);
     const evidence=this.searchEvidence(payload);
     // A search-only decoder restriction must not invalidate AI or media state.
-    const historyState=(raw:RawHistoryEvidence)=>historyDigest({...raw,searchRestricted:undefined});
+    const historyState=(raw:RawHistoryEvidence)=>historyDigest({...raw,searchRestricted:undefined,activityMedia:undefined,plainPlaceholder:undefined});
     const sourceChanged = previous !== undefined && historyState(this.rawEvidence(previous)) !== historyState(evidence);
     if (sourceChanged || evidence.deleted || evidence.conflict || evidence.viewOnce || evidence.unverifiedRaw
-      || evidence.expiresAt!==null || ('searchRestricted' in evidence && evidence.searchRestricted)) this.invalidateSearch(accountId);
+      || evidence.expiresAt!==null || evidence.searchRestricted) this.invalidateSearch(accountId);
     this.bumpHistory(accountId,conversationId,sourceChanged);
     if (sourceChanged) this.suppressAsr(accountId,conversationId,transportId);
     const message=this.eventMessages(accountId,conversationId,transportId)[0];

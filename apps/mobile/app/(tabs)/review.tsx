@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import type { Conversation, Draft } from '@replybot/core/contracts';
 import { Page, EmptyConnection } from '../../components/ui';
 import { Avatar } from '../../components/avatar';
+import { CatchUp } from '../../components/catch-up';
 import { DraftCard } from '../../components/draft-card';
 import { useApp } from '../../lib/app-state';
 import { useLocalDraftIds } from '../../lib/local-drafts';
@@ -39,6 +40,7 @@ export default function Review() {
   return <View style={{flex:1,justifyContent:'center',alignItems:'center',padding:24,gap:10,backgroundColor:palette.background}}>
     <Text style={{color:palette.text,fontFamily:fonts.semibold,fontSize:20}}>Review replies</Text>
     <Text style={{color:palette.muted,fontFamily:fonts.regular,fontSize:14}}>Choose a chat to check a draft or take over.</Text>
+    <CatchUp/>
     {stale>0 && <Pressable accessibilityRole="button" disabled={clearing || status!=='online'} onPress={()=>{
       setClearing(true);
       void client.dismissStaleDrafts(randomUUID()).then(()=>refresh()).catch(error=>{
@@ -123,6 +125,7 @@ function MobileReview() {
   );
 
   return <Page title="Review">
+    <CatchUp/>
     {!hasAny && <View style={{ paddingVertical: 24, gap: 6 }}>
       <Text style={{ fontFamily: fonts.semibold, fontSize: 16, color: palette.text }}>All caught up</Text>
       <Text style={{ fontFamily: fonts.regular, fontSize: 14, color: palette.muted }}>No drafts need review right now.</Text>

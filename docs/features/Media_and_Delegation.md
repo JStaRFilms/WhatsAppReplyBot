@@ -57,6 +57,26 @@ confirmed payload. Budgets still count/reserve each component. Unknown outcomes
 keep reservations; original grants remain subject to owner pause/revocation.
 No model action can create or alter grants. Existing finite records still parse.
 
+## Delegation activity
+
+Open **Delegation activity** from a direct chat’s reply rules to inspect its
+current allowance. The report uses the last authenticated snapshot and its
+server time. It does not fetch messages, change permissions or send anything.
+An expired or exhausted allowance may still be recorded as active. Remaining
+units exclude reservations and do not imply permission to send.
+
+`apps/mobile/lib/delegation-activity.ts` matches the account, physical chat
+and grant ID before counting components. It separates automatic replies from
+owner-approved assistant replies. A reaction plus text counts as two units.
+An unknown outcome keeps its reservation. Acceptance does not prove delivery
+or reading. If recorded outcomes do not reconcile with the allowance, treat
+the breakdown as incomplete. Linked chats and earlier allowances are excluded.
+
+Open handovers and the handover hold describe the chat, not a particular
+allowance. Marking a card handled can leave the hold in place. The report
+does not infer that an objective was completed. It uses no private tasks,
+message content, new database fields, model calls or background jobs.
+
 ## Verification
 
 49 tests, strict typechecks, web export and isolated media/count/date browser

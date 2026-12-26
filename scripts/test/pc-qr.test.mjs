@@ -80,11 +80,21 @@ test('scope change and cancellation while OS launch is pending cannot acknowledg
     assert.deepEqual(f.acks.map(a => a.state), ['expired']);
   } finally { release(); f.dispose(); }
 });
+test('manual viewer stops if the original pairing disappears or is replaced',async()=>{
+  for(const next of [{state:'disconnected'},{...status,pairingId:'B'}]){
+    let reads=0;
+    const f=fixture({ttl:4000,readStatus:async()=>++reads===1?{state:'connecting',pairingId:'A'}:reads===2?next:{...status,pairingId:'B'}});
+    try {
+      await f.viewer.request(intent,{manual:true,pairingId:'A'});
+      assert.equal(reads,2);assert.equal(f.opens(),0);assert.equal(f.exists(),false);
+    } finally {f.dispose();}
+  }
+});
 test('stale backend request state never writes QR and manual P does not send display acknowledgements', async () => {
-  const f = fixture({ readStatus: async () => ({ ...status, pcDisplay: { requestId: 'other', state: 'requested' } }) });
+  const f = fixture({ readStatus: async () => ({ ...status, pairingId:'A', pcDisplay: { requestId: 'other', state: 'requested' } }) });
   try {
     await f.viewer.request(intent); assert.equal(f.opens(), 0);
-    await f.viewer.request({ ...intent, requestId: 'manual' }, { manual: true });
+    await f.viewer.request({ ...intent, requestId: 'manual' }, { manual: true, pairingId:'A' });
     assert.equal(f.opens(), 1); assert.equal(f.exists(), false);
     assert.deepEqual(f.acks.map(a => a.state), ['expired']);
   } finally { f.dispose(); }

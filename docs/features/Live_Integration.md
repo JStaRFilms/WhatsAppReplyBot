@@ -21,10 +21,13 @@ browser origins. Phone setup does not expose the OpenRouter key.
 
 ## Cancelling a link
 
-Settings opts into `pairingId` with `?pairing=1` on `GET /v1/whatsapp` and
+Settings and the PC launcher opt into `pairingId` with `?pairing=1` on `GET /v1/whatsapp` and
 `POST /v1/whatsapp/connect`. The ID follows one unpaired attempt across QR
 rotations and automatic retries. Expiry of the PC viewer only ends that display;
-Settings can still show the current QR on this device.
+Settings can still show the current QR on this device. While Link is pending,
+Settings keeps checking status so the owner can cancel an active attempt.
+The manual PC viewer stops when its attempt ends or changes. Press P again
+to view a new attempt.
 
 `POST /v1/whatsapp/cancel` takes `requestId` and `pairingId` under the same
 owner and profile checks. It stops pending retries, clears the QR and expires

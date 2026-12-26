@@ -66,6 +66,23 @@ test('missing display result and each explicit display state have honest fallbac
   }
 });
 
+test('polling exposes Cancel during pending Link and a late Link cannot restore its QR',async()=>{
+  const f=whatsappFixture(),link=deferred();
+  const active={state:'connecting',pairingId:'00000000-0000-4000-8000-000000000001',qr:null,error:null,historyMessages:0};
+  f.app.perform=async(path,schema,payload)=>{
+    f.calls.push({path,payload});
+    return path.includes('/connect')?link.promise:{state:'disconnected',qr:null,error:null,historyMessages:0};
+  };
+  f.render();f.h.flush();await settle();
+  button(f.render(),'Link WhatsApp').props.onPress();
+  f.respond(async()=>active);f.timers.at(-1)();await settle();
+  const cancel=button(f.render(),'Cancel pairing');
+  assert.equal(cancel.props.disabled,false);cancel.props.onPress();await settle();
+  assert.equal(f.calls[1].payload.pairingId,active.pairingId);
+  link.resolve({...active,state:'qr',qr:'late-qr'});await settle();
+  assert.match(text(f.render()),/Not linked/);assert.doesNotMatch(text(f.render()),/Cancel pairing|Waiting for QR scan/);
+});
+
 test('expired PC viewer leaves local QR available and Cancel pairing targets only the observed attempt',async()=>{
   const pairingId='00000000-0000-4000-8000-000000000001';
   for(const platform of ['android','web']){

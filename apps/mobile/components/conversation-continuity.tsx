@@ -87,6 +87,6 @@ export function ConversationContinuityDetails({conversationId,colors}: {conversa
       </View> : <Text style={copy}>There’s no summary yet. Otherme can summarize earlier messages as this chat grows.</Text>}
       {!!feedback && <Text accessibilityLiveRegion="polite" style={copy}>{feedback}</Text>}
     </>}
-    <Text style={copy}>Otherme does not keep long-term memories about this contact.</Text>
+    <Text style={copy}>Resetting a summary does not erase contact memory.</Text>
   </>;
 }

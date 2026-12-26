@@ -5,7 +5,7 @@ import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { Action, OwnerAction, DomainError, Workflow, WRITING_STYLE_EXTRACTION_PROMPT, TranscriptRetry, requiredContextMessageIds, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
-import { MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContinuityResetInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
+import { ContactMemoryInput, MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContinuityResetInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
 import { ProfileRegistry, bounded } from './profiles.ts';
 import { assistantTurn, attention } from './assistant.ts';
 import { draftBudget, draftGenerator, type RemoteModel } from './draft-model.ts';
@@ -359,6 +359,10 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     ...(z.object({extractionPrompt:z.literal('1')}).safeParse(request.query).success ? {extractionPrompt:WRITING_STYLE_EXTRACTION_PROMPT} : {})}));
   app.post('/v1/owner-instructions', {bodyLimit:80*1024}, async request => flow.setOwnerInstructions(OwnerInstructionsInput.parse(request.body)));
   app.get('/v1/conversations/:id/continuity', async request => flow.continuity(Id.parse(request.params).id));
+  app.get('/v1/conversations/:id/memories', async request =>
+    flow.contactMemories(Id.parse(request.params).id));
+  app.post('/v1/conversations/:id/memories', async request =>
+    flow.changeContactMemory(Id.parse(request.params).id,ContactMemoryInput.parse(request.body)));
   app.post('/v1/conversations/:id/continuity/reset', async request =>
     flow.resetContinuity(Id.parse(request.params).id,ContinuityResetInput.parse(request.body).requestId));
   app.get('/v1/contact-names', async () => options.store.contactNameSettings(accountId));

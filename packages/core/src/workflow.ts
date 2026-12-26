@@ -7,7 +7,7 @@ import { buildContext, CONTEXT_INPUT_BUDGET } from './context.ts';
 import { partialMessage, automaticTrigger } from './history.ts';
 import { held, OWNER_COOLDOWN, pauseState } from './pause.ts';
 import { SqliteStore, type ContextInputs, type HistoryRead } from './store.ts';
-import { OwnerInstructions, OwnerInstructionsInput, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult, DismissAllDraftsResult, DismissStaleDraftsInput, EditMessageInput, MessageMutationResult, ConversationContinuity } from './api.ts';
+import { ContactMemoryInput, type ContactMemories, OwnerInstructions, OwnerInstructionsInput, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult, DismissAllDraftsResult, DismissStaleDraftsInput, EditMessageInput, MessageMutationResult, ConversationContinuity } from './api.ts';
 
 export type MessageMutation = { kind: 'edit'; text: string } | { kind: 'delete' };
 const reactionClockSkewMs = 2 * 60 * 1000;
@@ -624,6 +624,17 @@ export class Workflow {
     return this.request(requestId,{operation:'viewed-messages',conversationId,messageIds},z.object({viewed:z.literal(true)}),() => {
       this.conversation(conversationId); this.store.markViewedMessages(this.accountId,conversationId,messageIds); return {viewed:true};
     });
+  }
+  contactMemories(conversationId:string): ContactMemories {
+    if (this.suspended) throw new DomainError('profile_transition_in_progress');
+    return this.store.memory.inspect(this.accountId,conversationId,this.clock());
+  }
+  changeContactMemory(conversationId:string,raw:ContactMemoryInput): ContactMemories {
+    const input = ContactMemoryInput.parse(raw);
+    // Cache only a revision. A retry must never return erased text or bypass current consent.
+    this.request(input.requestId,{operation:'contact-memory',conversationId,input},z.object({revision:z.number()}),
+      () => this.store.memory.change(this.accountId,conversationId,input,this.clock()));
+    return this.contactMemories(conversationId);
   }
   continuity(conversationId:string): ConversationContinuity {
     return this.store.continuity(this.accountId,conversationId,this.clock());

@@ -1,3 +1,4 @@
+import { ContactMemoryStore } from './contact-memory.ts';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { HistoryCursor, historyDigest, eventIdentity, partialMessage, automaticTrigger, type RawHistoryEvidence, type HistorySource } from './history.ts';
@@ -67,6 +68,7 @@ export interface HistoryRead {
 
 export class SqliteStore {
   private readonly db: DatabaseSync;
+  readonly memory: ContactMemoryStore;
   constructor(path = ':memory:') {
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
@@ -156,6 +158,7 @@ export class SqliteStore {
         expires_at REAL,last_used REAL NOT NULL,PRIMARY KEY(account_id,profile_id,source_key,content_id));
       CREATE INDEX IF NOT EXISTS asr_source ON asr_attempts(account_id,conversation_id,transport_id);
       UPDATE asr_attempts SET state='unknown' WHERE state='reserved';`);
+    this.memory = new ContactMemoryStore(this.db,this);
     this.pruneAsr(Date.now());
   }
   private asrKey(source:AsrSource):string {
@@ -821,6 +824,8 @@ export class SqliteStore {
       this.clearSummaries(accountId,alias);
       this.currentSummary(accountId,group,-Infinity);
     }
+    if (group.aiBlocked) this.memory.revoke(accountId,canonical);
+    else this.memory.invalidate(accountId,group.id);
     if(group.aiBlocked)this.suppressAsr(accountId,canonical);
     else for(const row of this.db.prepare(`SELECT message_id AS id FROM asr_attempts WHERE account_id=?
       AND conversation_id IN (SELECT value FROM json_each(?)) AND state IN ('reserved','complete')`).all(accountId,JSON.stringify(group.memberIds))){
@@ -848,8 +853,11 @@ export class SqliteStore {
     this.bumpHistory(accountId,conversationId,sourceChanged);
     if (sourceChanged) this.suppressAsr(accountId,conversationId,transportId);
     const message=this.eventMessages(accountId,conversationId,transportId)[0];
-    if (sourceChanged || evidence.deleted || evidence.conflict || evidence.viewOnce)
-      this.currentSummary(accountId,this.historyGroup(accountId,conversationId),-Infinity);
+    if (sourceChanged || evidence.deleted || evidence.conflict || evidence.viewOnce) {
+      const group = this.historyGroup(accountId,conversationId);
+      this.currentSummary(accountId,group,-Infinity);
+      this.memory.invalidate(accountId,group.id);
+    }
     if(evidence.deleted || evidence.viewOnce || evidence.conflict
       || message && this.historySource(accountId,conversationId,message.id)?.state!=='available')this.suppressAsr(accountId,conversationId,transportId);
   }
@@ -866,7 +874,11 @@ export class SqliteStore {
     if(!this.db.isTransaction){this.transaction(()=>this.saveModelConsent(accountId,consent));return;}
     this.db.prepare('INSERT INTO account_settings(account_id,model_consent) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET model_consent=excluded.model_consent')
       .run(accountId, consent ? 1 : 0);
-    if(!consent) { this.suppressAsr(accountId); this.clearSummaries(accountId); }
+    if (!consent) {
+      this.memory.revoke(accountId);
+      this.suppressAsr(accountId);
+      this.clearSummaries(accountId);
+    }
   }
   ownerInstructions(accountId: string): OwnerInstructions {
     const row = this.db.prepare('SELECT owner_instructions AS text,owner_instructions_revision AS revision FROM account_settings WHERE account_id=?').get(accountId);
@@ -1025,6 +1037,8 @@ export class SqliteStore {
     const previous = this.conversation(record.accountId,record.id);
     this.put('conversations', Conversation.parse(record));
     const group = this.historyGroup(record.accountId,record.id);
+    if (previous && previous.contactId !== record.contactId) this.memory.reassign(record.accountId,group.id);
+    else if (group.aiBlocked) this.memory.revoke(record.accountId,group.id);
     if(group.aiBlocked) {
       this.suppressAsr(record.accountId,record.id);
       this.clearSummaries(record.accountId,group.id);
@@ -1056,8 +1070,10 @@ export class SqliteStore {
     const changed=!!previous && JSON.stringify(content(previous)) !== JSON.stringify(content(message));
     this.bumpHistory(message.accountId,message.conversationId,changed);
     const group = this.historyGroup(message.accountId,message.conversationId);
-    if (changed || group.memberIds.length > 1 && !previous && this.eventMessages(message.accountId,group.id,message.transportId).length > 1)
+    if (changed || group.memberIds.length > 1 && !previous && this.eventMessages(message.accountId,group.id,message.transportId).length > 1) {
       this.currentSummary(message.accountId,group,-Infinity);
+      this.memory.invalidate(message.accountId,group.id);
+    }
     if(changed || message.media?.viewOnce || message.media?.access==='expired')this.suppressAsr(message.accountId,message.conversationId,message.transportId);
   }
   drafts(accountId: string, conversationId?: string): Draft[] { return this.list('drafts', accountId, Draft, conversationId); }

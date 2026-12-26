@@ -198,6 +198,43 @@ export class SqliteStore {
         expires_at REAL,last_used REAL NOT NULL,PRIMARY KEY(account_id,profile_id,source_key,content_id));
       CREATE INDEX IF NOT EXISTS asr_source ON asr_attempts(account_id,conversation_id,transport_id);
       UPDATE asr_attempts SET state='unknown' WHERE state='reserved';`);
+    this.transaction(()=>{
+      const existed=!!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='outbox_transports'").get();
+      this.db.exec(`CREATE TABLE IF NOT EXISTS outbox_transports (
+        outbox_id TEXT NOT NULL, component_index INTEGER NOT NULL,
+        account_id TEXT NOT NULL, conversation_id TEXT NOT NULL, transport_id TEXT NOT NULL,
+        PRIMARY KEY(outbox_id,component_index)) WITHOUT ROWID;`);
+      if (!existed) {
+        this.db.exec(`INSERT INTO outbox_transports(outbox_id,component_index,account_id,conversation_id,transport_id)
+          SELECT o.id,p.key,o.account_id,o.conversation_id,json_extract(p.value,'$.transportId')
+          FROM outbox o,json_each(o.payload,'$.components') p
+          WHERE json_type(o.payload,'$.components')='array'
+            AND CASE WHEN p.type='object' THEN json_type(p.value,'$.transportId') END='text'`);
+      }
+      this.db.exec(`CREATE INDEX IF NOT EXISTS outbox_transports_lookup
+          ON outbox_transports(account_id,conversation_id,transport_id);
+        CREATE TRIGGER IF NOT EXISTS outbox_transports_insert AFTER INSERT ON outbox BEGIN
+          DELETE FROM outbox_transports WHERE outbox_id=NEW.id;
+          INSERT INTO outbox_transports(outbox_id,component_index,account_id,conversation_id,transport_id)
+            SELECT NEW.id,p.key,NEW.account_id,NEW.conversation_id,json_extract(p.value,'$.transportId')
+            FROM json_each(NEW.payload,'$.components') p
+            WHERE json_type(NEW.payload,'$.components')='array'
+              AND CASE WHEN p.type='object' THEN json_type(p.value,'$.transportId') END='text';
+        END;
+        CREATE TRIGGER IF NOT EXISTS outbox_transports_update AFTER UPDATE ON outbox
+        WHEN OLD.id IS NOT NEW.id OR OLD.account_id IS NOT NEW.account_id
+          OR OLD.conversation_id IS NOT NEW.conversation_id OR OLD.payload IS NOT NEW.payload BEGIN
+          DELETE FROM outbox_transports WHERE outbox_id IN (OLD.id,NEW.id);
+          INSERT INTO outbox_transports(outbox_id,component_index,account_id,conversation_id,transport_id)
+            SELECT NEW.id,p.key,NEW.account_id,NEW.conversation_id,json_extract(p.value,'$.transportId')
+            FROM json_each(NEW.payload,'$.components') p
+            WHERE json_type(NEW.payload,'$.components')='array'
+              AND CASE WHEN p.type='object' THEN json_type(p.value,'$.transportId') END='text';
+        END;
+        CREATE TRIGGER IF NOT EXISTS outbox_transports_delete AFTER DELETE ON outbox BEGIN
+          DELETE FROM outbox_transports WHERE outbox_id=OLD.id;
+        END;`);
+    });
     this.tasks = new OwnerTaskStore(this.db,this,(account,member,id,now)=>
       this.searchRead(account,now,reader=>reader.ordinaryText(member,id)));
     this.memory = new ContactMemoryStore(this.db,this);

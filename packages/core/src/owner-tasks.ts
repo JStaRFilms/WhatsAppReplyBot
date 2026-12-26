@@ -68,10 +68,13 @@ export class OwnerTaskStore {
 
   private ownerProvenance(m:Message,members:string[]) {
     const matches=this.db.prepare(`SELECT o.conversation_id AS chat,json_extract(o.payload,'$.origin') AS origin,
-      json_extract(o.payload,'$.authoredAs') AS author, json_extract(p.value,'$.kind') AS kind,
-      json_extract(p.value,'$.state') AS state, json_extract(p.value,'$.text') AS text
-      FROM outbox o, json_each(o.payload,'$.components') p WHERE o.account_id=? AND o.conversation_id IN (SELECT value FROM json_each(?))
-      AND json_extract(p.value,'$.transportId')=? LIMIT 2`).all(m.accountId,JSON.stringify(members),m.transportId);
+      json_extract(o.payload,'$.authoredAs') AS author,
+      json_extract(o.payload,'$.components['||t.component_index||'].kind') AS kind,
+      json_extract(o.payload,'$.components['||t.component_index||'].state') AS state,
+      json_extract(o.payload,'$.components['||t.component_index||'].text') AS text
+      FROM outbox_transports t INDEXED BY outbox_transports_lookup JOIN outbox o ON o.id=t.outbox_id
+      WHERE t.account_id=? AND t.conversation_id IN (SELECT value FROM json_each(?)) AND t.transport_id=? LIMIT 2`)
+      .all(m.accountId,JSON.stringify(members),m.transportId);
     const part=matches[0];
     if (!part) return 'phone';
     return matches.length===1 && m.source==='live' && part.chat===m.conversationId && part.origin==='owner_manual' && part.author==='owner_written'

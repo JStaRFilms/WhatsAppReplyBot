@@ -1,6 +1,6 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {load,hooks,nodes}=require('./render-harness.cjs');
+const {load,hooks,nodes,label}=require('./render-harness.cjs');
 
 const palette={background:'#fff',border:'#ddd',text:'#111',accent:'#06c',muted:'#777',surface:'#eee',outgoing:'#def',auto:'#0a0'};
 const fonts={bold:'bold',medium:'medium',regular:'regular',semibold:'semibold'};
@@ -54,11 +54,36 @@ test('empty inbox search shows only real history and explicit local drafts; sear
   const row=list.props.renderItem({item:list.props.data[0]});assert.equal(row.props.conversation.id,'contact');assert.equal(row.props.last,undefined);
 });
 
-function renderChatRow(conversation,last,localDraft=false){
-  const component=load('components/chat-row.tsx',{'react':{memo:fn=>fn},'react-native':{Pressable:'Pressable',Text:'Text',View:'View'},
+function renderChatRow(conversation,last,localDraft=false,extra={},app={}){
+  const h=hooks();
+  const component=load('components/chat-row.tsx',{'react':h.react,'react-native':{Pressable:'Pressable',Text:'Text',View:'View',PanResponder:{create:panHandlers=>({panHandlers})}},
+    '../lib/app-state':{useApp:()=>({palette,...app})},
     '@replybot/core/contracts':{},'../lib/theme':{fonts},'./avatar':{Avatar:'Avatar'},'./chat-badge':{ChatBadge:'ChatBadge'}});
-  return component.ChatRow({conversation,last,pending:false,unread:0,localDraft,palette,onOpen(){}});
+  const row=component.ChatRow({conversation,last,pending:false,unread:0,localDraft,palette,onOpen(){},...extra});
+  return typeof row.type==='function' ? h.render(()=>row.type(row.props)) : row;
 }
+
+test('Android swipe reveals three AI actions, ignores vertical scroll and requires a separate tap',async()=>{
+  const c={...conversation('chat','Alex'),kind:'direct',mode:'draft_only',control:'manual'};
+  const changes=[],calls=[],props={onActions:id=>changes.push(id)};
+  const app={status:'online',control:async(...args)=>{calls.push(args);return c;}};
+  const row=renderChatRow(c,null,false,props,app);
+  const capture=row.props.onMoveShouldSetPanResponderCapture;
+  assert.equal(capture(null,{numberActiveTouches:1,dx:-25,dy:80}),false);
+  assert.equal(capture(null,{numberActiveTouches:1,dx:-60,dy:4}),true);
+  row.props.onPanResponderRelease(null,{dx:-60});
+  assert.deepEqual(changes,['chat']);assert.deepEqual(calls,[]);
+  for(const [name,action] of [['Resume AI','resume'],['Snooze 5 min','extend'],['Pause indefinitely','indefinite']]){
+    const open=renderChatRow(c,null,false,{...props,actionsOpen:true},app);
+    const button=label(open,name);assert.equal(button.props.disabled,false);
+    button.props.onPress();button.props.onPress();await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(calls.pop(),['chat',action]);assert.equal(calls.length,0);
+    assert.equal(changes.at(-1),null);
+  }
+  assert.equal(renderChatRow({...c,excluded:true},null,false,props,app).props.onLongPress,undefined);
+  const paused=renderChatRow({...c,pause:{indefinite:true}},null,false,{...props,actionsOpen:true},app);
+  assert.equal(label(paused,'Snooze 5 min').props.disabled,true);
+});
 test('contact-only rows are labeled to start a conversation',()=>{
   const row=renderChatRow(conversation('contact','Contact'),undefined);
   assert.ok(nodes(row).some(node=>node.type==='Text'&&node.props.children==='Start conversation'));

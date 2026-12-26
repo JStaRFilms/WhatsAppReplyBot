@@ -13,7 +13,7 @@ const web = Platform.OS === 'web';
 const webSwipeStyle: { touchAction?: 'pan-y' } = web ? { touchAction: 'pan-y' } : {};
 const webNoOutline = web ? ({ outlineStyle: 'none', outlineWidth: 0 } as Record<string, unknown>) : undefined;
 const time = new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit'});
-export const MessageBubble = memo(function MessageBubble({ message, quoted, onSelect, onQuote, onEdit, onDelete, onQuoteSource, onOpenMedia, visible=false, active=true, wide=false, colors, onReact }: { message: Message; active?:boolean; visible?:boolean; onOpenMedia?:(message:Message)=>void; onQuoteSource?:(id:string)=>void; quoted?: Message; onSelect: (message: Message) => void; onQuote: (message: Message) => void; onEdit?: (message: Message) => void; onDelete?: (message: Message) => void; wide?:boolean; colors?:Palette; onReact?:(message:Message,anchor:ReactionAnchor)=>void }) {
+export const MessageBubble = memo(function MessageBubble({ message, quoted, onSelect, onQuote, onEdit, onDelete, onQuoteSource, onOpenMedia, visible=false, retainPreview=false, active=true, wide=false, colors, onReact }: { message: Message; active?:boolean; visible?:boolean; retainPreview?:boolean; onOpenMedia?:(message:Message)=>void; onQuoteSource?:(id:string)=>void; quoted?: Message; onSelect: (message: Message) => void; onQuote: (message: Message) => void; onEdit?: (message: Message) => void; onDelete?: (message: Message) => void; wide?:boolean; colors?:Palette; onReact?:(message:Message,anchor:ReactionAnchor)=>void }) {
   const { palette:theme, snapshot } = useApp(); const palette=colors ?? theme; const owner = message.direction === 'outbound';
   const deleted = message.deleted === true;
   const media = deleted ? null : message.media;
@@ -26,11 +26,15 @@ export const MessageBubble = memo(function MessageBubble({ message, quoted, onSe
     if (!wide || !onReact) return onSelect(message);
     reactionTrigger.current?.measureInWindow((x,y,width,height)=>onReact(message,{x,y,width,height}));
   };
-  const inlineTime = wide && !deleted && !media && !message.quotedMessageId && !message.statusReply && !text.includes('\n');
+  const sticker=media?.kind==='sticker' || media?.kind==='animated_sticker';
+  const photo=media?.kind==='image';
+  const inlineTime = !deleted && !media && !message.quotedMessageId && !message.statusReply && !text.includes('\n');
   const footer = <View style={{flexDirection:'row',alignItems:'center',justifyContent:'flex-end',gap:4,
-    alignSelf:inlineTime ? 'flex-end' : undefined,marginTop:inlineTime ? 0 : wide ? 3 : 4}}>
+    alignSelf:'flex-end',marginTop:inlineTime ? 0 : 3,
+    ...(sticker ? {backgroundColor:owner ? palette.outgoing : palette.surface,borderRadius:12,paddingHorizontal:7,paddingVertical:2} : {}),
+    ...(photo ? {paddingHorizontal:6,paddingBottom:3} : {})}}>
     <Text style={{fontFamily:fonts.regular,fontSize:wide ? 11 : 12,textAlign:'right',flexShrink:1,color:owner ? palette.outgoingMuted : palette.muted}}>
-      {owner ? message.authorship === 'assistant_written' ? 'AI · ' : message.authorship === 'owner_edited_assistant' ? 'Edited by you · ' : wide ? '' : 'You · ' : ''}
+      {owner ? message.authorship === 'assistant_written' ? 'AI · ' : message.authorship === 'owner_edited_assistant' ? 'Edited by you · ' : '' : ''}
       {!deleted && message.editedAt !== undefined ? 'Edited · ' : ''}{time.format(message.occurredAt)}
     </Text>
     {!deleted && owner && <OutgoingStatus receipt={message.outgoingReceipt} simulated={snapshot?.demo}/>}
@@ -71,14 +75,14 @@ export const MessageBubble = memo(function MessageBubble({ message, quoted, onSe
       openReactions();
     },
   } : {};
-  return <View {...webRowProps} style={{alignItems:owner ? 'flex-end' : 'flex-start',paddingBottom:wide ? 2 : 6}}>
+  return <View {...webRowProps} style={{alignItems:owner ? 'flex-end' : 'flex-start',paddingBottom:2}}>
     <View style={{ flexDirection: owner ? 'row-reverse' : 'row', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
     <Animated.View {...swipe.panHandlers} style={{ ...webSwipeStyle, maxWidth: web ? '82%' : '86%', flexShrink: 1, transform: [{ translateX: translation }] }}>
-    <View {...webBubbleProps} style={{paddingHorizontal:wide ? 11 : 12,paddingVertical:wide ? 7 : 8,borderRadius:wide ? 11 : 16,
+    <View {...webBubbleProps} style={{paddingHorizontal:sticker ? 0 : photo ? 3 : 11,paddingVertical:sticker ? 0 : photo ? 3 : 7,borderRadius:wide ? 11 : 16,
         borderTopRightRadius:wide ? owner ? 3 : 11 : owner ? 4 : 16,borderTopLeftRadius:wide ? owner ? 11 : 3 : owner ? 16 : 4,
         ...(inlineTime ? {flexDirection:'row' as const,flexWrap:'wrap' as const,justifyContent:'space-between' as const,columnGap:10,rowGap:2} : {}),
-        borderWidth:wide && !owner ? 1 : 0,borderColor:palette.border,maxWidth:wide ? 540 : undefined,
-        backgroundColor:owner ? palette.outgoing : palette.surface}}>
+        borderWidth:wide && !owner && !sticker ? 1 : 0,borderColor:palette.border,maxWidth:wide ? 540 : undefined,
+        backgroundColor:sticker ? 'transparent' : owner ? palette.outgoing : palette.surface}}>
     {deleted ? <Text style={{ fontFamily: fonts.regular, fontStyle: 'italic', color: owner ? palette.outgoingMuted : palette.muted, fontSize: 15, lineHeight: 22 }}>
       This message was deleted
     </Text> : <Pressable accessibilityRole="button" accessibilityLabel={'Message: '+(text || media?.kind || 'attachment')} accessibilityHint="Swipe right to quote. Hold to quote or react."
@@ -92,8 +96,8 @@ export const MessageBubble = memo(function MessageBubble({ message, quoted, onSe
       {message.statusReply && <Text style={{ color: palette.muted, fontFamily: fonts.regular, fontSize: 12, marginBottom: 8 }}>
         {message.statusContext ? 'Reply to your status: '+message.statusContext : 'Reply to your status · original unavailable'}
       </Text>}
-      {media?.kind==='audio' ? <AudioPlayback message={message} active={active}/> : media && <MediaAttachment message={message} visible={active && visible} onOpen={onOpenMedia}/>}
-      {!!text && <Text selectable style={{fontFamily:fonts.regular,color:palette.text,fontSize:wide ? 14 : 16,lineHeight:wide ? 20 : 24}}>{text}</Text>}
+      {media?.kind==='audio' ? <AudioPlayback message={message} active={active}/> : media && <MediaAttachment message={message} visible={active && visible} retainPreview={active && retainPreview} onOpen={onOpenMedia}/>}
+      {!!text && <Text selectable style={{fontFamily:fonts.regular,color:palette.text,fontSize:wide ? 14 : 16,lineHeight:wide ? 20 : 21,...(photo ? {paddingHorizontal:7,paddingTop:6} : {})}}>{text}</Text>}
     </Pressable>}
       {footer}
     </View>

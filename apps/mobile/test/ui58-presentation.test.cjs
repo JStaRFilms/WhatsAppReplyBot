@@ -59,6 +59,14 @@ function bubbleFixture() {
   render.calls=calls;
   return render;
 }
+test('stickers have no painted bubble and keep the outgoing receipt',()=>{
+  for(const kind of ['sticker','animated_sticker']){
+    const tree=bubbleFixture()({media:{kind},text:''});
+    const bubble=nodes(tree).find(n=>n.type==='animated').props.children;
+    assert.equal(bubble.props.style.backgroundColor,'transparent');
+    assert.ok(nodes(bubble).some(n=>n.type==='status'));
+  }
+});
 test('ui58 bubbles put status beside time, suppress only replaced generic placeholders and retain captions/emoji/reactions',()=>{
   const render=bubbleFixture();
   const tree=render({text:'[Unsupported attachment]',media:{kind:'video'}});

@@ -60,7 +60,7 @@ export function VideoPlayback({message,canPlay}:VideoPlaybackProps) {
     player.onloadedmetadata=()=>{
       if(!live)return;
       if(!current()){fail('Video source is unavailable. Retry to revalidate.');return;}
-      if(!Number.isFinite(player.duration) || player.duration<=0 || player.duration>300 || player.videoWidth>1920 || player.videoHeight>1080){fail('Video exceeds the supported duration or dimensions.');return;}
+      if(!Number.isFinite(player.duration) || player.duration<=0 || player.duration>300 || Math.max(player.videoWidth,player.videoHeight)>1920 || Math.min(player.videoWidth,player.videoHeight)>1080){fail('Video exceeds the supported duration or dimensions.');return;}
       loaded=true;setReady(true);setDuration(player.duration);
     };
     player.onplaying=()=>{if(!live)return;if(!current() || !authorized){fail('Video stopped. Press Retry, then Play to start again.');return;}setPlaying(true);};
@@ -73,7 +73,12 @@ export function VideoPlayback({message,canPlay}:VideoPlaybackProps) {
       unsubscribe=handle.subscribe(()=>{if(!handle?.getSnapshot())fail('Video source is unavailable. Retry to revalidate.');});
       if(!current() || !handle.uri.startsWith('blob:') || handle.mime!=='video/mp4' || handle.size>10*1024*1024){fail('A current private MP4 Blob is required.');return;}
       player.src=handle.uri;player.load();
-    }).catch(()=>{if(live)fail('Video could not load. Retry to revalidate its source.');});
+    }).catch(error=>{
+      if(!live)return;
+      fail(error instanceof Error && error.message==='Media is unsupported.'
+        ? 'Use an MP4 up to 10 MB, 5 minutes and 1080p. Portrait and landscape are supported.'
+        : 'Video could not load. Check your connection and retry.');
+    });
     return()=>{dispose();if(session.current===commands)session.current=null;};
   },[mediaCache,client,identity,attempt]);
   const control=(label:string,press:()=>void,disabled=false)=><Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={press}

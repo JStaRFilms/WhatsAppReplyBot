@@ -30,7 +30,7 @@ export class MediaDisplay {
         const v=content?.videoMessage;
         const seconds=Number(v?.seconds ?? 0),size=Number(v?.fileLength ?? 0),width=Number(v?.width ?? 0),height=Number(v?.height ?? 0);
         if(!v || v.gifPlayback || v.mimetype!=='video/mp4' || ![seconds,size,width,height].every(n=>Number.isFinite(n) && n>0)
-          || seconds>300 || size>10*1024*1024 || width>1920 || height>1080)state='unsupported';
+          || seconds>300 || size>10*1024*1024 || Math.max(width,height)>1920 || Math.min(width,height)>1080)state='unsupported';
         else mime='video/mp4';
       }else if(variant==='image'){
         if(!content?.imageMessage && !upload)state='unsupported';else mime='image/jpeg';

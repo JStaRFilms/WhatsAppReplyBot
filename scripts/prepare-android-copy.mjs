@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, copyFileSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -19,6 +19,8 @@ const files = [
   'packages/core/package.json', 'packages/core/tsconfig.json',
   'scripts/build-android.mjs', 'scripts/verify-apk.mjs', 'scripts/mobile-node.cjs',
 ];
+// Firebase's Android client configuration is packaged in the APK. The VPS key stays under .runtime.
+if (existsSync(join(root,'apps/mobile/google-services.json'))) files.push('apps/mobile/google-services.json');
 const sourceExtensions = new Set(['.ts', '.tsx', '.cjs', '.png', '.gif', '.webp']);
 function collect(relative) {
   for (const entry of readdirSync(join(root, relative), { withFileTypes: true })) {

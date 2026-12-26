@@ -10,7 +10,7 @@ for (const os of ['web', 'android']) test(`${os} font loading preserves the expe
   const { default: Root } = load('app/_layout.tsx', {
     'react-native': { View: 'view', useWindowDimensions: () => ({ height: 900 }) },
     'expo-router': {}, 'react-native-safe-area-context': {}, 'expo-status-bar': {},
-    './(tabs)/settings': {}, '../lib/local-drafts': {}, '../components/desktop-shell': {},
+    './(tabs)/settings': {}, '../lib/local-drafts': {}, '../lib/message-notifications':{useMessageNotifications(){}},'../components/desktop-shell': {},
     '../lib/app-state': { AppProvider },
     'expo-font': { FontDisplay: { SWAP: 'swap' }, useFonts(sources) { fonts = sources; return status; } },
     '@expo-google-fonts/inter/400Regular': { Inter_400Regular: 1 },

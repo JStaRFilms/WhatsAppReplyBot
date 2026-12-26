@@ -71,7 +71,10 @@ export function useConversationScroll(history: HistoryCache, id: string, loaded:
     position.atBottom = position.contentHeight - position.height - position.offset <= visibleBottom;
     setPositioned(position.positioned); setAtBottom(position.atBottom);
     setShowLatest(position.positioned && !position.following && !position.atBottom);
-    const visible=geometryPending()?[]:intersections();setVisibleIds(previous=>previous.join('\n')===visible.join('\n')?previous:visible);
+    if(!geometryPending()){
+      const visible=intersections();
+      setVisibleIds(previous=>previous.join('\n')===visible.join('\n')?previous:visible);
+    }
     setVisibilityRevision(value=>value+1);
     if (!position.atBottom || geometryPending()) cancelViewed();
     if(!geometryPending() && position.positioned && position.target===null && !restoring.current)saveAnchor();
@@ -247,7 +250,7 @@ export function useConversationScroll(history: HistoryCache, id: string, loaded:
     if(!isCurrent() || permittedRows.ids===null)return;
     if(preserve && !read.pending && position.positioned && position.target===null && !position.following && !restoring.current)restoring.current=position.anchor;
     stopRead(read);read.pending=true;read.preserveEditor ||= preserve;read.revision++;
-    cancelViewed();setVisibleIds([]);setVisibilityRevision(value=>value+1);measureRows();
+    cancelViewed();setVisibilityRevision(value=>value+1);measureRows();
   };
   refreshRead.current=invalidateRows;
   useLayoutEffect(() => {
@@ -298,7 +301,8 @@ export function useConversationScroll(history: HistoryCache, id: string, loaded:
   };
   const visibilityRead=read.revision,visibilityOffset=position.offset;
   return { scroll, content, editorSpace, position, positioned, atBottom, showLatest, latest, editorFocus, editorBlur,
-    visibleIds:geometryPending()?[]:visibleIds, visibilityRevision,
+    // Keep mounted previews while measuring, but never acknowledge stale visibility.
+    previewIds:visibleIds, visibleIds:geometryPending()?[]:visibleIds, visibilityRevision,
     refreshRows:invalidateRows,
     hasCurrentGeometry:()=>isCurrent() && !geometryPending(),
     isVisibilityCurrent:()=>isCurrent() && scroll.current!==null && read.revision===visibilityRead && position.offset===visibilityOffset && !geometryPending() && position.positioned && !position.dragging && position.target===null && !restoring.current,

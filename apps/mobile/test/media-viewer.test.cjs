@@ -20,6 +20,27 @@ function fixture(kind='viewer'){
   const render=()=>h.commit(draw);
   return {h,app,props,requests,response,events,handle,keys,draw,render,invalidate:()=>{valid=false;return render();}};
 }
+test('a pending layout retains a loaded preview but cannot start a download',async()=>{
+  const f=fixture('thumbnail');f.props.retainPreview=true;f.render();
+  assert.equal(f.requests.length,0);
+  f.props.visible=true;f.render();f.response.resolve(f.handle);await settle();f.render();
+  f.props.visible=false;
+  assert.equal(label(f.render(),'image attachment').props.source.uri,f.handle.uri);
+  assert.equal(f.requests.length,1);assert.equal(f.events.length,0);
+  f.props.retainPreview=false;f.render();f.render();assert.equal(f.events[0].kind,'release');
+  f.h.unmount();
+});
+test('portrait previews fill a taller frame and stickers stay square and uncropped',async()=>{
+  for(const kind of ['image','sticker','animated_sticker']){
+    const f=fixture('thumbnail');
+    f.props.message={...photo,media:{...photo.media,kind,width:720,height:1520}};
+    f.props.visible=true;f.render();f.response.resolve(f.handle);await settle();
+    const tree=f.render();
+    assert.equal(tree.props.style.aspectRatio,kind==='image'?0.75:1);
+    assert.equal(label(tree,kind+' attachment').props.contentFit,kind==='image'?'cover':'contain');
+    f.h.unmount();
+  }
+});
 test('explicit photo viewer requests only image, fits private local URI, respects safe areas and closes on back/Escape',async()=>{
   const f=fixture();f.render();assert.equal(f.requests.length,1);assert.equal(f.requests[0][1],'image');assert.equal(f.requests[0][2],'viewer');
   f.response.resolve(f.handle);await settle();const tree=f.render(),image=label(tree,'Full-screen photo');assert.equal(image.props.source.uri,'blob:private-synthetic');assert.equal(image.props.cachePolicy,'none');assert.equal(image.props.contentFit,'contain');

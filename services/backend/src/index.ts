@@ -10,6 +10,8 @@ import { createApp } from './server.ts';
 import { OpenRouterClient, ASR_PROVENANCE, resolveAudioModel } from './openrouter.ts';
 import { DEMO_ACCOUNT } from './seed.ts';
 import { hasSavedPairing, rootIdentifier, manageServer } from './launcher-startup.ts';
+import { firebaseSender } from './android-push.ts';
+import { readOwnerConfig } from './owner-auth.ts';
 
 const runtime = fileURLToPath(new URL('../../../.runtime/', import.meta.url));
 mkdirSync(runtime, { recursive: true, mode: 0o700 });
@@ -54,7 +56,11 @@ const replyClient = () => new OpenRouterClient({
   apiKey, allowRemote: true, ownerConsent: store.modelConsent(accountId),
   appName:process.env.OPENROUTER_APP_NAME || 'Otherme', appUrl:process.env.OPENROUTER_APP_URL || 'http://localhost:8081',
 });
-const app = createApp({ store, token, accountId, profileScope, ...(accountBackgroundDraftLimit === undefined ? {} : {accountBackgroundDraftLimit}),
+const publicOwner = readOwnerConfig();
+const firebaseKey=join(runtime,'firebase-messaging.json');
+const app = createApp({ store, token, accountId, profileScope,
+  ...(live && headless && existsSync(firebaseKey) ? {pushSender:firebaseSender(firebaseKey)} : {}), ...(publicOwner ? { publicOwner } : {}),
+  ...(accountBackgroundDraftLimit === undefined ? {} : {accountBackgroundDraftLimit}),
   ...(registry ? { profiles: { registry, activation, ...(owningLauncher ? { onQuiesced: operation => notifyQuiesced(operation.requestId) } : {}) } } : {}),
   launcher:{rootId,instanceId}, headless,
   desktopDir: fileURLToPath(new URL('../../../apps/mobile/dist/', import.meta.url)),

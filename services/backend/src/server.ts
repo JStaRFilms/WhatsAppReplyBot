@@ -1,6 +1,8 @@
+import { messagePreview, type PushSender } from './android-push.ts';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import { timingSafeEqual, randomUUID } from 'node:crypto';
+import { posix } from 'node:path';
 import { z } from 'zod';
 import { Action, OwnerAction, DomainError, Workflow, WRITING_STYLE_EXTRACTION_PROMPT, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
 import { MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContinuityResetInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
@@ -18,21 +20,31 @@ import { registerImageUploads } from './image-uploads.ts';
 import { desktopAvailable, isDesktopRequest, registerDesktop } from './desktop.ts';
 import { acceptsGzip, compressibleType, gzipAsync, minimumGzipBytes, varyOnEncoding } from './http-compression.ts';
 import { PcQrDisplay, type PcDisplayIntent } from './pc-display.ts';
+import { canonicalIp, isPublicHost, loginInput, OwnerSessions, publicIpHeader, publicOrigin, type OwnerConfig } from './owner-auth.ts';
 
 const Request = z.object({ requestId: z.string().min(1).max(96) });
 const Id = z.object({ id: z.string().min(1).max(128) });
 const MessageParams = Id.extend({ messageId: z.string().min(1).max(256) });
 const localOrigin = (origin: string) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+const privateEndpoint = /^\/v1\/(?:health|local-provision|launcher)(?:[/?]|$)/;
+const loginRoute = '/v1/auth/login';
+const logoutRoute = '/v1/auth/logout';
+const logoutOthersRoute = '/v1/auth/logout-others';
+const authRoutes = new Set([loginRoute, logoutRoute, logoutOthersRoute]);
+const emptyBody = z.object({}).strict();
+const ownerAuthRequired = () => new DomainError('owner_auth_required', 401);
 export function createApp(options: { store: SqliteStore; token: string; accountId?: string; profileScope?: ProfileScope;
   profiles?: { registry: ProfileRegistry; onQuiesced?: (operation: ProfileOperation) => Promise<void>; activation?: boolean; drainTimeoutMs?: number };
   desktopDir?: string; headless?: boolean; onPcDisplay?: (intent: PcDisplayIntent) => Promise<void>;
   onShutdownPhase?: (phase: 'gating' | 'transport' | 'requests' | 'reply-work' | 'workflow' | 'profile-transition' | 'storage' | 'stopped') => void;
   now?: () => number; seed?: boolean; remoteModel?: RemoteModel; accountBackgroundDraftLimit?: number;
-  whatsapp?: { authDir: string; requireOwnerLock?: boolean }; allowedOrigins?: string[]; launcher?: { rootId:string; instanceId:string } }) {
+  whatsapp?: { authDir: string; requireOwnerLock?: boolean }; allowedOrigins?: string[]; launcher?: { rootId:string; instanceId:string };
+  publicOwner?: OwnerConfig; pushSender?: PushSender }) {
   // Outlast the upstream's usual 90s idle pool, but bound incomplete request bodies.
   // Neither timeout cuts off admitted work during the graceful drain.
   const app = Fastify({ logger: false, bodyLimit: 16384, trustProxy: false, keepAliveTimeout: 95_000, requestTimeout: 120_000 });
   const now = options.now ?? Date.now;
+  const ownerSessions = options.publicOwner && new OwnerSessions(options.publicOwner, now);
   const accountBackgroundDraftLimit = options.accountBackgroundDraftLimit ?? null;
   const accountId = options.accountId ?? (options.whatsapp ? 'whatsapp-owner' : DEMO_ACCOUNT);
   const scope = Object.freeze(ProfileScope.parse(options.profileScope ?? { profileId: 'original', accountId, revision: 0 }));
@@ -52,7 +64,7 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
   if (gated || options.profiles?.activation) flow.suspendAccount(!options.profiles?.activation);
   if (options.profiles?.activation) gated = false;
   const allowedOrigin = (origin: string) => localOrigin(origin) || (options.allowedOrigins ?? []).includes(origin);
-  const replyWindow=new ReplyWindow(async(message,isCurrent)=>{
+  const replyWindow=new ReplyWindow(async(message,isCurrent,presence)=>{
     if(blocked() || !isCurrent() || whatsapp && (whatsapp.snapshot().state!=='connected' || !options.remoteModel || !options.store.modelConsent(accountId)))return;
     const c=flow.effectiveConversation(message.conversationId);
     const grant=options.store.grants(accountId,c.id).find(g=>g.state==='active');
@@ -66,9 +78,18 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     const current=flow.effectiveConversation(c.id);const allowance=options.store.grants(accountId,c.id).find(g=>g.state==='active');
     const latest=options.store.draft(accountId,draft.id);
     if(automaticDecision(current,flow.effectiveConversations(),accountId,now(),message.source,allowance)==='auto'
-      && latest?.state==='pending' && !latest.edited)await dispatch(flow.autoSend(latest.id,'window-auto-'+latest.id).id);
-  },5000,(message,isCurrent)=>whatsapp?.beginPresence(message.conversationId,isCurrent) ?? (()=>{}));
+      && latest?.state==='pending' && !latest.edited){
+      const outbox=flow.autoSend(latest.id,'window-auto-'+latest.id);
+      presence?.trackOutbox(outbox.id);
+      await dispatch(outbox.id);
+    }
+  },5000,(message,isCurrent)=>whatsapp?.schedulePresence(message.conversationId,isCurrent));
   const whatsapp=options.whatsapp ? new WhatsAppAdapter(flow,options.whatsapp.authDir,async message=>{
+    if (!blocked() && options.pushSender && ownerSessions) {
+      const id=flow.store.historyGroup(accountId,message.conversationId).id;
+      const chat=flow.store.conversation(accountId,id);
+      ownerSessions.notify(id,messagePreview(chat?.name,message),options.pushSender);
+    }
     if(!blocked() && options.remoteModel && options.store.modelConsent(accountId))await replyWindow.enqueue(message);
   },()=>replyWindow.clear(),now,options.whatsapp.requireOwnerLock) : undefined;
   const media:MediaService=new MediaService(async (message,ownerVideo)=>{
@@ -111,30 +132,54 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
   }});
   const generateDraft=draftGenerator(flow,options.remoteModel,media,audio,now,accountBackgroundDraftLimit);
   const mediaReplies=new Map<string,()=>void>();
-  // Run the peer and Origin checks before CORS can answer a preflight.
+  const publicPeers = new WeakMap<object, string>();
+  // Run the peer, endpoint and Origin checks before CORS can answer a preflight.
   app.addHook('onRequest', async (request, reply) => {
     const ip = request.ip.replace(/^::ffff:/,'');
     if (!(ip === '::1' || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip))) return reply.code(403).send({ error: 'private_network_only' });
     const origin = request.headers.origin;
-    if (origin && !allowedOrigin(origin)) return reply.code(403).send({ error: 'origin_denied' });
+    const forwardedIp = request.headers[publicIpHeader];
+    if (forwardedIp !== undefined || isPublicHost(request.headers.host)) {
+      if (!ownerSessions) return reply.code(503).send({ error: 'public_auth_unavailable' });
+      if (origin !== undefined && origin !== publicOrigin) return reply.code(403).send({ error: 'origin_denied' });
+      let path: string;
+      try { path = posix.normalize(decodeURIComponent(request.url.split('?', 1)[0] ?? '')); }
+      catch { return reply.code(400).send({ error: 'invalid_request' }); }
+      if (privateEndpoint.test(path) || privateEndpoint.test(request.routeOptions.url ?? ''))
+        return reply.code(404).send({ error: 'private_endpoint' });
+      // Only a local Caddy may supply a rate-limit key. Direct connections use the socket IP.
+      const loopback = ip === '::1' || ip.startsWith('127.');
+      const clientIp = loopback && forwardedIp !== undefined
+        ? (typeof forwardedIp === 'string' ? canonicalIp(forwardedIp) : undefined)
+        : canonicalIp(ip);
+      if (!clientIp) return reply.code(400).send({ error: 'invalid_public_ip' });
+      publicPeers.set(request, clientIp);
+    } else if (origin && !allowedOrigin(origin)) return reply.code(403).send({ error: 'origin_denied' });
   });
   app.register(cors, {
-    origin: (origin, callback) => callback(null, !!origin && allowedOrigin(origin)),
+    origin: (origin, callback) => callback(null, !!origin && (origin === publicOrigin || allowedOrigin(origin))),
     maxAge: 60, exposedHeaders: ['X-Otherme-Profile', 'X-Otherme-Revision', 'X-Otherme-Media-Version'],
   });
   app.addHook('onRequest', async (request, reply) => {
-    // The router decodes literal segments before these hooks. Check its matched
-    // route too, so an encoded API prefix cannot inherit public-asset access.
+    const route = request.routeOptions.url;
+    const publicRequest = publicPeers.has(request);
+    // Check the matched route too, so an encoded API prefix cannot inherit asset access.
     if (options.desktopDir && ['GET', 'HEAD'].includes(request.method)
-      && isDesktopRequest(request.url) && isDesktopRequest(request.routeOptions.url ?? request.url)) return;
-    if (request.url === '/v1/health' || request.url === '/v1/local-provision' || request.method === 'OPTIONS') return;
-    const auth = request.headers.authorization;
-    const provided = Buffer.from(auth?.startsWith('Bearer ') ? auth.slice(7) : '');
-    const expected = Buffer.from(options.token);
-    if (!provided.length || provided.length !== expected.length || !timingSafeEqual(provided, expected))
-      return reply.code(401).send({ error: 'owner_auth_required' });
-    const path = request.url.split('?')[0];
+      && isDesktopRequest(request.url) && isDesktopRequest(route ?? request.url)) return;
+    if (request.method === 'OPTIONS') return;
+    if (publicRequest) {
+      if (route !== loginRoute && !ownerSessions?.authenticate(request.headers.authorization)) throw ownerAuthRequired();
+    } else {
+      if (route && authRoutes.has(route)) return reply.code(404).send({ error: 'public_endpoint_only' });
+      if (request.url === '/v1/health' || request.url === '/v1/local-provision') return;
+      const auth = request.headers.authorization;
+      const provided = Buffer.from(auth?.startsWith('Bearer ') ? auth.slice(7) : '');
+      const expected = Buffer.from(options.token);
+      if (!provided.length || provided.length !== expected.length || !timingSafeEqual(provided, expected)) throw ownerAuthRequired();
+    }
     if (shutdownStarted) return reply.code(503).send({ error: 'service_stopping' });
+    if (publicRequest && route && authRoutes.has(route)) return;
+    const path = request.url.split('?')[0];
     if (path === '/v1/session' || path === '/v1/launcher' || /^\/v1\/profile-operations\/[^/]+$/.test(path ?? '')) return;
     if (options.profileScope) {
       const profile = request.headers['x-otherme-profile']; const revision = request.headers['x-otherme-revision'];
@@ -180,6 +225,10 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
   app.setErrorHandler((error, request, reply) => {
     if (request.routeOptions.url === '/v1/contact-names/import' && error && typeof error === 'object'
       && 'code' in error && error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') return reply.code(413).send({error:'body_too_large'});
+    const route = request.routeOptions.url;
+    if (route && authRoutes.has(route) && error && typeof error === 'object' && 'statusCode' in error
+      && (error.statusCode === 400 || error.statusCode === 413 || error.statusCode === 415))
+      return reply.code(error.statusCode).send({ error: 'invalid_request' });
     if (error instanceof DomainError) return reply.code(error.status).send({ error: error.code });
     if (error instanceof z.ZodError) return reply.code(422).send({ error: 'invalid_request' });
     return reply.code(500).send({ error: 'service_error' });
@@ -202,6 +251,40 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
   };
   const dispatch = (id: string) => whatsapp ? whatsapp.dispatch(id) : flow.dispatch(id, async () => ({ state: 'accepted', transportId: 'demo-'+randomUUID() }));
   const ready = () => whatsapp?.requireReady();
+  app.post('/v1/android/notifications', async request => {
+    const key=ownerSessions?.authenticate(request.headers.authorization);
+    if (!publicPeers.has(request) || !key || !ownerSessions) throw ownerAuthRequired();
+    const {token}=z.object({token:z.string().min(20).max(4096).nullable()}).parse(request.body);
+    if (token && !options.pushSender) throw new DomainError('notifications_unavailable',503);
+    if (!ownerSessions.registerPhone(key,token)) throw new DomainError('phone_session_required',403);
+    return {ok:true};
+  });
+  app.get('/v1/android/notifications/:id', async request => {
+    if (!publicPeers.has(request)) throw ownerAuthRequired();
+    const conversationId=ownerSessions?.alertTarget(Id.parse(request.params).id);
+    if (!conversationId) throw new DomainError('notification_expired',404);
+    return {conversationId};
+  });
+  app.post(loginRoute, { bodyLimit: 8192 }, async (request, reply) => {
+    const ip = publicPeers.get(request);
+    if (!ownerSessions || !ip) throw new DomainError('public_endpoint_only', 404);
+    const result = await ownerSessions.login(loginInput.parse(request.body), ip);
+    if (result.retryAfter !== undefined)
+      return reply.code(429).header('Retry-After', result.retryAfter).send({ error: 'login_rate_limited' });
+    if (!result.token) throw ownerAuthRequired();
+    return { token: result.token };
+  });
+  for (const route of [logoutRoute, logoutOthersRoute]) {
+    app.post(route, async request => {
+      // Recheck after body parsing in case another request revoked this session.
+      const key = ownerSessions?.authenticate(request.headers.authorization);
+      if (!ownerSessions || !key) throw ownerAuthRequired();
+      emptyBody.parse(request.body);
+      if (route === logoutRoute) ownerSessions.logout(key);
+      else ownerSessions.logoutOthers(key);
+      return { ok: true };
+    });
+  }
   app.get('/v1/health', async () => ({ demo: !whatsapp, service: 'ready', whatsapp: whatsapp?.snapshot().state ?? 'disconnected', model: options.remoteModel ? 'openai/gpt-6-luna' : 'local-demo' }));
   // Minimal authenticated status for the Windows launcher. Never return chat data or pairing secrets.
   app.get('/v1/launcher', async () => {

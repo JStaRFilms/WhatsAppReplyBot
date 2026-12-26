@@ -10,6 +10,7 @@ import { Inter_600SemiBold } from '@expo-google-fonts/inter/600SemiBold';
 import { Inter_700Bold } from '@expo-google-fonts/inter/700Bold';
 import { AppProvider, useApp } from '../lib/app-state';
 import { LocalDraftProvider } from '../lib/local-drafts';
+import { useMessageNotifications } from '../lib/message-notifications';
 import { DesktopShell } from '../components/desktop-shell';
 export const unstable_settings = { initialRouteName: '(tabs)' };
 const web = process.env.EXPO_OS === 'web';
@@ -18,6 +19,7 @@ const fontSources = web ? Object.fromEntries(Object.entries(inter).map(([name, a
   [name, { uri: asset, display: FontDisplay.SWAP }])) : inter;
 
 function Navigation() {
+  useMessageNotifications();
   const { palette, dark } = useApp();
   return <SafeAreaView edges={['top','left','right']} style={{ flex: 1, backgroundColor: palette.background }}>
     <StatusBar style={dark ? 'light' : 'dark'}/>

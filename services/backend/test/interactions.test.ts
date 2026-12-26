@@ -9,14 +9,14 @@ import { normalizeWhatsApp } from '../src/whatsapp-normalize.ts';
 
 const chat='123@s.whatsapp.net';
 const owner='456@s.whatsapp.net';
-function setup(maxUnits=5) {
+function setup(maxUnits=5, waitForGap?: () => Promise<void>) {
   let now=1000;const store=new SqliteStore();
   store.saveConversation({id:chat,accountId:'a',contactId:chat,name:'Synthetic',kind:'direct',mode:'auto_reply',excluded:false,control:'assistant_allowed',workflowVersion:1,policyVersion:1,lastHumanActivityAt:0,hours:null});
   const raw:WAMessage={key:{remoteJid:chat,id:'target',fromMe:true},messageTimestamp:1,message:{conversation:'Synthetic owner target'}};
   const target=normalizeWhatsApp(raw,'a',chat,'live');assert.ok(target);store.saveMessage(target);
   store.saveWaMessage('a',chat,'target',JSON.stringify({protobuf:Buffer.from(proto.WebMessageInfo.encode(raw).finish()).toString('base64')}));
   const inbound=normalizeWhatsApp({...raw,key:{...raw.key,id:'input',fromMe:false}},'a',chat,'live');assert.ok(inbound);store.saveMessage(inbound);
-  const flow=new Workflow(store,'a',()=>now,async ms=>{now+=ms;});flow.setModelConsent(true,'consent');
+  const flow=new Workflow(store,'a',()=>now,async ms=>{if(waitForGap)await waitForGap();now+=ms;});flow.setModelConsent(true,'consent');
   const grant=flow.propose(chat,{kind:'delegate',maxUnits,expiresAt:100000},'grant');flow.confirm(grant.id,grant.payloadHash,'confirm');
   const presence:string[]=[];const sent:{text:string;quote:string | null}[]=[];
   type Socket=ReturnType<typeof makeWASocket>;
@@ -135,21 +135,42 @@ test('socket loss during an accepted burst cancels only its unsent parts',async(
     assert.equal(store.grants('a',chat)[0]?.successfulUnits,1);assert.equal(store.grants('a',chat)[0]?.reservedUnits,0);
   }finally{await adapter.stop();store.close();}
 });
-test('presence spans the quiet window and generation, and an old cleanup cannot clear a new turn',async t=>{
-  t.mock.timers.enable({apis:['setTimeout','setInterval']});const {store,adapter,inbound,presence}=setup();
-  let release:()=>void=()=>{};
-  const window=new ReplyWindow(async()=>{await new Promise<void>(resolve=>{release=resolve;});},5000,(message,current)=>adapter.beginPresence(message.conversationId,current));
-  try{
-    const first=window.enqueue(inbound);await flush();assert.deepEqual(presence,['composing']);
-    t.mock.timers.tick(5000);await flush();assert.equal(presence.at(-1),'composing');
-    const cleanup=adapter.beginPresence(chat,()=>true);await flush();const nextCleanup=adapter.beginPresence(chat,()=>true);await flush();
-    const length=presence.length;cleanup();await flush();assert.equal(presence.length,length);
-    release();await first;await flush();assert.equal(presence.length,length);
-    nextCleanup();await flush();assert.equal(presence.at(-1),'paused');
-    const before=presence.length;await window.enqueue({...inbound,id:'backfill',source:'backfill'});assert.equal(presence.length,before);
-  }finally{await window.close();await adapter.stop();store.close();}
+test('a replacement starts a fresh typing delay bounded by three and seven seconds',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','setInterval']});
+  let draw=0;t.mock.method(Math,'random',()=>draw);
+  for(const [sample,delay] of [[0,3000],[1-Number.EPSILON,7000]] as const){
+    draw=0;
+    const {store,adapter,inbound,presence}=setup();
+    let release=()=>{};
+    const window=new ReplyWindow(async()=>{await new Promise<void>(resolve=>{release=resolve;});},5000,
+      (message,current)=>adapter.schedulePresence(message.conversationId,current));
+    try{
+      const first=window.enqueue(inbound);
+      t.mock.timers.tick(2500);await flush();assert.deepEqual(presence,[]);
+      draw=sample;
+      const latest=window.enqueue({...inbound,id:'next'});await first;
+      t.mock.timers.tick(delay-1);await flush();assert.deepEqual(presence,[]);
+      t.mock.timers.tick(1);await flush();assert.deepEqual(presence,['composing']);
+      if(delay<5000){t.mock.timers.tick(5000-delay);await flush();}
+      release();await latest;await flush();assert.deepEqual(presence,['composing','paused']);
+    }finally{release();await window.close();await adapter.stop();store.close();}
+  }
 });
-test('presence clears immediately on owner controls, new input and consent loss and never starts in ineligible chats',async()=>{
+test('a delayed replacement pauses visible typing and ignores stale cleanup',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','setInterval']});t.mock.method(Math,'random',()=>0);
+  const {store,adapter,presence}=setup();
+  try{
+    const previous=adapter.schedulePresence(chat,()=>true);assert.ok(previous);
+    t.mock.timers.tick(3000);await flush();assert.deepEqual(presence,['composing']);
+    const next=adapter.schedulePresence(chat,()=>true);assert.ok(next);
+    await flush();assert.deepEqual(presence,['composing','paused']);
+    t.mock.timers.tick(3000);await flush();previous.finish();await flush();
+    assert.deepEqual(presence,['composing','paused','composing']);
+    next.finish();await flush();assert.equal(presence.at(-1),'paused');
+  }finally{await adapter.stop();store.close();}
+});
+test('presence clears immediately on owner controls, new input and consent loss and never starts in ineligible chats',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','setInterval']});t.mock.method(Math,'random',()=>0);
   for(const cause of ['pause','composer','owner','incoming','consent','draft','excluded','capacity','identity'] as const){
     const {store,flow,adapter,presence,inbound}=setup();
     try{
@@ -157,27 +178,76 @@ test('presence clears immediately on owner controls, new input and consent loss 
       if(cause==='excluded')store.saveConversation({...flow.conversation(chat),excluded:true});
       if(cause==='capacity'){const grant=store.grants('a',chat)[0];assert.ok(grant);store.saveGrant({...grant,successfulUnits:5});}
       if(cause==='identity')adapter['verifiedSocket']=undefined;
-      const cleanup=adapter.beginPresence(chat,()=>true);await flush();
-      if(['draft','excluded','capacity','identity'].includes(cause)){assert.deepEqual(presence,[],cause);cleanup();continue;}
+      const scheduled=adapter.schedulePresence(chat,()=>true);
+      t.mock.timers.tick(3000);await flush();
+      if(['draft','excluded','capacity','identity'].includes(cause)){assert.deepEqual(presence,[],cause);continue;}
       assert.deepEqual(presence,['composing']);
       if(cause==='pause')flow.pause(chat,'pause');
       if(cause==='composer')flow.composer(chat,true,'typing');
       if(cause==='owner')flow.observe({...inbound,id:'human',transportId:'human',direction:'outbound'},true);
       if(cause==='incoming')flow.observe({...inbound,id:'new',transportId:'new'});
       if(cause==='consent')flow.setModelConsent(false,'revoke');
-      await flush();assert.equal(presence.at(-1),'paused',cause);cleanup();
+      await flush();assert.equal(presence.at(-1),'paused',cause);scheduled?.finish();
     }finally{await adapter.stop();store.close();}
   }
 });
-test('grant expiry and source-window cancellation clear presence, while presence errors cannot make sends unknown',async t=>{
-  t.mock.timers.enable({apis:['setInterval']});const {store,flow,adapter,presence,advance,socket}=setup(2);
+test('grant expiry and source-window cancellation clear visible presence',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','setInterval']});t.mock.method(Math,'random',()=>0);
+  const {store,adapter,presence,advance}=setup(2);
   try{
-    adapter.beginPresence(chat,()=>true);await flush();advance(100000);t.mock.timers.tick(1000);await flush();assert.equal(presence.at(-1),'paused');
-    advance(-100000);let current=true;adapter.beginPresence(chat,()=>current);await flush();current=false;t.mock.timers.tick(1000);await flush();assert.equal(presence.at(-1),'paused');
-    socket.sendPresenceUpdate=async()=>{throw new Error('Synthetic presence failure');};
-    const queued=queue(flow,{kind:'text_sequence',messages:[{text:'one'},{text:'two'}],reason:'test'});
-    const result=await adapter.dispatch(queued.id);await flush();assert.equal(result.state,'accepted');assert.equal(store.grants('a',chat)[0]?.successfulUnits,2);
+    adapter.schedulePresence(chat,()=>true);t.mock.timers.tick(3000);await flush();
+    advance(100000);t.mock.timers.tick(1000);await flush();assert.deepEqual(presence,['composing','paused']);
+    advance(-100000);let current=true;
+    adapter.schedulePresence(chat,()=>current);t.mock.timers.tick(3000);await flush();
+    current=false;t.mock.timers.tick(1000);await flush();assert.deepEqual(presence,['composing','paused','composing','paused']);
   }finally{await adapter.stop();store.close();}
+});
+test('pending presence never appears after a cleared window, consent loss, or disconnect',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','setInterval']});t.mock.method(Math,'random',()=>0);
+  for(const cause of ['clear','consent','disconnect'] as const){
+    const {store,flow,adapter,inbound,presence}=setup();
+    const window=new ReplyWindow(async()=>{},5000,(message,current)=>adapter.schedulePresence(message.conversationId,current));
+    try{
+      const reply=window.enqueue(inbound);
+      t.mock.timers.tick(2999);await flush();assert.deepEqual(presence,[],cause);
+      if(cause==='clear')window.clear();
+      if(cause==='consent')flow.setModelConsent(false,'revoke');
+      if(cause==='disconnect')await adapter.stop();
+      t.mock.timers.tick(5001);await reply;await flush();assert.deepEqual(presence,[],cause);
+    }finally{await window.close();await adapter.stop();store.close();}
+  }
+});
+test('a fast reply skips typing and a sequence gap shares the original delay',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','setInterval']});t.mock.method(Math,'random',()=>1-Number.EPSILON);
+  for(const sequence of [false,true]){
+    let releaseGap=()=>{};
+    const units=sequence ? 2 : 1;
+    const {store,flow,adapter,inbound,sent,presence,socket}=setup(units,
+      sequence ? ()=>new Promise<void>(resolve=>{releaseGap=resolve;}) : undefined);
+    const sendPresence=socket.sendPresenceUpdate;
+    socket.sendPresenceUpdate=async(state,jid)=>{
+      await sendPresence(state,jid);
+      if(state==='composing')throw new Error('Synthetic presence failure');
+    };
+    const window=new ReplyWindow(async(_message,_current,typing)=>{
+      const queued=queue(flow,sequence ? {kind:'text_sequence',messages:[{text:'one'},{text:'two'}],reason:'test'}
+        : {kind:'text',text:'one',reason:'test'});
+      typing?.trackOutbox(queued.id);
+      assert.equal((await adapter.dispatch(queued.id)).state,'accepted');
+    },5000,(message,current)=>adapter.schedulePresence(message.conversationId,current));
+    try{
+      const reply=window.enqueue(inbound);
+      t.mock.timers.tick(5000);await flush();
+      assert.deepEqual(sent.map(s=>s.text),['one']);assert.deepEqual(presence,[]);
+      if(!sequence)assert.equal(store.grants('a',chat)[0]?.successfulUnits,1);
+      t.mock.timers.tick(1999);await flush();assert.deepEqual(presence,[]);
+      t.mock.timers.tick(1);await flush();assert.deepEqual(presence,sequence ? ['composing'] : []);
+      releaseGap();await reply;await flush();
+      assert.deepEqual(sent.map(s=>s.text),sequence ? ['one','two'] : ['one']);
+      assert.deepEqual(presence,sequence ? ['composing','paused'] : []);
+      assert.equal(store.grants('a',chat)[0]?.successfulUnits,units);
+    }finally{releaseGap();await window.close();await adapter.stop();store.close();}
+  }
 });
 
 test('quoting a LID-addressed message preserves the physical quote envelope and avoids false historyConflict on echo',async()=>{

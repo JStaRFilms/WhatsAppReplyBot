@@ -4,7 +4,7 @@ import Constants from 'expo-constants';
 import { z } from 'zod';
 import { Conversation, Draft } from '@replybot/core/contracts';
 import { ClientSnapshot, ProfileScope, ProfileOperation, SessionDiscovery, ProfileTransitionInput, ProfileTransitionResult } from '@replybot/core/api';
-import { ApiClient, ApiError, ReadError, sameScope } from './api';
+import { ApiClient, ApiError, ReadError, publicService, sameScope } from './api';
 import { HistoryCache } from './history-cache';
 import { MediaCache } from './media-cache';
 import { PendingIntents } from './pending-intents';
@@ -22,6 +22,9 @@ interface Controller {
   operation: ProfileOperation | null; profileBusy: boolean; profileNotice: string | null;
   continueProfile: () => Promise<void>; transitionProfile: (input: ProfileTransitionInput) => Promise<void>;
   refresh: () => Promise<void>; clearError: () => void; reportError: (message: string) => void;
+  publicAccess: boolean;
+  signIn: (email: string, password: string) => Promise<void>;
+  signOut: (others: boolean) => Promise<void>;
   connect: (url: string, token?: string) => Promise<void>;
   setTheme: (choice: ThemeChoice) => void;
   composer: (id: string,hasText: boolean) => Promise<void>;
@@ -255,7 +258,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
             if(authRequired || reason instanceof ApiError && reason.code==='client_upgrade_required') {
               setPolling(false);replaceBinding(null);latestDiscovery.current=null;setDiscovery(null);
             }
-            setReadError(reason instanceof Error ? reason.message : 'Could not refresh from the Otherme service.');
+            setReadError(authRequired && credentials.current?.url===publicService ? 'Your session ended. Sign in again.'
+              : reason instanceof Error ? reason.message : 'Could not refresh from the Otherme service.');
             return;
           }
           await new Promise<void>(resolve=>{
@@ -350,6 +354,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } catch (reason) {
       if(connectionEpoch.current===epoch){setStatus('offline');setPcStatus('offline');setError(reason instanceof Error ? reason.message : 'Connection failed.');}
     }
+  };
+  const signIn = async (email:string,password:string) => {
+    const epoch=connectionEpoch.current;
+    const token=await ApiClient.signIn(email,password);
+    if (epoch===connectionEpoch.current) await connect(publicService,token);
+  };
+  const signOut = async (others:boolean) => {
+    const saved=credentials.current;
+    if (!saved || saved.url!==publicService) return;
+    try {
+      await new ApiClient(saved.url,saved.token).signOut(others);
+    } catch (reason) {
+      if (others || !(reason instanceof ApiError && reason.code==='owner_auth_required')) throw reason;
+    }
+    if (others || credentials.current!==saved) return;
+    ++connectionEpoch.current;
+    readRun.current?.abort.abort();
+    credentials.current=null;pendingRestore.current=undefined;persistedSession.current=null;
+    ownTransition.current=null;latestDiscovery.current=null;highRevision.current=-1;
+    replaceBinding(null);setDiscovery(null);setOperation(null);setProfileNotice(null);setProfileBusy(false);
+    setHasSavedCredential(false);setPolling(false);setStatus('offline');setPcStatus('offline');
+    setError(null);setReadError(null);
+    sessionWrites.current=sessionWrites.current.catch(()=>{}).then(()=>saveSetting('replybot-session',''));
+    await sessionWrites.current;
   };
   const continueProfile = async () => {
     const descriptor=latestDiscovery.current;
@@ -447,7 +475,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
   return <Context value={{snapshot,status,error:error ?? readError,pcStatus,snapshotFresh,hasSavedCredential,palette:dark?palettes.dark:palettes.light,dark,themeChoice,baseUrl,client,history,mediaCache,clock,
     acceptedScope:client.scope ?? null,sessionKey:String(binding.epoch)+':'+JSON.stringify(client.scope ?? null),discovery,operation,profileBusy,profileNotice,
-    refresh,connect,continueProfile,transitionProfile,perform,mutate,intents,composer,viewed,viewedMessages,control,
+    publicAccess:baseUrl===publicService,signIn,signOut,refresh,connect,continueProfile,transitionProfile,perform,mutate,intents,composer,viewed,viewedMessages,control,
     clearError:()=>{setError(null);setReadError(null);},reportError:message=>{if(current(binding))setError(message);},
     setTheme:choice=>{setThemeChoice(choice);void saveSetting('replybot-theme',choice).catch(()=>setError('Theme preference could not be saved.'));}}}>
     {children}

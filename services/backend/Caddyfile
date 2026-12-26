@@ -1,0 +1,13 @@
+otherme.jstarstudios.com {
+	bind 161.97.115.79
+	header {
+		Referrer-Policy no-referrer
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+	}
+	@internal path /v1/local-provision /v1/launcher /v1/health
+	respond @internal 404
+	reverse_proxy 127.0.0.1:3210 {
+		header_up X-Otherme-Public-IP {http.request.remote.host}
+	}
+}

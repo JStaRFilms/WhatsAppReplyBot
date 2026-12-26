@@ -110,24 +110,24 @@ for(const kind of ['reaction','permissions','pause'])test('ui63 '+kind+' opening
   const queued=[...f.timers.values()].find(t=>t.delay===600),tree=f.render();
   if(kind==='reaction')nodes(tree).find(n=>n.type==='bubble').props.onSelect({id:'photo'});
   if(kind==='permissions')label(tree.props.header,'Contact permissions').props.onPress();
-  if(kind==='pause')nodes(tree).find(n=>n.type==='pause').props.onDialogVisibilityChange(true);
+  if(kind==='pause')nodes(tree.props.header).find(n=>n.type==='pause').props.onDialogVisibilityChange(true);
   assert.equal([...f.timers.values()].filter(t=>t.delay===600).length,0,'cancel before render/effect');
   queued.fn();assert.deepEqual(f.viewed,[],'escaped callback must check current dialog');
   f.render();f.complete();f.fireViewed();assert.deepEqual(f.viewed,[]);
   const open=f.render();
   if(kind==='reaction')nodes(open).find(n=>n.props?.label==='Cancel').props.onPress();
   if(kind==='permissions')nodes(open).find(n=>n.type==='permissions').props.onClose();
-  if(kind==='pause')nodes(open).find(n=>n.type==='pause').props.onDialogVisibilityChange(false);
+  if(kind==='pause')nodes(open.props.header).find(n=>n.type==='pause').props.onDialogVisibilityChange(false);
   f.render();assert.equal([...f.timers.values()].filter(t=>t.delay===600).length,0,'close requires new measured geometry');
   f.complete();f.render();assert.ok([...f.timers.values()].some(t=>t.delay===600));f.fireViewed();f.complete();assert.deepEqual(f.viewed,[['old-coordinate']]);
  }finally{f.h.unmount();}
 });
 test('ui63 escaped viewed callback cannot survive background or scope change; old dialog cleanup cannot unmask a new scope',async()=>{
  for(const transition of ['background','scope']){const f=await readyScreen();try{
-  const queued=[...f.timers.values()].find(t=>t.delay===600);const old=nodes(f.render()).find(n=>n.type==='pause').props.onDialogVisibilityChange;
+  const queued=[...f.timers.values()].find(t=>t.delay===600);const old=nodes(f.render().props.header).find(n=>n.type==='pause').props.onDialogVisibilityChange;
   f[transition]();queued.fn();assert.deepEqual(f.viewed,[]);
   if(transition==='scope'){
-   const current=nodes(f.render()).find(n=>n.type==='pause').props.onDialogVisibilityChange;
+   const current=nodes(f.render().props.header).find(n=>n.type==='pause').props.onDialogVisibilityChange;
    current(true);old(false);f.render();f.complete();f.fireViewed();assert.deepEqual(f.viewed,[]);
   }
  }finally{f.h.unmount();}}

@@ -26,7 +26,14 @@ function fixture(){
   const button=name=>{const b=nodes(render()).find(n=>n.props?.label===name);assert.ok(b,'missing '+name);return b.props;};
   const press=name=>{const b=button(name);assert.ok(!b.disabled);b.onPress();};
   const resolve=async data=>{calls.at(-1).resolve(data);await settle();render();};
-  render();return {h,calls,app,props,located,render,button,press,resolve};
+  const reopen=()=>{
+    h.unmount();
+    const next=lifecycleHooks();
+    Object.assign(h.react,next.react);
+    Object.assign(h,{...next,react:h.react});
+    return render();
+  };
+  render();return {h,calls,app,props,located,render,button,press,resolve,reopen};
 }
 
 test('without crypto.subtle, proposals reach POST with the reviewed digest and edits use the displayed revision',async()=>{
@@ -65,6 +72,28 @@ test('reply permission needs confirmation and revocation keeps saved entries',as
   await resolve({...saved,revision:4});button('View source');button('Use memories in replies');h.unmount();
 });
 
+test('reopening during opt-in waits for settlement and revokes against the fresh read',async()=>{
+  const {h,calls,press,resolve,reopen,render}=fixture();await resolve(saved);
+  press('Use memories in replies');press('Allow memories in replies');
+  const loading=()=>assert.ok(nodes(render()).some(n=>n.props?.children==='Loading memory…'));
+  reopen();await settle();assert.equal(calls.length,2);loading();
+  calls[1].resolve(enabled);await settle();loading();
+  assert.equal(calls.length,3);assert.equal(calls[2].path,path);assert.equal(calls[2].input,undefined);
+  await resolve({...enabled,revision:4});press('Stop using memories in replies');
+  assert.equal(calls[3].input.expectedRevision,4);assert.equal(calls[3].input.consent,false);
+  await resolve({...saved,revision:5});h.unmount();
+});
+
+test('failed opt-in refreshes only the reopened contact and never retries the write',async()=>{
+  const {h,calls,press,resolve,reopen,props,button}=fixture();await resolve(saved);
+  press('Use memories in replies');press('Allow memories in replies');reopen();
+  props.conversationId='other';reopen();assert.equal(calls[2].path,'/v1/conversations/other/memories?replyConsent=1');
+  await resolve(off);button('Enable memory');props.conversationId='chat/a';reopen();
+  calls[1].reject(new Error());await settle();
+  assert.equal(calls.length,4);assert.equal(calls[3].path,path);assert.equal(calls[3].input,undefined);
+  await resolve(saved);button('Use memories in replies');h.unmount();
+});
+
 test('erasing storage while sharing requires confirmation and leaves sharing off',async()=>{
   const {h,calls,press,button,resolve}=fixture();await resolve(enabled);
   press('Turn off memory');assert.equal(calls.length,1);press('Erase all and turn off');
@@ -83,7 +112,8 @@ test('missing permission blocks edits and a conflict requires fresh opt-in',asyn
 test('switching profiles dismisses confirmation and ignores late permission responses',async()=>{
   const {h,calls,app,press,button,resolve,render}=fixture();await resolve(saved);press('Use memories in replies');
   app.client={...app.client};render();await resolve(saved);press('Use memories in replies');press('Allow memories in replies');
-  app.client={...app.client};render();await resolve(saved);calls[2].resolve(enabled);await settle();
+  app.client={...app.client};render();assert.equal(calls.length,4);assert.equal(calls[3].input,undefined);
+  await resolve(saved);calls[2].resolve(enabled);await settle();
   button('Use memories in replies');h.unmount();
 });
 

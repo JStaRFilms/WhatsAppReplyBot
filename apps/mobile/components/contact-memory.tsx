@@ -9,6 +9,9 @@ import { fonts, type Palette } from '../lib/theme';
 import { randomUUID } from '../lib/uuid';
 import { Button } from './ui';
 
+// Each session owns a distinct client. Keep only a settlement signal across sheet mounts.
+const pendingPermissions=new WeakMap<ReturnType<typeof useApp>['client'],Map<string,Promise<void>>>();
+
 export type MemoryChat = { messages: Message[]; onLocate: (id:string)=>void };
 type Editor = {action:'correct'|'delete'; id:string} | {action:'propose'; source:Message} | {action:'erase'|'choose'|'allowReplies'};
 const replyNotice='For each AI reply to this contact, Otherme can send up to eight confirmed memories to the model. Proposals are never included.';
@@ -38,9 +41,18 @@ export function ContactMemoryDetails({conversationId,colors,messages,onLocate}:M
   useLayoutEffect(()=>{
     const controller=new AbortController();read.current=controller;
     setEditor(null);setText('');setError('');setBusy(false);setData(null);
-    void client.request(path,ContactMemoriesWithReplyConsent,undefined,controller.signal).then(result=>{
-      if(!controller.signal.aborted){current.current=result;setData(result);}
-    },()=>{if(!controller.signal.aborted)setError('Could not load memory. Check your connection and whether the service supports memory.');});
+    const load=async()=>{
+      const pending=pendingPermissions.get(client)?.get(path);
+      if(pending)await pending;
+      if(controller.signal.aborted)return;
+      try{
+        const result=await client.request(path,ContactMemoriesWithReplyConsent,undefined,controller.signal);
+        if(!controller.signal.aborted){current.current=result;setData(result);}
+      }catch{
+        if(!controller.signal.aborted)setError('Could not load memory. Check your connection and whether the service supports memory.');
+      }
+    };
+    void load();
     return ()=>{controller.abort();current.current=null;};
   },[client,path,reload]);
 
@@ -68,7 +80,15 @@ export function ContactMemoryDetails({conversationId,colors,messages,onLocate}:M
           action==='reply_consent'?{consent:!data.replyConsent}:action==='propose' && source?{
           kind,text:text.trim(),sourceIds:[source.id],sourceVersions:[bytesToHex(sha256(JSON.stringify([source.id,source.text,source.editedAt])))],
         }:action==='correct'?{id,text:text.trim()}:{id})});
-      const result=await mutate(path,ContactMemoriesWithReplyConsent,request);
+      const write=mutate(path,ContactMemoriesWithReplyConsent,request);
+      if(action==='reply_consent'){
+        const pending=pendingPermissions.get(client) ?? new Map<string,Promise<void>>();
+        pendingPermissions.set(client,pending);
+        const clear=()=>{if(pending.get(path)===settled)pending.delete(path);};
+        const settled=write.then(clear,clear);
+        pending.set(path,settled);
+      }
+      const result=await write;
       if(read.current!==controller || controller?.signal.aborted)return;
       current.current=result;setData(result);setEditor(null);setText('');setBusy(false);
     }catch(e){

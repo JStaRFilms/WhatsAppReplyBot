@@ -12,7 +12,7 @@ const authors={contact_written:'Contact',owner_written:'You',assistant_written:'
 const directions={inbound:'Incoming',outbound:'Outgoing'};
 const timestamp=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'UTC'});
 
-export function ContactInsightsDetails({conversation,colors,desktop}: {conversation:Conversation;colors:Palette;desktop:boolean}) {
+export function ContactInsightsDetails({conversation,colors,desktop,focusHeading}: {conversation:Conversation;colors:Palette;desktop:boolean;focusHeading:()=>void}) {
   const {client,status,acceptedScope,sessionKey}=useApp();
   const [period,setPeriod]=useState<Period>('recorded');
   const [attempt,setAttempt]=useState(0);
@@ -29,7 +29,10 @@ export function ContactInsightsDetails({conversation,colors,desktop}: {conversat
     void request.client.request(request.path,ContactInsights,undefined,controller.signal).then(finish,()=>finish(null));
     return()=>controller.abort();
   },[request]);
-  const refresh=()=>setAttempt(value=>value+1);
+  const refresh=()=>{
+    if(process.env.EXPO_OS==='web')focusHeading();
+    setAttempt(value=>value+1);
+  };
   const copy={fontFamily:fonts.regular,fontSize:14,color:colors.muted};
   const body={...copy,color:colors.text};
   const heading={...body,fontFamily:fonts.semibold,fontSize:16};
@@ -47,7 +50,7 @@ export function ContactInsightsDetails({conversation,colors,desktop}: {conversat
   start.setUTCHours(0,0,0,0);
   if(period==='month')start.setUTCDate(1);
   const recent=data.recent.filter(row=>row.occurredAt<=data.asOf && (period==='recorded' || row.occurredAt>=start.getTime())).slice(0,5);
-  const countRow=(label:string,count:number)=><View key={label} accessible accessibilityLabel={`${label}: ${partial ? 'at least ' : ''}${count}`}
+  const countRow=(label:string,count:number)=><View key={label} accessible role={process.env.EXPO_OS==='web'?'group':undefined} accessibilityLabel={`${label}: ${partial ? 'at least ' : ''}${count}`}
     style={{flexDirection:'row',gap:12,alignItems:'baseline'}}>
     <Text style={{...body,flex:1}}>{label}</Text><Text style={{...body,fontFamily:fonts.medium}}>{count}</Text>
   </View>;

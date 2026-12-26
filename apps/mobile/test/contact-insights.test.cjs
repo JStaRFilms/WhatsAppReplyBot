@@ -31,7 +31,7 @@ function fixture(){
   }}};
   const {ContactInsightsDetails}=load('components/contact-insights.tsx',{react:h.react,'react-native':{Text:'text',View:'view'},
     '@replybot/core/api':core,'../lib/app-state':{useApp:()=>app},'../lib/theme':{fonts:{}},'./ui':{Button:'button'}},{AbortController});
-  const render=()=>h.commit(()=>ContactInsightsDetails({conversation:{id:'chat/1',accountId:'a'},colors:{},desktop:false}));
+  const render=()=>h.commit(()=>ContactInsightsDetails({conversation:{id:'chat/1',accountId:'a'},colors:{},desktop:false,focusHeading:()=>{}}));
   return {app,calls,render,h};
 }
 
@@ -44,7 +44,7 @@ test('scoped GET defaults to Recorded and filters activity and paired counts at 
     button(render(),name).onPress();const tree=render();
     assert.equal(button(tree,name).selected,true);assert.match(copy(tree),/Partial coverage.*Otherme may not have received/);
     for(const key of ['Recorded messages','Outgoing','AI drafts you edited'])assert.equal(label(tree,key+': at least '+total).props.accessible,true);
-    label(tree,'Incoming: at least 0');assert.equal(copy(tree).match(/AI draft you edited/g).length,Math.min(5,total));
+    assert.equal(label(tree,'Incoming: at least 0').props.role,'group');assert.equal(copy(tree).match(/AI draft you edited/g).length,Math.min(5,total));
     assert.match(copy(tree),/12 Jun, 00:00 UTC/);
   }
   assert.equal(calls.length,1);h.unmount();

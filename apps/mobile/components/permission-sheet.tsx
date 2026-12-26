@@ -68,7 +68,7 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
         {showInsights ? <>
           <SecondaryHeader title="Contact insights" titleRef={heading} colors={palette} onBack={back}/>
           <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>{conversation.name}</Text>
-          <ContactInsightsDetails key={sessionKey} conversation={conversation} colors={palette} desktop={desktop}/>
+          <ContactInsightsDetails focusHeading={()=>heading.current?.focus()} key={sessionKey} conversation={conversation} colors={palette} desktop={desktop}/>
         </> : visible && detail==='memory' ? <>
           <SecondaryHeader title="Contact memory" colors={palette} onBack={back}/>
           <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>{conversation.name}</Text>

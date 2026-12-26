@@ -1,10 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SqliteStore, Workflow } from '../src/index.ts';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { historyDigest, SqliteStore, Workflow } from '../src/index.ts';
 import { chat, message } from './fixtures.ts';
 
 const consent = {action:'consent',consent:true,expectedRevision:0,requestId:'enable'} as const;
-const proposal = {action:'propose' as const,kind:'preference' as const,text:'Tea',sourceIds:['m1'],expectedRevision:1,requestId:'tea'};
+function evidence(...sourceIds:string[]) {
+  return {sourceIds,sourceVersions:sourceIds.map(id=>historyDigest([id,message(id).text,null]))};
+}
+const proposal = {action:'propose' as const,kind:'preference' as const,text:'Tea',...evidence('m1'),expectedRevision:1,requestId:'tea'};
 function fixture() {
   const store = new SqliteStore();
   let now = 100;
@@ -15,6 +21,56 @@ function fixture() {
   flow.changeContactMemory('c1',consent);
   return {store,flow,advance:() => {now += 100;}};
 }
+
+test('an edit before submission rejects the entire proposal without claiming either source',()=>{
+  const {flow,store}=fixture();
+  store.saveMessage(message('m2'));
+  const reviewed={...proposal,...evidence('m1','m2')};
+  store.saveMessage({...message('m2'),text:'Coffee'});
+  assert.throws(()=>flow.changeContactMemory('c1',reviewed),/memory_source_changed/);
+  store.saveMessage({...message('m2'),editedAt:101});
+  assert.throws(()=>flow.changeContactMemory('c1',reviewed),/memory_source_changed/);
+  assert.deepEqual(flow.contactMemories('c1'),{revision:1,consent:true,memories:[]});
+  const fresh={...reviewed,sourceVersions:[historyDigest(['m1','hello',null]),historyDigest(['m2','hello',101])]};
+  assert.equal(flow.changeContactMemory('c1',fresh).memories.length,1);
+});
+
+test('reassignment rejects delayed first consent and delayed re-enabling',()=>{
+  const {flow,store}=fixture();
+  store.saveConversation(chat('c2'));
+  const enable={...consent,requestId:'first',expectedRevision:flow.contactMemories('c2').revision};
+  store.saveConversation({...chat('c2'),contactId:'new'});
+  assert.throws(()=>flow.changeContactMemory('c2',enable),/memory_revision_conflict/);
+  assert.deepEqual(flow.contactMemories('c2'),{revision:1,consent:false,memories:[]});
+  store.saveConversation({...chat('c2'),contactId:'another'});
+  assert.throws(()=>flow.changeContactMemory('c2',{...enable,expectedRevision:1}),/memory_revision_conflict/);
+  assert.equal(flow.changeContactMemory('c2',{...enable,expectedRevision:2}).consent,true);
+});
+
+test('paused owner can erase saved memory after reopen and erasure survives another reopen',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'replybot-memory-'));
+  const path=join(dir,'synthetic.sqlite');
+  let store=new SqliteStore(path);
+  try {
+    let flow=new Workflow(store,'a',()=>100);
+    store.saveConversation(chat());
+    store.saveMessage(message());
+    flow.setModelConsent(true,'model');
+    flow.changeContactMemory('c1',consent);
+    flow.changeContactMemory('c1',proposal);
+    store.saveConversation({...chat(),control:'manual'});
+    store.close();
+    store=new SqliteStore(path);
+    flow=new Workflow(store,'a',()=>100);
+    assert.equal(flow.contactMemories('c1').memories[0]?.text,'Tea');
+    flow.changeContactMemory('c1',{...consent,consent:false,expectedRevision:2,requestId:'erase'});
+    store.close();
+    store=new SqliteStore(path);
+    flow=new Workflow(store,'a',()=>100);
+    assert.deepEqual(flow.contactMemories('c1'),{revision:3,consent:false,memories:[]});
+    assert.deepEqual(flow.changeContactMemory('c1',proposal).memories,[]);
+  } finally {store.close();rmSync(dir,{recursive:true,force:true});}
+});
 
 test('correction preserves review status, stale revisions fail and deleted content never replays',() => {
   const {flow,store} = fixture();
@@ -42,11 +98,11 @@ test('correction preserves review status, stale revisions fail and deleted conte
 test('rejection erases text and prevents reuse of any claimed source in another combination',() => {
   const {flow,store} = fixture();
   store.saveMessage(message('m2'));
-  const [record] = flow.changeContactMemory('c1',{...proposal,sourceIds:['m1','m2']}).memories;
+  const [record] = flow.changeContactMemory('c1',{...proposal,...evidence('m1','m2')}).memories;
   assert.ok(record);
   const result = flow.changeContactMemory('c1',{action:'reject',id:record.id,requestId:'reject',expectedRevision:2});
   assert.deepEqual(result.memories,[]);
-  assert.throws(() => flow.changeContactMemory('c1',{...proposal,sourceIds:['m2'],requestId:'again',expectedRevision:3}),/suppressed/);
+  assert.throws(() => flow.changeContactMemory('c1',{...proposal,...evidence('m2'),requestId:'again',expectedRevision:3}),/suppressed/);
 });
 
 test('account and canonical direct contact constrain reads, writes and history evidence',() => {
@@ -63,14 +119,14 @@ test('account and canonical direct contact constrain reads, writes and history e
   assert.throws(() => other.contactMemories('c1'),/conversation_not_found/);
   assert.throws(() => other.changeContactMemory('c1',consent),/conversation_not_found/);
   for (const id of ['other','b-source','missing','bot']) {
-    assert.throws(() => flow.changeContactMemory('c1',{...proposal,sourceIds:['m1',id]}),/source_unavailable/);
+    assert.throws(() => flow.changeContactMemory('c1',{...proposal,...evidence('m1',id)}),/source_unavailable/);
   }
   const [entry] = flow.changeContactMemory('c1',{...proposal}).memories;
   assert.ok(entry);
   flow.changeContactMemory('c2',{...consent,requestId:'second'});
   assert.throws(() => flow.changeContactMemory('c2',{action:'confirm',id:entry.id,requestId:'wrong',expectedRevision:1}),/memory_not_found/);
   other.changeContactMemory('b1',consent);
-  assert.equal(other.changeContactMemory('b1',{...proposal,sourceIds:['b-source']}).memories.length,1);
+  assert.equal(other.changeContactMemory('b1',{...proposal,...evidence('b-source')}).memories.length,1);
   flow.setModelConsent(false,'revoke');
   assert.equal(other.contactMemories('b1').memories.length,1);
 });
@@ -84,7 +140,7 @@ test('only verified aliases share inspection, and exclusion of a member clears t
   assert.throws(() => flow.contactMemories(alias),/ai_access_denied/);
   store.saveWaAlias('a',alias,id);
   flow.changeContactMemory(id,{...consent,requestId:'direct'});
-  const result = flow.changeContactMemory(id,{...proposal,sourceIds:['alias-source']});
+  const result = flow.changeContactMemory(id,{...proposal,...evidence('alias-source')});
   assert.deepEqual(flow.contactMemories(alias),result);
   assert.throws(() => flow.changeContactMemory(alias,{...consent,requestId:'alias'}),/retired_alias/);
   store.saveConversation({...chat(alias),kind:'unknown',excluded:true});
@@ -98,7 +154,7 @@ for (const reason of ['edited','deleted','expired','view_once','never_reply','co
     const {flow,store,advance} = fixture();
     store.saveMessage(message('m2'));
     store.saveWaMessage('a','c1','m2',JSON.stringify({historyExpiresAt:200}));
-    const [record] = flow.changeContactMemory('c1',{...proposal,sourceIds:['m1','m2']}).memories;
+    const [record] = flow.changeContactMemory('c1',{...proposal,...evidence('m1','m2')}).memories;
     assert.ok(record);
     flow.changeContactMemory('c1',{action:'confirm',id:record.id,requestId:'confirm',expectedRevision:2});
     switch (reason) {

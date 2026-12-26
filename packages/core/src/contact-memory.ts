@@ -27,13 +27,19 @@ export class ContactMemoryStore {
       .run(accountId,...(id === undefined ? [] : [id]));
   }
 
+  // Invalidate even a first opt-in reviewed before this contact changed.
+  reassign(accountId:string,id:string):void {
+    this.db.prepare(`INSERT INTO contact_memory VALUES(?,?,1,0,'[]') ON CONFLICT(account_id,conversation_id)
+      DO UPDATE SET consent=0,records='[]',revision=revision+1`).run(accountId,id);
+  }
+
   private source(accountId:string,id:string,messageId:string,now:number) {
     const source = this.store.historySource(accountId,id,messageId,now);
     if (!source || source.state !== 'available' || source.messageId !== messageId) return;
     const m = source.message;
     if (m.source === 'unknown' || partialMessage(m) || !m.text.trim() || m.statusReply || m.reaction
       || (m.direction === 'inbound' ? m.authorship !== 'contact_written' : m.authorship !== 'owner_written')) return;
-    return {key:historyDigest(m.transportId),fingerprint:historyDigest([m.transportId,eventIdentity(m,null),m.editedAt])};
+    return {message:m,key:historyDigest(m.transportId),fingerprint:historyDigest([m.transportId,eventIdentity(m,null),m.editedAt])};
   }
 
   // Recheck the whole lineage, including expiry that can pass without a message write.
@@ -93,9 +99,11 @@ export class ContactMemoryStore {
       if (state.records.length >= 100) throw new DomainError('memory_limit');
       // A transport event stays claimed after rejection, correction, erasure or alias deduplication.
       const claim = this.db.prepare('INSERT OR IGNORE INTO memory_source_claims VALUES(?,?,?)');
-      const fingerprints = input.sourceIds.map(sourceId => {
+      const fingerprints = input.sourceIds.map((sourceId,index) => {
         const source = this.source(accountId,id,sourceId,now);
         if (!source) throw new DomainError('memory_source_unavailable');
+        const {text,editedAt} = source.message;
+        if (historyDigest([sourceId,text,editedAt]) !== input.sourceVersions[index]) throw new DomainError('memory_source_changed');
         if (!claim.run(accountId,id,source.key).changes) throw new DomainError('memory_source_suppressed');
         return source.fingerprint;
       });

@@ -836,7 +836,7 @@ export default function ConversationScreen() {
       }}/>}
     <PermissionSheet key={sessionKey+':'+id} conversation={c} visible={permissions} onClose={() => changePermissions(false)} desktop={isDesktopWeb} colors={palette}
       memory={permissions && focused && foreground && status==='online' && !readOnly && acceptedScope?.accountId===c.accountId
-        && snapshot?.modelConsent && !group?.aiBlocked && c.kind==='direct' && !c.excluded && c.mode!=='never_reply'
+        && snapshot?.modelConsent && c.kind==='direct' && !c.excluded && c.mode!=='never_reply'
         && (!id.includes('@') || /^\d+@s\.whatsapp\.net$/.test(id)) ? {
           messages:cached?.stale || historyError || readyVersion!==version ? [] : messages.filter(m=>m.accountId===c.accountId
             && memberIds.includes(m.conversationId) && !cached?.unavailableSourceIds?.includes(m.id)),

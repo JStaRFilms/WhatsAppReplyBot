@@ -1,3 +1,4 @@
+import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import { ContactMemories, ContactMemory, ContactMemoryInput } from '@replybot/core/api';
@@ -12,6 +13,7 @@ type Editor = {action:'correct'|'delete'; id:string} | {action:'propose'; source
 const failures:Record<string,string> = {
   memory_revision_conflict:'Memory changed. Reload and review it before making another change.',
   memory_source_suppressed:'This message was already used. Choose another message after reloading.',
+  memory_source_changed:'The message changed. Reload and review it before saving.',
   memory_source_unavailable:'This message is no longer available.',
   memory_limit:'Delete a memory before adding another.',
   ai_access_denied:'Memory is unavailable for this chat.',
@@ -55,14 +57,16 @@ export function ContactMemoryDetails({conversationId,colors,messages,onLocate}:M
   const valid=ContactMemory.shape.text.safeParse(text.trim()).success;
   const change=async(action:ContactMemoryInput['action'],id?:string)=>{
     if(current.current!==data || !available)return;
-    const request=ContactMemoryInput.safeParse({requestId:randomUUID(),expectedRevision:data.revision,action,
-      ...(action==='consent'?{consent:!data.consent}:action==='propose'?{kind,text:text.trim(),sourceIds:[source?.id]}:
-        action==='correct'?{id,text:text.trim()}:{id})});
-    if(!request.success)return;
     const controller=read.current;
     current.current=null;setBusy(true);
     try{
-      const result=await mutate(path,ContactMemories,request.data);
+      const request=ContactMemoryInput.parse({requestId:randomUUID(),expectedRevision:data.revision,action,
+        ...(action==='consent'?{consent:!data.consent}:action==='propose' && source?{
+          kind,text:text.trim(),sourceIds:[source.id],sourceVersions:[await digestStringAsync(
+            CryptoDigestAlgorithm.SHA256,JSON.stringify([source.id,source.text,source.editedAt]))],
+        }:action==='correct'?{id,text:text.trim()}:{id})});
+      if(read.current!==controller || controller?.signal.aborted)return;
+      const result=await mutate(path,ContactMemories,request);
       if(read.current!==controller || controller?.signal.aborted)return;
       current.current=result;setData(result);setEditor(null);setText('');setBusy(false);
     }catch(e){

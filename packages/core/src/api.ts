@@ -67,7 +67,9 @@ export type ContactMemories = z.infer<typeof ContactMemories>;
 const MemoryTarget = ReleaseRequest.extend({id:ContactMemory.shape.id});
 export const ContactMemoryInput = z.discriminatedUnion('action',[
   ReleaseRequest.extend({action:z.literal('consent'),consent:z.boolean()}),
-  ReleaseRequest.extend({action:z.literal('propose'),kind:ContactMemory.shape.kind,text:MemoryText,sourceIds:MemorySources}),
+  ReleaseRequest.extend({action:z.literal('propose'),kind:ContactMemory.shape.kind,text:MemoryText,sourceIds:MemorySources,
+    sourceVersions:z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(8)})
+    .refine(input=>input.sourceVersions.length===input.sourceIds.length),
   MemoryTarget.extend({action:z.literal('correct'),text:MemoryText}),
   MemoryTarget.extend({action:z.enum(['confirm','reject','delete'])}),
 ]);

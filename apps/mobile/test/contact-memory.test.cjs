@@ -4,7 +4,8 @@ const {load,nodes,label,deferred}=require('./render-harness.cjs');
 const {lifecycleHooks}=require('./lifecycle-harness.cjs');
 const {core}=require('./profile-fixture.cjs');
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
-const source={id:'a',text:'Tea',direction:'inbound',authorship:'contact_written',source:'live',occurredAt:1};
+const digest=text=>require('node:crypto').createHash('sha256').update(text).digest('hex');
+const source={id:'a',text:'Tea',editedAt:17,direction:'inbound',authorship:'contact_written',source:'live',occurredAt:1};
 const entry={id:'a1111111-1111-4111-8111-111111111111',text:'Tea',sourceIds:['a'],kind:'preference',status:'proposed',updatedAt:1};
 const off={revision:0,consent:false,memories:[]};
 const saved={revision:2,consent:true,memories:[entry]};
@@ -17,6 +18,7 @@ function fixture(){
   const app={client:{request},mutate:request};
   const props={conversationId:'chat/a',colors:{},messages:[source],onLocate:id=>located.push(id)};
   const {ContactMemoryDetails}=load('components/contact-memory.tsx',{react:h.react,'react-native':{View:'view',Text:'text',Pressable:'press',TextInput:'input'},
+    'expo-crypto':{CryptoDigestAlgorithm:{SHA256:'sha256'},digestStringAsync:async(_,text)=>digest(text)},
     '@replybot/core/api':core,'../lib/app-state':{useApp:()=>app},'../lib/uuid':{randomUUID:()=>`request-${calls.length}`},'../lib/theme':{fonts:{}},'./ui':{Button:'button'}},{AbortController});
   const render=()=>h.commit(()=>ContactMemoryDetails(props));
   const button=name=>{const b=nodes(render()).find(n=>n.props?.label===name);assert.ok(b,'missing '+name);return b.props;};
@@ -34,10 +36,10 @@ test('enable, propose eligible chat text, inspect, correct, confirm and delete u
     {authorship:'assistant_written',direction:'outbound'},{text:'  '}].map((fields,i)=>({...source,id:String(i),...fields}))];
   press('Add from chat');const options=nodes(render()).filter(n=>n.type==='press');assert.equal(options.length,1);
   options[0].props.onPress();press('Preference');const edit=value=>label(render(),'Memory text').props.onChangeText(value);
-  edit('x'.repeat(501));assert.ok(button('Propose memory').disabled);edit('Tea');
+  edit('x'.repeat(501));assert.ok(button('Propose memory').disabled);edit('Green tea');
   props.messages=[];assert.equal(nodes(render()).some(n=>n.type==='input'),false);props.messages=[source];
-  const submit=button('Propose memory');submit.onPress();submit.onPress();assert.equal(calls.length,3);
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[2].input)),{action:'propose',text:'Tea',kind:'preference',sourceIds:['a'],requestId:'request-2',expectedRevision:1});
+  const submit=button('Propose memory');submit.onPress();submit.onPress();await settle();assert.equal(calls.length,3);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[2].input)),{action:'propose',text:'Green tea',kind:'preference',sourceIds:['a'],sourceVersions:[digest('["a","Tea",17]')],requestId:'request-2',expectedRevision:1});
   await resolve(saved);press('View source');assert.deepEqual(located,['a']);press('Correct');edit('Mint tea');press('Save correction');
   assert.equal(calls[3].input.text,'Mint tea');const corrected={...entry,text:'Mint tea'};
   await resolve({...saved,revision:3,memories:[corrected]});press('Confirm');

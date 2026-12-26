@@ -1027,7 +1027,8 @@ export class SqliteStore {
     const previous = this.conversation(record.accountId,record.id);
     this.put('conversations', Conversation.parse(record));
     const group = this.historyGroup(record.accountId,record.id);
-    if (group.aiBlocked || previous && previous.contactId !== record.contactId) this.memory.revoke(record.accountId,group.id);
+    if (previous && previous.contactId !== record.contactId) this.memory.reassign(record.accountId,group.id);
+    else if (group.aiBlocked) this.memory.revoke(record.accountId,group.id);
     if(group.aiBlocked) {
       this.suppressAsr(record.accountId,record.id);
       this.clearSummaries(record.accountId,group.id);

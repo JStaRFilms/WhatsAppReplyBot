@@ -93,7 +93,7 @@ export function AiUsage({ conversationId, colors }: { conversationId?: string; c
       if (!pending.current) return;
       setResult(undefined);
       if (error instanceof Error && 'code' in error && error.code === 'ai_limits_changed') {
-        setNotice('Limits changed elsewhere. Refresh usage and reapply your edit.');
+        setNotice('Limits changed elsewhere. Your changes weren’t saved. Refresh usage, then enter your changes again.');
         return;
       }
       setNotice(saved ? 'Settings saved. Refresh to check current usage.' : save ? 'Save not confirmed. Refresh before trying again.'

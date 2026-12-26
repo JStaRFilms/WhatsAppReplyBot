@@ -1,0 +1,32 @@
+# Contact memory
+
+The owner can save a proposed fact or preference from a direct chat and review it later. The service never extracts facts automatically. Memory stays out of summaries, profiles, model requests and send decisions. There is no client UI yet.
+
+## Owner API
+
+Use the existing bearer token and active profile headers. Both routes require account model consent. A direct contact also needs its own memory opt-in, off by default. Verified WhatsApp aliases can read the canonical conversation. Send writes to its canonical ID. Unknown contacts, unverified LIDs, groups, excluded chats and never-reply chats cannot use memory.
+
+`GET /v1/conversations/:id/memories` returns `{ consent, revision, memories }`. Each entry has `id`, `kind`, `text`, `sourceIds`, `status` and `updatedAt` in milliseconds. Use the source message IDs to inspect the evidence in chat history.
+
+`POST` to the same URL returns the current collection. Send a unique `requestId`, the collection's `expectedRevision` and one action:
+
+| action | Additional fields | Effect |
+| --- | --- | --- |
+| `consent` | `consent`: boolean | Enable memory or erase all entries and disable it. |
+| `propose` | `kind`: `fact` or `preference`, `text`, `sourceIds` | Create a `proposed` entry. |
+| `correct` | `id`, `text` | Replace text without changing status or evidence. |
+| `confirm` | `id` | Mark a proposal `confirmed`. |
+| `reject` | `id` | Erase a proposal. |
+| `delete` | `id` | Erase an entry in either state. |
+
+Text must be nonblank plain text, at most 500 code points and 1,500 UTF-8 bytes. A contact can have 100 entries. Each proposal must cite 1 to 8 distinct, available text messages written by the contact or owner in this chat. The service checks provenance, not whether the text logically follows from the messages. No summaries or other memories can be sources.
+
+On `409 memory_revision_conflict`, read again before applying a change. For transport retries reuse the exact request. `api_requests` stores a request hash and revision, never the memory body. Replays return current state after access checks. A reused ID with different content returns `409 request_id_conflict`.
+
+## Storage and erasure
+
+`Workflow` validates the request and runs `ContactMemoryStore` changes in the existing SQLite request transaction. `contact_memory` stores one revision, consent bit and JSON collection per account and canonical conversation. Each entry carries source fingerprints internally. The service checks every source on inspection and mutation, and rechecks on source edits, deletion and alias changes. An unavailable, conflicting, view-once, expired or changed source invalidates the entire dependent entry, even after confirmation. Time-only expiry is cleaned up on next access, not by a timer.
+
+Exclusion, never-reply, contact reassignment and account consent revocation clear affected entries and revoke contact consent. Profile suspension uses the account revocation path. Re-enabling does not restore text. `memory_source_claims` retains only account, conversation and a digest of each claimed transport ID. A message can support one proposal for its lifetime, even after rejection or deletion. This prevents reusing the same evidence under another alias or in a different combination. It does not detect equivalent statements in new messages.
+
+Erasure removes the current record, not the underlying chat messages. There is no memory version archive or summary backfill. Restoring an older database backup can roll back erasure and suppression. This implementation does not rewrite backups or guarantee physical disk erasure.

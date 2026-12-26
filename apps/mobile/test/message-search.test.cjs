@@ -11,7 +11,7 @@ const message={id:'m',accountId:'account',conversationId:'member',text:'Syntheti
   direction:hit.direction,authorship:hit.authorship,occurredAt:hit.occurredAt};
 const fresh={conversationId:'group',sourceEpoch:2,unavailableSourceIds:[],messages:[message]};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-function fixture(conversationId) {
+function fixture(conversationId,web) {
   const hooks=lifecycleHooks(),reads=[],opens=[],delivered=[];
   const call=list=>(input,signal)=>{
     const task=deferred();list.push({...task,input:{...input},signal});return task.promise;
@@ -19,13 +19,13 @@ function fixture(conversationId) {
   const group={id:'group',memberIds:['group','member'],revision:4,sourceEpoch:2,aiBlocked:true};
   const app={sessionKey:'one',acceptedScope:{accountId:'account'},palette:{},foreground:true,
     snapshot:{accountId:'account',conversations:[{id:'group',name:'Synthetic chat'}],historyGroups:[group]},
-    client:{searchMessages:call(reads),openSearchSource:call(opens)}};
+    client:{assertActive(){if(app.revoked)throw new Error('revoked');},searchMessages:call(reads),openSearchSource:call(opens)}};
   const props={conversationId,onClose:()=>props.closed=true,onOpen:(...args)=>delivered.push(args),positioning:false,openError:false};
   const {MessageSearch}=load('components/message-search.tsx',{
     react:hooks.react,'react-native':{Text:'Text',TextInput:'Input',Pressable:'Pressable',Modal:'Modal',ScrollView:'Scroll',View:'View',KeyboardAvoidingView:'Keyboard'},
     'react-native-safe-area-context':{useSafeAreaInsets:()=>({top:0,bottom:0})},'@replybot/core/api':core,
     '../lib/app-state':{useApp:()=>app},'../lib/theme':{fonts:{}},'../lib/responsive':{useWideLayout:()=>true},
-    '../lib/foreground':{useForeground:()=>app.foreground,isForeground:()=>app.foreground},'./ui':{Button:'Button'},
+    '../lib/foreground':web ? load('lib/foreground.web.ts',{react:hooks.react},web) : {useForeground:()=>app.foreground,isForeground:()=>app.foreground},'./ui':{Button:'Button'},
   },{AbortController});
   const render=()=>nodes(hooks.commit(()=>MessageSearch(props)));
   const find=(type,label)=>render().find(n=>n.type===type && (!label || n.props.label===label))?.props;
@@ -103,6 +103,34 @@ test('edits supersede late search results and invalid input never starts a read'
   assert.equal(f.reads.length,1);assert.ok(f.reads[0].signal.aborted);
   f.submit();f.reads[1].resolve({...result,hits:[]});await tick();f.reads[0].resolve(result);await tick();
   assert.match(f.text(),/No matches/);assert.equal(f.find('Pressable'),undefined);
+});
+
+test('revocation after resolution prevents displaying or opening a result',async()=>{
+  for(const opening of [false,true]){
+    const f=fixture();
+    if(opening){await f.show();f.find('Pressable').onPress();f.opens[0].resolve(fresh);}
+    else {f.submit();f.reads[0].resolve(result);}
+    f.app.revoked=true;await tick();
+    assert.equal(f.delivered.length,0);assert.equal(f.find('Input').value,'');assert.ok(!f.text().includes(hit.snippet));
+  }
+});
+
+test('hidden then visible before render clears the query and aborts a pending open',async()=>{
+  const document=Object.assign(new EventTarget(),{visibilityState:'visible',hasFocus:()=>true});
+  const f=fixture(undefined,{document,window:new EventTarget()});await f.show();f.find('Pressable').onPress();
+  for(const state of ['hidden','visible']){
+    document.visibilityState=state;document.dispatchEvent(new Event('visibilitychange'));
+  }
+  assert.ok(f.opens[0].signal.aborted);f.opens[0].resolve(fresh);await tick();
+  assert.equal(f.delivered.length,0);assert.equal(f.find('Input').value,'');assert.ok(!f.text().includes(hit.snippet));
+  f.unmount();
+});
+
+test('a chat discovered during a search is validated against the latest committed groups',async()=>{
+  const f=fixture();f.submit();
+  f.app.snapshot.historyGroups=[f.group,{...f.group,id:'new',memberIds:['new']}];f.render();
+  f.reads[0].resolve({...result,hits:[hit,{...hit,conversationId:'new',memberId:'new',messageId:'other',snippet:'New chat'}]});await tick();
+  assert.ok(f.text().includes(hit.snippet));assert.match(f.text(),/New chat/);
 });
 
 test('ordinary polling keeps hits, but authoritative source changes cancel pending reads',async()=>{

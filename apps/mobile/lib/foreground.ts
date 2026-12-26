@@ -8,12 +8,16 @@ export function subscribeForegroundRecovery(_refresh: () => void): () => void {
   return () => {};
 }
 
-export function useForeground() {
+export function useForeground(onBackground?:()=>void) {
   const [visible,setVisible]=useState(isForeground);
   useEffect(()=>{
-    const update=()=>setVisible(isForeground());
+    const update=()=>{
+      const active=isForeground();
+      if(!active)onBackground?.();
+      setVisible(active);
+    };
     const subscription=AppState.addEventListener('change',update);
     update();return()=>subscription.remove();
-  },[]);
+  },[onBackground]);
   return visible;
 }

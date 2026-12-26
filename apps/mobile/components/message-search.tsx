@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MessageSearchInput, type HistoryPage, type MessageSearchHit, type MessageSearchPage, type MessageSearchSource } from '@replybot/core/api';
@@ -20,18 +20,20 @@ type State = 'idle' | 'searching' | 'opening' | 'invalid' | 'failed' | 'unavaila
 
 export function MessageSearch({conversationId,onClose,onOpen,positioning,openError}: Props) {
   const {client,snapshot,acceptedScope,sessionKey,palette} = useApp();
-  const desktop = useWideLayout(), insets = useSafeAreaInsets(), foreground = useForeground();
+  const desktop = useWideLayout(), insets = useSafeAreaInsets();
   const field = useRef<TextInput>(null);
   const [query,setQuery] = useState('');
   const [page,setPage] = useState<MessageSearchPage>();
   const [state,setState] = useState<State>('idle');
   const request = useRef<AbortController | null>(null);
+  const clearPrivateState=useCallback(()=>reset(''),[]);
+  const foreground=useForeground(clearPrivateState);
   const groups = useMemo(()=>new Map(snapshot?.historyGroups?.map(group=>[group.id,group])),[snapshot?.historyGroups]);
   const names = useMemo(()=>new Map(snapshot?.conversations.map(chat=>[chat.id,chat.name])),[snapshot?.conversations]);
   const active = foreground && !!acceptedScope && acceptedScope.accountId===snapshot?.accountId;
   const scope = useMemo(()=>({client,sessionKey,conversationId,active}),[client,sessionKey,conversationId,active]);
   const [displayScope,setDisplayScope] = useState(scope);
-  const previous = useRef(groups);
+  const committedGroups = useRef(groups);
   const busy = positioning || state==='opening' || state==='searching';
 
   function cancel() {
@@ -54,8 +56,8 @@ export function MessageSearch({conversationId,onClose,onOpen,positioning,openErr
   },[scope]);
   useLayoutEffect(()=>{
     // Revisions also advance on ordinary arrivals. Only source changes invalidate existing evidence.
-    const old = previous.current;
-    previous.current=groups;
+    const old = committedGroups.current;
+    committedGroups.current=groups;
     if (!request.current && !page) return;
     for (const [id,group] of old) {
       if (conversationId!==undefined && id!==conversationId) continue;
@@ -74,6 +76,8 @@ export function MessageSearch({conversationId,onClose,onOpen,positioning,openErr
   function finish(run: AbortController) {
     if (request.current!==run) return false;
     request.current=null;
+    try { client.assertActive(); }
+    catch { clearPrivateState();return false; }
     return !run.signal.aborted && isForeground();
   }
   async function search(cursor?: string) {
@@ -86,7 +90,7 @@ export function MessageSearch({conversationId,onClose,onOpen,positioning,openErr
       const result=await client.searchMessages(input.data,run.signal);
       if(!finish(run))return;
       if(result.hits.some(hit=>{
-        const group=groups.get(hit.conversationId);
+        const group=committedGroups.current.get(hit.conversationId);
         return conversationId && hit.conversationId!==conversationId || group?.sourceEpoch!==hit.sourceEpoch || !group.memberIds.includes(hit.memberId);
       })){unavailable();return;}
       // Keep just one bounded page, even when a scan returns only a continuation.

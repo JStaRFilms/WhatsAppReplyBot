@@ -150,7 +150,7 @@ export class OpenRouterClient {
     const serialize = () => {
     // Dropping the last memory must also free its policy bytes before trimming style examples.
     const system = (selected.memories.length || !context.instructions.endsWith(REPLY_MEMORY_POLICY)
-      ? context.instructions : context.instructions.slice(0,-REPLY_MEMORY_POLICY.length)) + ownerPreferences;
+      ? context.instructions : context.instructions.slice(0,-REPLY_MEMORY_POLICY.length)) + ownerPreferences + (context.contactPreferences ?? '');
     const frames = visuals.filter(v => selected.messages.some(m => m.id === v.messageId));
     const attached=new Set(frames.map(v=>v.messageId));
     const byId = new Map(selected.messages.map(m => [m.id, m]));

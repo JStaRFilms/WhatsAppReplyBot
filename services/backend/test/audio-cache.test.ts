@@ -292,6 +292,27 @@ test('two active ASR jobs are the limit and shared callers retain their own perm
   }finally{audio.close();f.store.close();}
 });
 
+test('contact guidance stays out of ASR and revocation during transcription stops the reply',async t=>{
+  const f=fixture(),audio=f.service();
+  t.after(()=>{audio.close();f.store.close();});
+  f.flow.setWritingGuidance(phone,{text:'Private tone note',replyEnabled:true,expectedRevision:0,requestId:'save'});
+  let calls=0;
+  const generate=draftGenerator(f.flow,{
+    transcribe:async(bytes,guard,id)=>{
+      guard();
+      assert.equal(bytes.toString(),'mp3:synthetic-v1');
+      assert.equal(id,phone);
+      calls++;
+      f.store.guidance.fence(f.flow.accountId,'disable',phone);
+      return {text:'Synthetic speech',uncertain:false};
+    },
+    generate:async()=>assert.fail('Reply must not start after revocation'),
+  },undefined,audio,()=>f.state.now);
+  await assert.rejects(generate(phone,'draft'),/stale_workflow/);
+  assert.equal(calls,1);
+  assert.deepEqual(f.store.drafts(f.flow.accountId),[]);
+});
+
 test('UI draft and assistant share one ASR job; unknown audio hands over without a reply or paid replay',async()=>{
   const f=fixture(),audio=f.service();let asr=0,replies=0;
   const generate=draftGenerator(f.flow,{transcribe:async()=>{asr++;throw new DomainError('transcription_unknown',502);},generate:async()=>{

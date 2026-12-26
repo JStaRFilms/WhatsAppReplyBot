@@ -1,6 +1,6 @@
 # Contact writing guidance
 
-The owner can save private writing instructions for one direct chat and separately allow their use in replies. Guidance is independent of contact memory, summaries and account writing preferences. Saving does not call a model. This change adds storage and owner routes only. Do not ship or advertise reply support yet.
+The owner can save private writing instructions for one direct chat and separately allow their use in replies. Guidance is independent of contact memory, summaries and account writing preferences. Saving does not call a model. Only opted-in replies send the saved instructions to the configured model provider.
 
 ## Owner API
 
@@ -17,8 +17,10 @@ Invalid input returns 422. A stale revision or reused request ID with different 
 
 Suspension, profile switching, account consent loss, exclusion and Never reply turn use off but retain the text. Restoring access never enables it. A verified join retains only canonical text, disables use and advances both identities' fences. Reassigning a contact erases the canonical text. Clearing or erasing preserves the counters.
 
-## Pending reply integration
+## Reply generation and delivery
 
 `store.guidance.generation(accountId, canonicalId)` reads a durable integer, initially zero. Enabling, changing enabled text, disabling, joining or reassigning advances it. Disabled edits and identical saves do not. Effective owner changes invalidate current AI work while preserving owner messages.
 
-Before release, capture the generation even when use is off. Check it again before accepting model output, approving or explicitly sending stale drafts, and dispatching queued AI content. Wire only authorized, enabled guidance into replies. Contact tone may override global defaults but never hard boundaries or permissions. Draft provenance, provider prompts, client controls and capability discovery are outside this change.
+For an eligible remote reply, the backend adds the canonical chat's enabled text as JSON in the system message. Contact tone and wording take priority over general style defaults. They cannot change identity, hard boundaries, permissions or send policy. Guidance counts toward the 32,000-byte input limit during context selection, compaction planning and final request serialization. If mandatory input cannot fit, generation stops rather than shortening the instructions. The backend does not add guidance to summary or transcription requests, examples or snapshots.
+
+Drafts and AI-derived outbox records store the generation in their SQLite JSON payloads, even when use is off. Older records without a marker count as generation zero. The backend checks it before reusing work, around provider calls, at draft commit, on edit or approval, and before each queued component. Send stale takes manual control but retains the draft's generation. Changes cannot recall an accepted or in-flight send and do not retry an uncertain one. Text the owner writes independently remains eligible.

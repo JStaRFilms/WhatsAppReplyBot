@@ -414,10 +414,15 @@ export class Workflow {
     for (const listener of this.changes) listener(c.id,aiOnly);
     return next;
   }
-  private resolveHandovers(conversationId: string, answeredAt?: number): void {
+  private resolveHandovers(conversationId: string, answeredAt?: number): boolean {
+    let newerHandover = false;
     for (const d of this.store.drafts(this.accountId, conversationId)) {
-      if (d.state === 'needs_owner' && (answeredAt === undefined || answeredAt >= (d.handoverAt ?? d.createdAt))) this.store.saveDraft({ ...d, state: 'resolved' });
+      // Marking a handover handled dismisses the draft, not the owner hold.
+      if (d.state !== 'needs_owner' && !(d.state === 'dismissed' && d.action.kind === 'handover')) continue;
+      if (answeredAt !== undefined && answeredAt < (d.handoverAt ?? d.createdAt)) newerHandover = true;
+      else if (d.state === 'needs_owner') this.store.saveDraft({ ...d, state: 'resolved' });
     }
+    return !newerHandover;
   }
   private takeOver(c: Conversation, handover = false): Conversation {
     const pause = pauseState(c);
@@ -458,7 +463,7 @@ export class Workflow {
     pause.until = Math.max(pause.until ?? 0,at+OWNER_COOLDOWN);
     pause.catchUpMessageId = null;
     if (text) {
-      pause.handover = false; this.resolveHandovers(c.id,at);
+      if (this.resolveHandovers(c.id,at)) pause.handover = false;
       const members = this.store.historyGroup(this.accountId,c.id).memberIds;
       for (const draft of this.store.reviewDrafts(this.accountId,members)) {
         const trigger = this.store.message(this.accountId,draft.triggerMessageId);

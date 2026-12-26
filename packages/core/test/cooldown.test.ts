@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SqliteStore } from '../src/store.ts';
+import { automaticDecision } from '../src/policy.ts';
 import { Workflow } from '../src/workflow.ts';
 import { chat,message } from './fixtures.ts';
 function setup(){const store=new SqliteStore();store.saveConversation({...chat(),mode:'auto_reply'});store.saveMessage(message());let now=1000;const flow=new Workflow(store,'a',()=>now);const p=flow.propose('c1',{kind:'delegate',maxUnits:20,expiresAt:1000000},'grant');flow.confirm(p.id,p.payloadHash,'confirmed');return{store,flow,setNow:(n:number)=>{now=n;}};}
@@ -37,6 +38,28 @@ test('one device clearing its composer cannot release another device draft',()=>
  flow.composer('c1',false,'clear-pc','desktop');setNow(20000);flow.expirePauses();
  assert.equal(flow.conversation('c1').pause?.composing,true);assert.equal(flow.conversation('c1').control,'manual');
  flow.composer('c1',false,'clear-phone','phone');setNow(30001);flow.expirePauses();assert.equal(flow.conversation('c1').control,'assistant_allowed');
+ }finally{store.close();}
+});
+for (const handled of [false,true]) test(`a delayed owner reply cannot release a ${handled?'dismissed':'pending'} edited handover`,()=>{
+ const {store,flow,setNow}=setup();try{
+  const grant=store.grants('a')[0];
+  const draft=flow.createDraft('c1',{kind:'text',text:'Draft',reason:'Test'},flow.conversation('c1').workflowVersion,'draft');
+  setNow(2000);flow.editDraft(draft.id,{kind:'handover',reason:'Confirm this.'},1,'edit');
+  if(handled)flow.dismissDraft(draft.id,'handled');
+  flow.observe({...message('late'),direction:'outbound',occurredAt:1500},true);
+  setNow(302000);flow.expirePauses();
+  const held=flow.effectiveConversation('c1');
+  assert.equal(held.pause?.until,null);
+  assert.equal(store.draft('a',draft.id)?.state,handled?'dismissed':'needs_owner');
+  assert.deepEqual([held.control,automaticDecision(held,[held],'a',302000,'live',grant)],['manual','none']);
+  assert.equal(held.pause?.handover,true);
+  flow.observe({...message('answer'),direction:'outbound',occurredAt:302000},true);
+  assert.equal(store.draft('a',draft.id)?.state,handled?'dismissed':'resolved');
+  assert.equal(flow.conversation('c1').control,'manual');
+  setNow(603000);flow.expirePauses();
+  const resumed=flow.effectiveConversation('c1');
+  assert.deepEqual(store.grants('a')[0],grant);
+  assert.equal(automaticDecision(resumed,[resumed],'a',603000,'live',grant),'auto');
  }finally{store.close();}
 });
 test('subsequent owner sends reset cooldown; handovers wait for an owner response',async()=>{

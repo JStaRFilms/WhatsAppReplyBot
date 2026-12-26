@@ -82,6 +82,18 @@ test('discovery precedes all account data; Continue acknowledges only the descri
   await f.render().continueProfile();assert.equal(f.render().snapshot.accountId,b.accountId);
 });
 
+test('Continue from an old render cannot accept a newer discovery before React replaces the button',async()=>{
+  for(const next of [scope('second',1),scope('original',2)]){
+    const f=providerFixture();let visible=scope();
+    f.respond(async call=>json(call.path==='/v1/session'?descriptor(visible):snapshot(visible)));
+    await f.render().connect('http://synthetic.local','synthetic-token');
+    const reviewed=f.render();visible=next;
+    await reviewed.refresh();await reviewed.continueProfile();
+    assert.equal(f.render().acceptedScope,null);assert.ok(f.calls.every(c=>c.path==='/v1/session'));
+    await f.render().continueProfile();assert.equal(f.render().snapshot.profileScope.revision,next.revision);
+  }
+});
+
 test('external scope change revokes before render, clears history and requires Continue without automatic history fetch',async()=>{
   const f=providerFixture(),a=scope(),b=scope('second',1);await f.connect(a);const old=f.render();
   f.respond(async call=>call.path.endsWith('/history')?json({messages:[],watermark:1}):json(call.path==='/v1/session'?descriptor(b):snapshot(b)));
@@ -159,6 +171,33 @@ test('404/409 lifecycle rejections and lost acknowledgements only poll readonly 
     assert.equal(f.calls.filter(c=>c.method==='POST').length,1);assert.equal(f.render().snapshot,null);assert.equal(f.render().acceptedScope,null);
     assert.ok(f.calls.slice(3).filter(c=>c.method!=='POST').every(c=>c.path==='/v1/session'||c.path.startsWith('/v1/profile-operations/')));
   }
+});
+
+test('public Android keeps read-only profile recovery offline after a lost transition response',async()=>{
+  const f=providerFixture(),a=scope(),b=scope('second',1);
+  f.respond(async call=>json(call.path==='/v1/session'?descriptor(a):snapshot(a)));
+  await f.render().connect(f.api.publicService,'synthetic-token');await f.render().continueProfile();
+  f.respond(async call=>{if(call.method==='POST')throw new Error('lost response');return json({error:'offline'},503);});
+  await f.render().transitionProfile({requestId:'own-request',kind:'activate',profileId:b.profileId,confirm:true});
+  await f.render().refresh();const app=f.render();
+  assert.equal(app.pcStatus,'offline');assert.equal(app.acceptedScope,null);assert.match(app.profileNotice,/Check status/);
+  const h=hooks(),ui={Page:'page',Button:'button'},native={Text:'text',TextInput:'input',View:'view'},state={useApp:()=>app};
+  const controlsHooks=hooks();
+  const profiles=load('components/profile-controls.tsx',{react:controlsHooks.react,'react-native':native,'@replybot/core/api':core,
+    '../lib/app-state':state,'../lib/uuid':{},'../lib/theme':{fonts:{}},'./ui':ui});
+  const settings=load('app/(tabs)/settings.tsx',{react:h.react,'react-native':native,zod:{z},'expo-router':{useLocalSearchParams:()=>({})},
+    '../../lib/responsive':{useWideLayout:()=>false},'../../components/ui':ui,'../../lib/app-state':state,'../../components/profile-controls':profiles,
+    '../../components/whatsapp-connection':{},'../../components/ai-usage':{},'../../components/release-settings':{},'../../lib/theme':{fonts:{}}},{process:{env:{EXPO_OS:'android'}}});
+  const gate=()=>nodes(h.render(settings.default)).find(n=>n.type===profiles.ProfileControls);
+  assert.ok(gate());const controls=nodes(controlsHooks.render(profiles.ProfileControls));
+  assert.ok(controls.some(n=>n.props?.children===app.profileNotice));
+  assert.equal(controls.find(n=>n.props?.label==='Continue with this profile').props.disabled,true);
+  const start=f.calls.length,pending=operation(a,b,'activate','restarting');
+  f.respond(async call=>json(call.path==='/v1/session'?descriptor(a,pending):pending));
+  controls.find(n=>n.props?.label==='Check profile status').props.onPress();await settle();
+  assert.deepEqual(f.calls.slice(start).map(c=>c.path),['/v1/session','/v1/profile-operations/own-request']);
+  assert.equal(f.calls.filter(c=>c.method==='POST').length,1);assert.equal(f.render().snapshot,null);
+  app.pcStatus='auth-required';assert.ok(!gate());
 });
 
 test('pending transition polling stops with an unconfirmed status rather than claiming completion',async()=>{

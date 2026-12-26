@@ -90,6 +90,35 @@ test('verified join disables canonical use, fences both chats and respects membe
   store.close();
 });
 
+test('reassignment erases canonical guidance while the mapped chat is temporarily ineligible',t=>{
+  const id='123@s.whatsapp.net', alias='456@lid';
+  const {store,flow,generation}=fixture(id);
+  t.after(()=>store.close());
+  store.saveConversation({...chat(alias),kind:'unknown'});
+  flow.verifyAlias(alias,id);
+  const save={...input,expectedRevision:flow.writingGuidance(id).revision};
+  flow.setWritingGuidance(id,save);
+  store.saveConversation({...chat(id),kind:'unknown'});
+  const before=generation();
+  store.saveConversation({...chat(alias),kind:'unknown',contactId:'new'});
+  store.saveConversation(chat(id));
+  assert.equal(flow.setWritingGuidance(id,save).text,'');
+  assert.equal(generation(),before+1);
+});
+
+test('verified aliases without physical rows can read but not write canonical guidance',t=>{
+  const id='123@s.whatsapp.net', alias='456@lid';
+  const {store,flow}=fixture(id);
+  t.after(()=>store.close());
+  flow.verifyAlias(alias,id);
+  const saved=flow.setWritingGuidance(id,{...input,expectedRevision:flow.writingGuidance(id).revision});
+  assert.deepEqual(flow.writingGuidance(alias),saved);
+  assert.throws(()=>flow.setWritingGuidance(alias,{...input,requestId:'alias'}),/retired_alias/);
+  assert.throws(()=>flow.writingGuidance('789@lid'),/conversation_not_found/);
+  store.saveConversation({...chat(id),excluded:true});
+  assert.throws(()=>flow.writingGuidance(alias),/ai_access_denied/);
+});
+
 test('join and reassignment fence absent records',()=>{
   const id='123@s.whatsapp.net';
   const {store,flow}=fixture(id);

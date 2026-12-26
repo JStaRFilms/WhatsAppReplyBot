@@ -36,8 +36,8 @@ export class WritingGuidanceStore {
   }
 
   inspect(accountId:string,conversationId:string,writing=false):WritingGuidance {
-    if (!this.store.conversation(accountId,conversationId)) throw new DomainError('conversation_not_found',404);
     const group = this.store.historyGroup(accountId,conversationId);
+    if (!this.store.conversation(accountId,group.id)) throw new DomainError('conversation_not_found',404);
     if (writing && group.id !== conversationId) throw new DomainError('retired_alias_read_only');
     if (group.aiBlocked || (group.id.includes('@') && !/^\d+@s\.whatsapp\.net$/.test(group.id)))
       throw new DomainError('ai_access_denied',403);

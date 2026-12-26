@@ -1145,7 +1145,8 @@ export class SqliteStore {
     this.put('conversations', Conversation.parse(record));
     const group = this.historyGroup(record.accountId,record.id);
     if (previous && previous.contactId !== record.contactId) {
-      this.guidance.fence(record.accountId,'erase',group.id);
+      // The verified mapping survives even when the canonical chat stops being direct.
+      this.guidance.fence(record.accountId,'erase',this.waCanonical(record.accountId,record.id));
       this.memory.reassign(record.accountId,group.id);
     } else {
       const policyChanged = previous && (previous.kind !== record.kind || previous.mode !== record.mode

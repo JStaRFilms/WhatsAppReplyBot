@@ -1112,15 +1112,18 @@ export class SqliteStore {
     return AiLimits.parse(row ?? {warningUsd:null,stopUsd:null});
   }
 
-  saveAiLimits(accountId:string,requestId:string,input:unknown) {
-    const limits=AiLimits.parse(input);
-    const hash=historyDigest(['ai-limits',limits]);
+  saveAiLimits(accountId:string,requestId:string,input:unknown,expectedInput:unknown) {
+    const limits=AiLimits.parse(input),expected=AiLimits.parse(expectedInput);
+    const hash=historyDigest(['ai-limits',limits,expected]);
     return this.transaction(()=>{
       const saved=this.request(accountId,requestId);
       if(saved){
         if(saved.hash!==hash)throw new DomainError('request_id_conflict');
         return AiLimits.parse(saved.result);
       }
+      const current=this.aiLimits(accountId);
+      if(current.warningUsd!==expected.warningUsd || current.stopUsd!==expected.stopUsd)
+        throw new DomainError('ai_limits_changed',409);
       this.db.prepare(`INSERT INTO ai_limits(account_id,warning_usd,stop_usd) VALUES(?,?,?)
         ON CONFLICT(account_id) DO UPDATE SET warning_usd=excluded.warning_usd,stop_usd=excluded.stop_usd`)
         .run(accountId,limits.warningUsd,limits.stopUsd);

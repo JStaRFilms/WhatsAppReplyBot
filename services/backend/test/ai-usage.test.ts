@@ -34,18 +34,22 @@ test('owner limits require active scope, validate both fields and replay without
   t.after(()=>app.close());
   const headers={authorization:'Bearer synthetic','x-otherme-profile':'original','x-otherme-revision':'1'};
   const url='/v1/ai-usage/limits',method='POST' as const;
-  const payload={requestId:'set',warningUsd:0.1,stopUsd:1};
+  const expected={warningUsd:null,stopUsd:null};
+  const payload={requestId:'set',warningUsd:0.1,stopUsd:1,expected};
   const get=async()=> (await app.inject({url:'/v1/ai-usage/periods',headers})).json().limits;
   assert.deepEqual(await get(),{warningUsd:null,stopUsd:null,blockedReason:null,warningReached:false});
   assert.equal((await app.inject({method,url,payload})).statusCode,401);
   assert.equal((await app.inject({method,url,payload,headers:{...headers,'x-otherme-revision':'2'}})).statusCode,409);
-  for(const bad of [{stopUsd:0},{stopUsd:-1},{warningUsd:'1'},{warningUsd:2},{accountId:'other'},{stopUsd:undefined}]){
+  for(const bad of [{expected:undefined},{stopUsd:0},{stopUsd:-1},{warningUsd:'1'},{warningUsd:2},{accountId:'other'},{stopUsd:undefined}]){
     assert.equal((await app.inject({method,url,payload:{...payload,...bad},headers})).statusCode,422);
   }
   assert.equal((await app.inject({method,url,payload,headers})).statusCode,200);
   assert.equal((await get()).stopUsd,1);
   assert.equal((await app.inject({method,url,payload:{...payload,stopUsd:null},headers})).statusCode,409);
-  const disable={warningUsd:null,stopUsd:null,requestId:'off'};
+  const stale={expected,requestId:'desktop',warningUsd:0.2,stopUsd:null};
+  assert.equal((await app.inject({method,url,payload:stale,headers})).statusCode,409);
+  assert.equal((await get()).stopUsd,1);
+  const disable={expected:{warningUsd:0.1,stopUsd:1},warningUsd:null,stopUsd:null,requestId:'off'};
   assert.equal((await app.inject({method,url,payload:disable,headers})).statusCode,200);
   assert.equal((await app.inject({method,url,payload,headers})).statusCode,200);
   assert.equal((await get()).stopUsd,null);
@@ -58,7 +62,7 @@ test('UTC periods reset independently, including prior unknowns, with chat and a
   const app=createApp({store,token:'synthetic'});
   t.after(()=>app.close());
   store.beginAiCall(DEMO_ACCOUNT,'demo-chat-0','asr','test');
-  store.saveAiLimits(DEMO_ACCOUNT,'set',{warningUsd:0.3,stopUsd:0.9});
+  store.saveAiLimits(DEMO_ACCOUNT,'set',{warningUsd:0.3,stopUsd:0.9},{warningUsd:null,stopUsd:null});
   assert.throws(()=>store.beginAiCall(DEMO_ACCOUNT,'demo-chat-1','reply','test'),/ai_cost_unknown/);
   t.mock.timers.setTime(start);
   const usage={costUsd:0.3,promptTokens:null,completionTokens:null,totalTokens:null};
@@ -80,7 +84,7 @@ test('UTC periods reset independently, including prior unknowns, with chat and a
 
 test('one in-flight call blocks every provider path, then reported spend can overshoot once',async t=>{
   const store=new SqliteStore();t.after(()=>store.close());
-  store.saveAiLimits('a','set',{warningUsd:null,stopUsd:0.25});
+  store.saveAiLimits('a','set',{warningUsd:null,stopUsd:0.25},{warningUsd:null,stopUsd:null});
   let resolve:(response:Response)=>void=()=>{};
   const pending=new Promise<Response>(done=>{resolve=done;});
   let calls=0;
@@ -100,11 +104,11 @@ test('one in-flight call blocks every provider path, then reported spend can ove
 
 test('unreported costs stop further calls until disabled, warning alone never blocks',async t=>{
   const store=new SqliteStore();t.after(()=>store.close());
-  store.saveAiLimits('a','set',{warningUsd:0.1,stopUsd:1});
+  store.saveAiLimits('a','set',{warningUsd:0.1,stopUsd:1},{warningUsd:null,stopUsd:null});
   const model=client(store,async()=>Response.json({choices:[{message:{content:'Summary'}}]}));
   await model.summarize(input);
   await assert.rejects(model.summarize(input),/ai_cost_unknown/);
-  store.saveAiLimits('a','off',{warningUsd:0.1,stopUsd:null});
+  store.saveAiLimits('a','off',{warningUsd:0.1,stopUsd:null},{warningUsd:0.1,stopUsd:1});
   await model.summarize(input);
   assert.equal(store.aiUsage('a').unknownCostCalls,2);
 });
@@ -124,7 +128,7 @@ test('replayed drafts still work while new owner and automatic drafts stop befor
   assert.equal(first.statusCode,200);
   flow.dismissDraft(first.json().id,'dismiss');
   store.beginAiCall(DEMO_ACCOUNT,'demo-chat-1','reply','test');
-  store.saveAiLimits(DEMO_ACCOUNT,'set',{warningUsd:null,stopUsd:1});
+  store.saveAiLimits(DEMO_ACCOUNT,'set',{warningUsd:null,stopUsd:1},{warningUsd:null,stopUsd:null});
   assert.deepEqual((await draft('first')).json(),first.json());
   const blocked=await draft('next');
   assert.equal(blocked.statusCode,429);

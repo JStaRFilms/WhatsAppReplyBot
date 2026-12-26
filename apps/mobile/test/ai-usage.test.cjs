@@ -6,7 +6,7 @@ function fixture(conversationId, ...responses) {
   const h = hooks(), paths = [], writes = [], cleanups = [];
   const client = { async request(path, schema, payload) {
     paths.push(path);
-    if (payload) writes.push({ ...payload });
+    if (payload) writes.push(structuredClone(payload));
     const response = await responses.shift();
     if (response instanceof Error) throw response;
     return schema.parse(response);
@@ -81,6 +81,16 @@ test('chat usage keeps unknown costs distinct from zero and never falls back to 
   assert.deepEqual(ui.writes, []);
 });
 
+test('a stale warning edit requires refresh before saving again', async () => {
+  const ui = fixture(undefined, account, Object.assign(new Error(), {code:'ai_limits_changed'}));
+  await ui.press();
+  ui.field('Warning').onChangeText('2');
+  await ui.press('Save limits');
+  assert.match(ui.copy(), /Limits changed elsewhere/);
+  assert.equal(ui.button('Save limits'), undefined);
+  assert.equal(ui.writes.length, 1);
+});
+
 test('validate edits, refresh after saving, and require explicit disable', async () => {
   const amounts = { warningUsd: 0.1, stopUsd: 2 };
   const active = { ...account, limits: { ...off, ...amounts, warningReached: true, blockedReason: 'ai_cost_unknown' } };
@@ -110,7 +120,8 @@ test('validate edits, refresh after saving, and require explicit disable', async
   ui.press('Disable warning');
   await ui.press('Save limits');
   assert.doesNotMatch(ui.copy(), /warning reached|New calls blocked/);
-  assert.deepEqual(ui.writes, [amounts, { warningUsd: null, stopUsd: null }]);
+  const disabled = { warningUsd: null, stopUsd: null };
+  assert.deepEqual(ui.writes, [{ ...amounts, expected: disabled }, { ...disabled, expected: amounts }]);
   assert.deepEqual(ui.paths.map(p => p.split('/').pop()), ['periods', 'limits', 'periods', 'limits', 'periods']);
 });
 

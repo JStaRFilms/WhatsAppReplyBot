@@ -58,7 +58,7 @@ test('spend rejection before ASR fetch releases only the unused reservation for 
   const f=fixture(),audio=f.service(),accountId=f.flow.accountId;
   t.after(()=>{audio.close();f.store.close();});
   f.store.beginAiCall(accountId,phone,'reply','test');
-  f.store.saveAiLimits(accountId,'set',{warningUsd:null,stopUsd:1});
+  f.store.saveAiLimits(accountId,'set',{warningUsd:null,stopUsd:1},{warningUsd:null,stopUsd:null});
   let calls=0;
   const model=new OpenRouterClient({allowRemote:true,ownerConsent:true,apiKey:'synthetic',
     usage:{store:f.store,accountId,conversationId:phone},
@@ -66,7 +66,7 @@ test('spend rejection before ASR fetch releases only the unused reservation for 
   await assert.rejects(audio.transcript(f.message,model,f.guard),/ai_cost_unknown/);
   assert.equal(calls,0);
   assert.equal(f.store.asrAttempt(f.identity(),f.state.now),undefined);
-  f.store.saveAiLimits(accountId,'disable',{warningUsd:null,stopUsd:null});
+  f.store.saveAiLimits(accountId,'disable',{warningUsd:null,stopUsd:null},{warningUsd:null,stopUsd:1});
   await audio.transcript(f.message,model,f.guard);
   assert.equal(calls,1);
 });

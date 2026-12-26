@@ -493,8 +493,8 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     return flow.dismissStaleDrafts(requestId);
   });
   app.post('/v1/ai-usage/limits', async request => {
-    const {requestId,...limits}=Request.loose().parse(request.body);
-    return options.store.saveAiLimits(accountId,requestId,limits);
+    const {requestId,expected,...limits}=Request.loose().parse(request.body);
+    return options.store.saveAiLimits(accountId,requestId,limits,expected);
   });
   app.get('/v1/ai-usage/periods', async () => options.store.aiUsagePeriods(accountId,now()));
   app.get('/v1/conversations/:id/ai-usage/periods', async request => {

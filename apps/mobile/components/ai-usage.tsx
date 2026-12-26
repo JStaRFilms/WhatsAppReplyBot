@@ -74,8 +74,9 @@ export function AiUsage({ conversationId, colors }: { conversationId?: string; c
     setNotice('');
     let saved = false;
     try {
-      if (save) {
-        await client.request('/v1/ai-usage/limits', thresholds, { warningUsd, stopUsd });
+      if (save && current) {
+        const expected = { warningUsd: current.warningUsd, stopUsd: current.stopUsd };
+        await client.request('/v1/ai-usage/limits', thresholds, { warningUsd, stopUsd, expected });
         if (!pending.current) return;
         saved = true;
       }
@@ -88,9 +89,13 @@ export function AiUsage({ conversationId, colors }: { conversationId?: string; c
         setStop(data.limits.stopUsd?.toString() ?? null);
       }
       if (saved) setNotice('Settings saved. Showing current limits.');
-    } catch {
+    } catch (error) {
       if (!pending.current) return;
       setResult(undefined);
+      if (error instanceof Error && 'code' in error && error.code === 'ai_limits_changed') {
+        setNotice('Limits changed elsewhere. Refresh usage and reapply your edit.');
+        return;
+      }
       setNotice(saved ? 'Settings saved. Refresh to check current usage.' : save ? 'Save not confirmed. Refresh before trying again.'
         : 'AI usage is unavailable. Check your connection and service version.');
     } finally {

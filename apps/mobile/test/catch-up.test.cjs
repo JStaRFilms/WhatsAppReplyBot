@@ -87,6 +87,21 @@ test('a contact identified only by a phone number gets a neutral label',async()=
   assert.match(f.text(),/Unnamed contact/);assert.doesNotMatch(f.text(),/15550001234|private/);
 });
 
+for (const wide of [false,true]) test(`Catch up masks legacy numeric identifiers in ${wide?'wide':'narrow'} Review`,async()=>{
+  const f=fixture(wide);
+  f.chat.name='15550001234';
+  if(wide){
+    f.chat.nameSource='legacy';
+    f.chat.contactId='15550001234@s.whatsapp.net';
+  } else {
+    f.chat.id=f.group.id='15550001234@s.whatsapp.net';
+    f.group.memberIds=[f.chat.id];
+  }
+  f.open();f.run();f.reads[0].resolve({...digest,items:[{...item,conversationId:f.chat.id}]});await tick();
+  assert.doesNotMatch(f.text(),/15550001234/);
+  assert.match(f.text(),/Unnamed contact/);
+});
+
 test('missing, excluded and never-reply members suppress results even when a stale server returns them',async()=>{
   for (const extra of [null,{excluded:true},{mode:'never_reply'}]) {
     const f=fixture();f.group.memberIds.push('alias');

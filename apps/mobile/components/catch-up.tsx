@@ -34,7 +34,8 @@ function contactNames(snapshot: ClientSnapshot) {
       return !member || member.accountId!==snapshot.accountId || member.excluded || member.mode==='never_reply';
     })) continue;
     const name = chat.name.trim();
-    names.set(chat.id, !name || name===chat.id || name===chat.contactId || chat.nameSource==='number' || chat.nameSource==='unknown'
+    const identifier = [chat.id,chat.contactId].some(id=>name===id || name===/^(\d+)(?::\d+)?@/.exec(id)?.[1]);
+    names.set(chat.id, !name || identifier || chat.nameSource==='number' || chat.nameSource==='unknown'
       ? 'Unnamed contact' : name);
   }
   return names;

@@ -25,7 +25,7 @@ type Measurement = {
 const nearBottom = 80;
 const visibleBottom = 24;
 
-export function useConversationScroll(history: HistoryCache, id: string, loaded: boolean, cancelViewed: () => void, page?: ReturnType<HistoryCache['get']>, scope?: unknown) {
+export function useConversationScroll(history: HistoryCache, id: string, loaded: boolean, cancelViewed: () => void, page?: ReturnType<HistoryCache['get']>, scope?: unknown, searchId?:string) {
   const scroll = useRef<ScrollView>(null);
   const content = useRef<View>(null);
   const position = useMemo<Position>(() => {
@@ -43,7 +43,7 @@ export function useConversationScroll(history: HistoryCache, id: string, loaded:
   const read=useMemo<Measurement>(()=>({pending:true,preserveEditor:true,revision:0,frame:null,timer:undefined}),[position,page]);
   const currentRead=useRef<Measurement | null>(read);currentRead.current=read;
   const refreshRead=useRef<() => void>(()=>{});
-  const isCurrent=()=>current.current===position && currentRead.current===read && (page===undefined || history.get?.(id)===page);
+  const isCurrent=()=>current.current===position && currentRead.current===read && (!!searchId || page===undefined || history.get?.(id)===page);
   const geometryPending=()=>read.pending && (page!==undefined || permittedRows.ids!==null);
   const restoring = useRef<{id:string;offset:number} | undefined>(undefined);
   const [visibleIds,setVisibleIds] = useState<string[]>([]);
@@ -77,15 +77,15 @@ export function useConversationScroll(history: HistoryCache, id: string, loaded:
     }
     setVisibilityRevision(value=>value+1);
     if (!position.atBottom || geometryPending()) cancelViewed();
-    if(!geometryPending() && position.positioned && position.target===null && !restoring.current)saveAnchor();
-    if (position.positioned) {
+    if(!searchId && !geometryPending() && position.positioned && position.target===null && !restoring.current)saveAnchor();
+    if (!searchId && position.positioned) {
       let saved = savedPositions.get(history);
       if (!saved) { saved = new Map(); savedPositions.set(history, saved); }
       saved.set(id, { offset: position.offset, atBottom: !history.get?.(id)?.hasNewer && position.contentHeight - position.height - position.offset <= nearBottom });
     }
   };
   const follow = () => {
-    if (!isCurrent() || !loaded || !position.measured || position.height <= 0 || position.dragging) return;
+    if (searchId || !isCurrent() || !loaded || !position.measured || position.height <= 0 || position.dragging) return;
     if (position.editor !== null) {
       if(position.editorAnchor){restoreAnchor();return;}
       if(!position.editorFocused)return;
@@ -113,7 +113,7 @@ export function useConversationScroll(history: HistoryCache, id: string, loaded:
     }));
   };
   const restoreAnchor = () => {
-    if(!isCurrent() || geometryPending())return;
+    if(!isCurrent() || geometryPending() || searchId && (!position.measured || position.height<=0))return;
     const anchor=restoring.current,editor=position.editorAnchor;
     if(position.dragging || position.editorFocused && !editor)return;
     const row=anchor && rows.get(anchor.id);
@@ -127,6 +127,7 @@ export function useConversationScroll(history: HistoryCache, id: string, loaded:
       const target=Math.max(0,Math.min(desired,position.contentHeight-position.height));position.target=target;position.following=false;position.scrollOffset=target;
       scroll.current?.scrollTo({y:target,animated:false});
       if(Math.abs(position.offset-target)<=2){position.target=null;position.positioned=true;restoring.current=undefined;update();}
+      else if(searchId)invalidateRows(false);
     }));
   };
   const measureRows = (attempt=0, probe?:VisibilityProbe) => {
@@ -234,6 +235,7 @@ export function useConversationScroll(history: HistoryCache, id: string, loaded:
           const received=(kind:'turn'|'source',x:number,y:number,rowWidth:number,rowHeight:number)=>{
             if(finished || !valid())return;
             if(![x,y,rowWidth,rowHeight].every(Number.isFinite) || rowHeight<0){retry();return;}
+            if(searchId===row.key && kind==='source' && (rowWidth<=0 || viewportWidth<=0 || x>=viewportX+viewportWidth || x+rowWidth<=viewportX)){retry();return;}
             rectangles.set(row.key+kind,[x,y,rowWidth,rowHeight]);
             values[kind]={y:y-originY,height:rowHeight};
             if(values.turn && values.source)layouts.set(row.key,{...values.turn,sourceY:values.source.y-values.turn.y,sourceHeight:values.source.height});
@@ -259,13 +261,24 @@ export function useConversationScroll(history: HistoryCache, id: string, loaded:
     restoring.current = position.following ? undefined : history.anchor?.(id);
     return () => { if (current.current === position) current.current = null; cancelFrames(); };
   }, [position, cancelFrames]);
+  const staged=useRef<typeof page>(undefined);
   useLayoutEffect(()=>{
-    currentRead.current=read;invalidateRows();
+    currentRead.current=read;
+    if(searchId || staged.current && staged.current!==page){
+      cancelFrames();
+      position.target=null;position.positioned=false;position.dragging=false;position.editor=null;
+      position.editorAnchor=undefined;position.editorFocused=false;position.anchor=undefined;
+      setEditorSpace(0);setPositioned(false);setVisibleIds([]);
+      restoring.current=searchId ? {id:searchId,offset:0} : history.anchor?.(id);
+      position.following=!restoring.current && !page?.hasNewer;
+    }
+    staged.current=searchId ? page : undefined;
+    invalidateRows();
     // A page can replace an equal-height window before the requested jump's
     // animation frame. Reissue follow intent against this page, not its old read.
     follow();
     return()=>{stopRead(read);if(currentRead.current===read)currentRead.current=null;cancelViewed();};
-  },[read]);
+  },[read,searchId]);
   useLayoutEffect(()=>{spacing.applied=editorSpace;invalidateRows();},[position,editorSpace]);
   const latest = () => {
     if (!isCurrent()) return;
@@ -304,6 +317,10 @@ export function useConversationScroll(history: HistoryCache, id: string, loaded:
     // Keep mounted previews while measuring, but never acknowledge stale visibility.
     previewIds:visibleIds, visibleIds:geometryPending()?[]:visibleIds, visibilityRevision,
     refreshRows:invalidateRows,
+    sourceVisible:(key:string)=>{
+      const row=rows.get(key);
+      return !!row && row.height>0 && row.y>=position.offset-2 && row.y<position.offset+position.height-1;
+    },
     hasCurrentGeometry:()=>isCurrent() && !geometryPending(),
     isVisibilityCurrent:()=>isCurrent() && scroll.current!==null && read.revision===visibilityRead && position.offset===visibilityOffset && !geometryPending() && position.positioned && !position.dragging && position.target===null && !restoring.current,
     verifyVisibility:(onVerified:()=>void,current:()=>boolean)=>{

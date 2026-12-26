@@ -19,6 +19,7 @@ function screenFixture(){
     intents:{subscribe(){},get:()=>[]},composer:async()=>{},viewedMessages:async(_id,ids)=>viewed.push([...ids]),mediaCache:{revalidate:async()=>{},setViewerOpen(){},invalidate(){}},
     reportError:()=>assert.fail('No network or domain operations')};
   const component=load('app/conversation/[id].tsx',{react:h.react,
+    '../../lib/search-session':{useSearchSession:()=>app.search},
     'react-native':{View:'view',Text:'text',TextInput:'input',Pressable:'pressable',ScrollView:'scroll'},
     'expo-router':{useLocalSearchParams:()=>({id:chat}),useRouter:()=>({}),useFocusEffect:fn=>h.react.useEffect(fn,[fn])},'lucide-react-native':{},
     '@replybot/core/contracts':{},'expo-image':{Image:'image'},'../../lib/uuid':{randomUUID:()=> 'synthetic'},'../../lib/app-state':{useApp:()=>app},'../../lib/draft-budget':{useDraftBudget:()=>null},
@@ -36,7 +37,7 @@ function screenFixture(){
     const tree=h.commit(component.default);label(tree,'Conversation history').props.ref.current=scroll;
     const contentView=nodes(tree).find(node=>node.props?.testID==='history-content');if(contentView)contentView.props.ref.current=content;
     for(const turn of nodes(tree).filter(node=>node.props?.testID?.startsWith('turn-'))){
-      const id=turn.props.testID.slice(5),source=nodes(turn).find(node=>node.key==='source');
+      const id=turn.props.testID.slice(5),source=nodes(turn).find(node=>node.key==='source' || node.key==='missing-source');
       for(const [kind,node] of [['turn',turn],['source',source]]){
         const ref=node.props.ref;if(!ref || attached.get(id+kind)===ref)continue;
         attached.set(id+kind,ref);ref({measureInWindow:callback=>reads.push(()=>callback(0,134+positions.get(id)-offset,390,kind==='turn' && id==='photo'?425:245))});
@@ -48,7 +49,7 @@ function screenFixture(){
   const frame=()=>{const pending=[...frames.values()];frames.clear();pending.forEach(fn=>fn());};
   const complete=()=>{for(let n=0;n<10 && (frames.size || reads.length);n++){frame();const pending=reads.splice(0);pending.forEach(fn=>fn());render();}assert.equal(frames.size+reads.length,0);};
   const fireViewed=()=>{for(const [key,timer] of timers)if(timer.delay===600){timers.delete(key);timer.fn();}};
-  return{h,render,complete,frame,scrolled,positions,timers,viewed,fireViewed,frames,moves,app,reads,viewportMove:()=>{viewportY+=10;},contentResize:()=>{contentHeight+=10;},physical:y=>{offset=y;},navigate:()=>{app.snapshot.conversations.push({...app.snapshot.conversations[0],id:'other'});chat='other';render();},
+  return{h,render,animation,commitWindow:value=>{cached=value;},complete,frame,scrolled,positions,timers,viewed,fireViewed,frames,moves,app,reads,viewportMove:()=>{viewportY+=10;},contentResize:()=>{contentHeight+=10;},physical:y=>{offset=y;},navigate:()=>{app.snapshot.conversations.push({...app.snapshot.conversations[0],id:'other'});chat='other';render();},
     background:()=>{foreground=false;render();},scope:()=>{app.client={};render();},
     replace:()=>{cached={...cached,sourceEpoch:cached.sourceEpoch+1,revision:cached.revision+1};return render();}};
 }
@@ -61,6 +62,73 @@ async function readyScreen(){
  await new Promise(resolve=>setImmediate(resolve));f.render();f.complete();f.render();
  assert.ok([...f.timers.values()].some(t=>t.delay===600));return f;
 }
+
+function controller(f){
+ const h=lifecycleHooks(),events={},routes=[];let id='chat';
+ const {SearchSession}=load('lib/search-session.tsx',{
+   react:{...h.react,createContext:()=> 'provider'},'react-native':{AppState:{addEventListener:(_,fn)=>{events.state=fn;return{remove(){}};}}},
+   'expo-router':{useRouter:()=>({push:r=>routes.push(r),back:()=>routes.push('back')}),usePathname:()=>id?'/conversation/'+id:'/',useGlobalSearchParams:()=>id?{id}:{}},
+   '../components/message-search':{MessageSearch:'modal'},'./app-state':{useApp:()=>f.app},'./foreground':{isForeground:()=>true},
+ },{...f.animation,window:{addEventListener:(name,fn)=>events[name]=fn,removeEventListener(){}}});
+ f.app.discovery.capabilities.messageSearch=true;
+ Object.assign(f.app.history,{searchWindow:(_,page)=>page,cancelPageReads(){},commitSearch:(_,page)=>f.commitWindow(page)});
+ const render=()=>{const tree=h.commit(()=>SearchSession({}));f.app.search=tree.props.value;return nodes(tree).find(n=>n.type==='modal')?.props;};
+ render();return {render,events,routes,route:value=>{id=value;return render();},unmount:h.unmount};
+}
+
+test('search cancels desktop viewed proof synchronously, measures the old source and starts a fresh interval',async()=>{
+ const f=screenFixture(),s=controller(f);try{
+   const render=()=>{s.render();return f.render();};
+   const history=label(render(),'Conversation history');
+   history.props.onLayout({nativeEvent:{layout:{height:609}}});history.props.onContentSizeChange(390,6000);
+   f.frame();f.scrolled(5391);history.props.onScrollBeginDrag();f.scrolled(4496);history.props.onScrollEndDrag();
+   await new Promise(resolve=>setImmediate(resolve));render();f.complete();render();
+   f.fireViewed();f.frame();assert.ok(f.reads.length);
+   f.app.search.show(null);
+   while(f.reads.length)f.reads.shift()();
+   assert.deepEqual(f.viewed,[]);render();
+   const old={id:'old',conversationId:'chat',direction:'inbound',text:'Synthetic old source'};
+   f.positions.set('old',2087);
+   const page={messages:[old],revision:2,sourceEpoch:1,hasNewer:true,afterCursor:'old-edge'};
+   f.app.history.latest=f.app.history.load=f.app.history.newer=()=>assert.fail('No history loads');
+   s.render().onOpen({conversationId:'chat',messageId:'old'},page);
+   render();f.frame();assert.equal(s.render().positioning,true);assert.deepEqual(s.routes,[]);
+   for(let i=0;i<40 && (f.frames.size || f.reads.length);i++){f.frame();f.reads.splice(0).forEach(fn=>fn());render();}
+   assert.equal(f.moves.at(-1),2087);assert.equal(s.render(),undefined);assert.deepEqual(f.viewed,[]);
+   assert.equal(f.app.history.get(),page);
+   assert.ok([...f.timers.values()].some(t=>t.delay===600));f.fireViewed();f.complete();
+   assert.deepEqual(f.viewed,[['old']]);
+ }finally{s.unmount();f.h.unmount();}
+});
+
+test('excluded chat search is capability gated and a geometry timeout leaves the previous window untouched',()=>{
+ const f=screenFixture(),s=controller(f);try{
+   f.app.snapshot.conversations[0].excluded=true;
+   f.app.discovery.capabilities.historyPaging=false;s.render();assert.equal(f.app.search.enabled,false);
+   f.app.discovery.capabilities.historyPaging=true;s.render();
+   label(f.render().props.header,'Search this chat').props.onPress();
+   const prior=f.app.history.get(),modal=s.render();assert.equal(modal.conversationId,'chat');
+   modal.onOpen({conversationId:'chat',messageId:'old'},{messages:[]});s.render();
+   const pending=f.app.search;
+   [...f.timers.values()].find(t=>t.delay===5000).fn();
+   assert.equal(s.render().openError,true);assert.equal(pending.confirm(pending.target),false);
+   assert.equal(f.app.history.get(),prior);assert.deepEqual(s.routes,[]);assert.deepEqual(f.viewed,[]);
+ }finally{s.unmount();f.h.unmount();}
+});
+
+test('search routes only by id, restores opener on Escape and rejects callbacks after background or route exit',()=>{
+ const f=screenFixture(),s=controller(f);try{
+   let focused=0;s.route(null);f.app.search.show({focus:()=>focused++});s.render();
+   s.events.keydown({key:'Escape',preventDefault(){}});f.frame();assert.equal(focused,1);
+   s.render();f.app.search.show(null);const old=s.render();s.events.state('background');
+   const source={conversationId:'chat',messageId:'old'};
+   old.onOpen(source,{});assert.deepEqual(s.routes,[]);assert.equal(s.render(),undefined);
+   f.app.search.show(null);s.render().onOpen(source,{});assert.equal(JSON.stringify(s.routes),JSON.stringify([{pathname:'/conversation/[id]',params:{id:'chat'}}]));
+   assert.ok(s.route('chat').positioning);const pending=f.app.search;
+   s.events.state('background');assert.equal(pending.confirm(pending.target),false);assert.equal(s.routes.at(-1),'back');
+   s.route(null);f.app.search.show(null);s.render();assert.equal(s.route('other'),undefined);
+ }finally{s.unmount();f.h.unmount();}
+});
 
 for(const movement of ['offset','source'])test('ui66 held-native-event '+movement+' cannot acknowledge old geometry; new IDs require another 600ms',async()=>{
  const f=await readyScreen();try{

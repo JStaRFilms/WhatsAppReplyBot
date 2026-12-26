@@ -19,6 +19,22 @@ function fixture(count=401){
   return{cache,calls,client,append(){rows.push(message(rows.length));revision++;},remove(id){rows=rows.filter(row=>row.id!==id);epoch++;revision++;},epoch(){epoch++;revision++;},
     fail:error=>{fail=error;},hold:()=>held=deferred(),release:()=>{held?.resolve();held=null;},revoke:()=>{active=false;cache.dispose();}};
 }
+test('verified search replaces the cached tail, rejects stale identity and fences a pending latest response',async()=>{
+  const f=fixture();f.client.scope=scope();
+  f.cache.configure(true,[{id:'chat',memberIds:['chat','physical'],revision:1,sourceEpoch:1}]);
+  const tail=await f.cache.load('chat');f.hold();const pending=f.cache.latest('chat');
+  const source={conversationId:'chat',memberId:'physical',messageId:message(1).id,sourceEpoch:1,sourceVersion:'v'};
+  const page={...tail,messages:[message(1)],hasNewer:true,afterCursor:'1'};
+  for(const invalid of [{sourceEpoch:0},{revision:0},{conversationId:'wrong'},{messages:[]},{unavailableSourceIds:[source.messageId]},
+    ...[{deleted:true},{accountId:'other'},{conversationId:'chat'},{contentState:'partial'}].map(extra=>({messages:[message(1,extra)]}))]){
+    assert.throws(()=>f.cache.searchWindow(source,{...page,...invalid}));
+  }
+  const staged=f.cache.searchWindow(source,page);assert.equal(f.cache.get('chat'),tail);
+  f.cache.commitSearch(source,staged);f.release();await pending;
+  assert.equal(f.cache.get('chat'),staged);assert.equal(staged.messages.length,1);assert.equal(f.cache.anchor('chat').id,source.messageId);
+  f.revoke();assert.throws(()=>f.cache.commitSearch(source,staged));
+});
+
 test('stored message 101 and earlier are reachable, equal times retain IDs and six pages evict the far edge',async()=>{
   const f=fixture();await f.cache.load('chat');f.cache.pin('chat',{id:message(351).id,offset:-7});
   await f.cache.older('chat');assert.equal(f.cache.get('chat').messages.length,100);

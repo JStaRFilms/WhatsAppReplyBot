@@ -5,6 +5,7 @@ import { useRouter } from 'expo-router';
 import type { Conversation, Draft } from '@replybot/core/contracts';
 import { Page, EmptyConnection, ServiceStrip } from './ui';
 import { ChatRow } from './chat-row';
+import { useSearchSession } from '../lib/search-session';
 import { useApp } from '../lib/app-state';
 import { useLocalDraftIds } from '../lib/local-drafts';
 import { chatFirstDark, fonts } from '../lib/theme';
@@ -15,6 +16,7 @@ const seenFilters = () => ({ all: new Set<string>(), drafts: new Set<string>(), 
 export function ChatList({ active, wide = false, selectedId, review = false }: { active: boolean; wide?: boolean; selectedId?: string; review?: boolean }) {
   const { snapshot, palette:theme, dark, history } = useApp(); const router = useRouter();
   const palette = wide && dark ? chatFirstDark : theme;
+  const searchSession=useSearchSession(),searchButton=useRef<View>(null);
   const localDraftIds=useLocalDraftIds();
   const localIds=useMemo(()=>new Set(localDraftIds),[localDraftIds]);
   const [search, setSearch] = useState(''); const query = useDeferredValue(search.trim().toLowerCase());
@@ -101,6 +103,10 @@ export function ChatList({ active, wide = false, selectedId, review = false }: {
           <Search size={wide ? 15 : 20} color={palette.muted}/><TextInput accessibilityLabel={searchLabel} placeholder={searchLabel} placeholderTextColor={palette.muted} value={search} onChangeText={setSearch}
             style={{flex:1,minWidth:0,fontFamily:fonts.regular,fontSize:wide ? 14 : 16,color:palette.text,padding:0}}/>
         </View>
+        {!review && searchSession?.enabled && <Pressable ref={searchButton} accessibilityRole="button" accessibilityLabel="Search messages"
+          onPress={()=>searchSession.show(searchButton.current)} style={{alignSelf:'flex-start',justifyContent:'center',minHeight:wide ? 32 : 44,paddingHorizontal:8}}>
+          <Text style={{fontFamily:fonts.medium,fontSize:14,color:palette.accent}}>Search messages</Text>
+        </Pressable>}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap:6}}>
           {filters.map(value => {
             const fresh = !wide && value!==filter && data.activity[value].some(key=>!seen.current[value].has(key));

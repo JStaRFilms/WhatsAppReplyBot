@@ -1,4 +1,4 @@
-import { HistoryPage, type HistoryGroup } from '@replybot/core/api';
+import { HistoryPage, type HistoryGroup, type MessageSearchSource } from '@replybot/core/api';
 import { ApiClient, ApiError, History } from './api';
 
 export type HistoryWindow = History & Partial<Omit<HistoryPage, 'messages'>> & { stale?: boolean; notice?: string };
@@ -25,6 +25,29 @@ export class HistoryCache {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private publish() { for (const listener of this.listeners) listener(); }
   dispose() { this.disposed=true;this.entries.clear();this.listeners.clear(); }
+  searchWindow(source: MessageSearchSource, page: HistoryPage):HistoryPage & HistoryWindow {
+    this.client.assertActive();
+    const { conversationId:id, memberId, messageId, sourceEpoch } = source;
+    const group=this.groups.find(group=>group.id===id);
+    const saved=this.get(id);
+    const matches=page.messages.filter(message=>message.id===messageId);
+    const message=matches[0];
+    if(this.disposed || !this.paging || page.conversationId!==id || page.sourceEpoch!==sourceEpoch
+      || (saved?.sourceEpoch ?? 0)>sourceEpoch || (saved?.revision ?? 0)>page.revision
+      || (group ? !group.memberIds.includes(memberId) || group.sourceEpoch>sourceEpoch || group.revision>page.revision : memberId!==id)
+      || matches.length!==1 || !message || message.accountId!==this.client.scope?.accountId || message.conversationId!==memberId
+      || page.unavailableSourceIds.includes(messageId) || message.deleted || message.media || message.statusReply
+      || message.contentState==='partial' || !message.text.trim())throw new Error('Search source unavailable.');
+    return {...page,watermark:0};
+  }
+  commitSearch(source: MessageSearchSource, value: HistoryPage & HistoryWindow) {
+    this.searchWindow(source,value);
+    const id=source.conversationId,previous=this.entries.get(id);
+    const entry:Entry={value,pages:[value],anchor:{id:source.messageId,offset:0},generation:(previous?.generation ?? 0)+1,loaded:true};
+    this.entries.delete(id);this.entries.set(id,entry);
+    try {this.bound(id);}catch(error){if(previous)this.entries.set(id,previous);else this.entries.delete(id);throw error;}
+    this.publish();
+  }
   load(id: string, refresh = false): Promise<HistoryWindow> {
     const saved=this.entries.get(id);
     if(saved?.loaded && !refresh)return Promise.resolve(saved.value);
@@ -42,13 +65,15 @@ export class HistoryCache {
   newer(id: string) { return this.page(id,'after',this.get(id)?.afterCursor ?? undefined); }
   private legacy(id: string): Promise<HistoryWindow> {
     const key=id+':legacy', running=this.pending.get(key);if(running)return running;
+    const initial=this.entries.get(id);
     const task=this.client.request('/v1/conversations/'+encodeURIComponent(id)+'/history',History).then(value=>{
       this.client.assertActive();if(this.disposed)throw new Error('History closed.');
       const old=this.entries.get(id);
+      if(old!==initial && old)return old.value;
       this.entries.delete(id);this.entries.set(id,{value,pages:[],anchor:old?.anchor,generation:0,loaded:true});
       try {this.bound(id);}catch(error){if(old)this.entries.set(id,old);else this.entries.delete(id);throw error;}
       this.publish();return value;
-    }).catch(error=>{this.stale(id);throw error;}).finally(()=>this.pending.delete(key));
+    }).catch(error=>{if(this.entries.get(id)===initial)this.stale(id);throw error;}).finally(()=>this.pending.delete(key));
     this.pending.set(key,task);return task;
   }
   private stale(id: string) { const entry=this.entries.get(id);if(entry && !this.disposed){entry.value={...entry.value,stale:true};this.publish();} }

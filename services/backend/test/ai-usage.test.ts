@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
 import test from 'node:test';
 import { SqliteStore, Workflow } from '@replybot/core';
 import { OpenRouterClient } from '../src/openrouter.ts';
@@ -61,7 +62,7 @@ test('UTC periods reset independently, including prior unknowns, with chat and a
   const store=new SqliteStore(),headers={authorization:'Bearer synthetic'};
   const app=createApp({store,token:'synthetic'});
   t.after(()=>app.close());
-  store.beginAiCall(DEMO_ACCOUNT,'demo-chat-0','asr','test');
+  store.beginAiCall(DEMO_ACCOUNT,'demo-chat-0','asr','test')();
   store.saveAiLimits(DEMO_ACCOUNT,'set',{warningUsd:0.3,stopUsd:0.9},{warningUsd:null,stopUsd:null});
   assert.throws(()=>store.beginAiCall(DEMO_ACCOUNT,'demo-chat-1','reply','test'),/ai_cost_unknown/);
   t.mock.timers.setTime(start);
@@ -80,6 +81,58 @@ test('UTC periods reset independently, including prior unknowns, with chat and a
   assert.equal(chat.lifetime.unknownCostCalls,1);
   assert.equal(chat.month.knownCostUsd,0.3);
   assert.equal(chat.limits,undefined);
+});
+
+test('a pending summary blocks a competing connection across UTC rollover without moving spend',async t=>{
+  const midnight=Date.UTC(2028,0,1);
+  t.mock.timers.enable({apis:['Date'],now:midnight-1});
+  const dir=mkdtempSync('.usage-');
+  const first=new SqliteStore(`${dir}/test.db`),other=new SqliteStore(`${dir}/test.db`);
+  t.after(()=>{first.close();other.close();rmSync(dir,{recursive:true});});
+  first.saveAiLimits('a','on',{warningUsd:null,stopUsd:1},{warningUsd:null,stopUsd:null});
+  let resolve:(response:Response)=>void=()=>{};
+  const pending=client(first,()=>new Promise<Response>(done=>{resolve=done;})).summarize(input);
+  let calls=0;
+  const competitor=client(other,async()=>{
+    calls++;
+    return Response.json({choices:[{message:{content:'Next'}}],usage:{cost:0}});
+  });
+  await assert.rejects(competitor.summarize(input),/ai_cost_unknown/);
+  t.mock.timers.setTime(midnight);
+  await assert.rejects(competitor.summarize(input),/ai_cost_unknown/);
+  assert.equal(calls,0);
+  const periods=()=>other.aiUsagePeriods('a',Date.now());
+  assert.equal(periods().month.calls,0);
+  assert.equal(periods().limits?.blockedReason,'ai_cost_unknown');
+  assert.equal(periods().lifetime.calls,1);
+  other.saveAiLimits('a','off',{warningUsd:null,stopUsd:null},{warningUsd:null,stopUsd:1});
+  assert.equal(periods().limits?.blockedReason,null);
+  await competitor.summarize(input);
+  other.saveAiLimits('a','again',{warningUsd:null,stopUsd:1},{warningUsd:null,stopUsd:null});
+  await assert.rejects(competitor.summarize(input),/ai_cost_unknown/);
+  resolve(Response.json({choices:[{message:{content:'Previous'}}],usage:{cost:2}}));
+  await pending;
+  assert.equal(periods().limits?.blockedReason,null);
+  assert.equal(periods().month.knownCostUsd,0);
+  assert.equal(periods().lifetime.knownCostUsd,2);
+  await competitor.summarize(input);
+  assert.equal(calls,2);
+});
+
+test('abandoned calls expire after timeout plus grace without clearing monthly unknown costs',t=>{
+  const midnight=Date.UTC(2028,0,1);
+  t.mock.timers.enable({apis:['Date'],now:midnight-1});
+  const store=new SqliteStore();t.after(()=>store.close());
+  const begin=()=>store.beginAiCall('a','chat','summary','test');
+  begin();
+  store.saveAiLimits('a','on',{warningUsd:null,stopUsd:1},{warningUsd:null,stopUsd:null});
+  t.mock.timers.tick(34_999);
+  assert.throws(begin,/ai_cost_unknown/);
+  t.mock.timers.tick(1);
+  begin();
+  t.mock.timers.tick(35_000);
+  assert.throws(begin,/ai_cost_unknown/);
+  assert.equal(store.aiUsage('a').unknownCostCalls,2);
 });
 
 test('one in-flight call blocks every provider path, then reported spend can overshoot once',async t=>{
@@ -140,6 +193,8 @@ test('replayed drafts still work while new owner and automatic drafts stop befor
 });
 
 test('malformed or absent billing data and failed attempts never imply free calls',async t=>{
+  const midnight=Date.UTC(2028,0,1);
+  t.mock.timers.enable({apis:['Date'],now:midnight-1});
   const store=new SqliteStore();t.after(()=>store.close());
   for(const usage of [undefined,null,{cost:'0'},{cost:-1,total_tokens:4}]) {
     const model=client(store,async()=>Response.json({choices:[{message:{content:'Summary'}}],usage}));
@@ -148,7 +203,13 @@ test('malformed or absent billing data and failed attempts never imply free call
   await assert.rejects(client(store,async()=>new Response('{')).summarize(input),/invalid_model_response/);
   await assert.rejects(client(store,async()=>new Response(null,{status:503})).summarize(input),/model_request_failed/);
   await assert.rejects(client(store,async()=>{throw new Error('timeout');}).summarize(input),/timeout/);
-  assert.deepEqual(store.aiUsage('a'),{calls:7,knownCostUsd:null,unknownCostCalls:7,byPurpose:[
+  await assert.rejects(client(store,async()=>{throw new Error('timeout');}).transcribe(Buffer.of(1),()=>{}),/transcription_unknown/);
+  store.saveAiLimits('a','on',{warningUsd:null,stopUsd:1},{warningUsd:null,stopUsd:null});
+  assert.throws(()=>store.assertAiSpending('a',Date.now()),/ai_cost_unknown/);
+  t.mock.timers.setTime(midnight);
+  store.assertAiSpending('a',Date.now());
+  assert.deepEqual(store.aiUsage('a'),{calls:8,knownCostUsd:null,unknownCostCalls:8,byPurpose:[
+    {purpose:'asr',calls:1,knownCostUsd:null,unknownCostCalls:1,reportedTokens:null},
     {purpose:'summary',calls:7,knownCostUsd:null,unknownCostCalls:7,reportedTokens:4},
   ]});
 });

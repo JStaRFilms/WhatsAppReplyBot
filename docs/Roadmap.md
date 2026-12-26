@@ -32,25 +32,27 @@ paired-session recovery and unknown outcomes without blind resend. Native WhatsA
 typing detection and complete historical sync are not promised. Historical voice
 rows already marked unsupported are not currently rewritten.
 
-## Development queue
+## Merged work and next steps
 
-1. **Daily use.** Finish Echo branding and check linking and relinking across
-   profiles. Video viewer priority and an explicit, charge-confirmed voice
-   transcription retry are in review. Video still requires a full download
-   and is limited to 10 MiB MP4 files.
-2. **Spending.** [PR #3](https://github.com/JStaRFilms/WhatsAppReplyBot/pull/3)
-   records provider-reported usage by account, chat and purpose. Missing cost
-   is unknown, not zero. Add time windows, warnings and limits before enabling
-   new automated model calls. Do not estimate past bills.
+1. **Daily use.** The Echo launcher and web icons, video viewer priority and
+   owner-confirmed voice transcription retry are merged. Verify linking and
+   relinking across profiles. Video still requires a full download and is
+   limited to 10 MiB MP4 files.
+2. **Spending.** [AI usage](features/AI_Usage.md) shows reported costs by account,
+   chat and purpose for today, this month and recorded history. Missing costs
+   stay unknown. Optional monthly stops block new calls at the threshold or
+   while costs are unknown. The last call can exceed the threshold.
 3. **Memory.** [Conversation continuity](features/Conversation_Context_and_Writing_Profile.md)
-   uses one rolling summary per chat, not a daily archive. The current memory
-   work adds opt-in facts and preferences with reviewable sources, corrections
-   and erasure. It does not feed replies yet. Later, learn only from meaningful
-   changes at session end. Keep suggestions distinct from confirmed memories.
-4. **Contact details.** Add per-contact style and instructions, then
-   [activity and insights](features/Contact_Insights_and_Activity_Log.md).
-   Distinguish owner writing, AI replies and interventions using recorded
-   evidence. Account profiles are separate from contact settings.
+   uses one rolling summary per chat. [Contact memory](features/Contact_Memory.md)
+   stores facts and preferences with evidence the owner can inspect, correct
+   or erase. Using confirmed entries in replies requires separate permission.
+   Session-end suggestions are still in development. Automatic learning is off.
+4. **Contact details.** Add [Insights](features/Contact_Insights_and_Activity_Log.md)
+   alongside Contact memory and Conversation continuity. Keep reply rules as
+   the default view. Show recorded messages by direction and authorship, recent
+   activity without message text, and coverage limits. Do not infer interventions
+   from routine manual sends or edited drafts. Add contact-specific writing
+   style and instructions separately from account profiles.
 5. **Assistant.** Add search, digests, reminders and commitment tracking.
    Bound delegated tasks by objective, allowed actions and stopping conditions.
    Hand control back to the owner and report what actually happened.

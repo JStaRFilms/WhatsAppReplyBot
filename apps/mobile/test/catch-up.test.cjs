@@ -35,7 +35,7 @@ function fixture(wide=false) {
   const review = ()=>{
     const tree = lifecycleHooks();
     const Review = load('app/(tabs)/review.tsx',{...shared,react:tree.react,...libs('../..'),'../../components/ui':{Page:'Page'},
-      '../../components/catch-up':{CatchUp},'../../components/draft-card':{DraftCard:'DraftCard'},
+      '../../components/catch-up':{CatchUp},'../../components/owner-tasks':{OwnerTasks:'OwnerTasks'},'../../components/draft-card':{DraftCard:'DraftCard'},
       '../../components/avatar':{Avatar:'Avatar'},'../../lib/local-drafts':{useLocalDraftIds:()=>[]}}).default;
     return nodes(tree.commit(()=>{const root=Review();return wide ? root : root.type();}));
   };
@@ -45,6 +45,7 @@ function fixture(wide=false) {
 for (const wide of [false,true]) test(`Review ${wide?'wide':'narrow'} offers Catch up without drafts and retains draft controls`,()=>{
   const f=fixture(wide);
   assert.ok(f.review().some(n=>n.type===f.CatchUp));
+  assert.ok(f.review().some(n=>n.type==='OwnerTasks'));
   f.app.discovery.capabilities={};assert.equal(f.button('Catch up'),undefined);
   f.app.discovery.capabilities.catchUp=true;assert.ok(f.button('Catch up'));
   f.app.snapshot.drafts=[{id:'d',conversationId:f.chat.id,state:'stale'}];

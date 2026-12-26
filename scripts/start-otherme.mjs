@@ -46,7 +46,7 @@ const qrViewer = createPcQrViewer({
   readStatus: async identity => {
     const token = readToken();
     if (!await inspectService(3210, token, identity)) throw new Error('Service is offline.');
-    const response = await fetch('http://127.0.0.1:3210/v1/whatsapp', {
+    const response = await fetch('http://127.0.0.1:3210/v1/whatsapp?pairing=1', {
       headers: { authorization: 'Bearer '+token, 'X-Otherme-Profile': identity.profileScope.profileId, 'X-Otherme-Revision': String(identity.profileScope.revision) },
       signal: AbortSignal.timeout(2500), redirect: 'error',
     });
@@ -101,13 +101,19 @@ async function showPairing() {
     if(!current())return;
     const headers = { authorization: 'Bearer '+token, 'content-type': 'application/json',
       'X-Otherme-Profile': pairingIdentity.profileScope.profileId, 'X-Otherme-Revision': String(pairingIdentity.profileScope.revision) };
-    const response = await fetch('http://127.0.0.1:3210/v1/whatsapp/connect', {
+    const response = await fetch('http://127.0.0.1:3210/v1/whatsapp/connect?pairing=1', {
       method: 'POST', headers, body: JSON.stringify({ requestId: randomUUID(), confirm: true }), signal: AbortSignal.timeout(15000), redirect: 'error',
     });
     if (!current()) return;
     if (!response.ok) throw new Error('Pairing request failed. Check phone Settings.');
+    const { pairingId, state, error } = await response.json();
+    if (!current()) return;
+    if (!pairingId) {
+      console.info(state === 'connected' ? 'WhatsApp connected.' : error || 'No active pairing. Check Settings.');
+      return;
+    }
     console.info('Waiting for a private pairing QR. In WhatsApp, choose the intended account, then Linked devices.');
-    await qrViewer.request({ ...pairingIdentity, type: 'otherme-pc-display', requestId: randomUUID(), nonce: randomUUID() }, { manual: true });
+    await qrViewer.request({ ...pairingIdentity, type: 'otherme-pc-display', requestId: randomUUID(), nonce: randomUUID() }, { manual: true, pairingId });
   } catch {
     console.info('Pairing could not be displayed. Check phone Settings.');
   } finally { pairing = false; }

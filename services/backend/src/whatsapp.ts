@@ -1,5 +1,6 @@
 import makeWASocket, { useMultiFileAuthState, fetchLatestWaWebVersion, fetchLatestBaileysVersion, jidNormalizedUser, isJidGroup, isJidBroadcast, isJidNewsletter, DisconnectReason, proto, generateMessageIDV2, normalizeMessageContent, type WAMessage, type WAMessageContent, type Contact, type WAVersion } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
@@ -44,6 +45,7 @@ export class WhatsAppAdapter {
   private socket: ReturnType<typeof makeWASocket> | undefined;
   private verifiedSocket: ReturnType<typeof makeWASocket> | undefined;
   private status: WhatsAppStatus = { state: 'disconnected', qr: null, error: null, historyMessages: 0 };
+  private pairing: { id: string; unpaired: () => boolean } | undefined;
   private starting: Promise<void> | undefined;
   private stopped = false;
   private sealed = false;
@@ -66,6 +68,16 @@ export class WhatsAppAdapter {
     private readonly clock = Date.now, private readonly requireOwnerLock = false) { flow.store.inspectHistoryRaw = inspectHistoryRaw; }
   snapshot(): WhatsAppStatus { return { ...this.status }; }
   requireReady(): void { if (this.status.state !== 'connected' || !this.socket || this.verifiedSocket !== this.socket) throw new DomainError('whatsapp_not_connected', 503); }
+  get pairingId(): string | undefined {
+    // Baileys updates live credentials before the post-scan restart, well before open.
+    return this.pairing?.unpaired() ? this.pairing.id : undefined;
+  }
+  cancelPairing(id: string): Promise<void> | undefined {
+    if (this.verifiedSocket || this.stopped || this.sealed || this.pairingId !== id) return;
+    // Invalidate the socket and pending retry synchronously, before draining either.
+    this.status = { ...this.status, state: 'disconnected', qr: null, error: null };
+    return this.stop();
+  }
   async start(): Promise<void> {
     if (this.sealed || this.stopping) throw new DomainError('profile_transition_in_progress', 409);
     if (this.starting) return this.starting;
@@ -73,7 +85,9 @@ export class WhatsAppAdapter {
     this.stopped = false;
     clearTimeout(this.reconnect); this.reconnect = undefined;
     this.starting = this.connect(this.generation);
-    try { await this.starting; } finally { this.starting = undefined; }
+    try { await this.starting; }
+    catch (error) { this.pairing = undefined; throw error; }
+    finally { this.starting = undefined; }
   }
   private scheduleReconnect(generation: number): void {
     const delay = Math.min(30000, 1000 * 2 ** Math.min(this.reconnectAttempts++, 5));
@@ -101,9 +115,12 @@ export class WhatsAppAdapter {
     if (this.stopped || this.sealed || generation !== this.generation) return;
     if (owner && state.creds.me && jidNormalizedUser(state.creds.me.id) !== owner) {
       this.stopped = true;
-      this.fail('Saved WhatsApp login belongs to a different number. In Settings, use Repair this number for the original number, or Use another number for a separate profile.');
+      this.fail('The saved WhatsApp login belongs to a different number. In Settings, choose “Relink this profile” for the original number or “Create profile” for a different number.');
       return;
     }
+    const unpaired = () => !state.creds.me && !state.creds.registered;
+    const pairing = unpaired() ? { id: this.pairingId ?? randomUUID(), unpaired } : undefined;
+    this.pairing = pairing;
     this.status = { ...this.status, state: 'connecting', qr: null, error: null };
     let version: WAVersion | undefined;
     if (this.cachedVersion && this.clock() - this.cachedVersion.fetchedAt < 6 * 60 * 60 * 1000) {
@@ -145,8 +162,24 @@ export class WhatsAppAdapter {
         return cached;
       };
     }
-    socket.ev.on('creds.update', () => {
+    const rejectIdentity = (message: string) => {
+      if (this.verifiedSocket === socket) {
+        this.connectionLife.abort(); this.clearPresence(); this.onConnectionLost?.();
+      }
+      this.stopped = true; this.generation++;
+      this.socket = undefined; this.verifiedSocket = undefined; this.preOpenEvents = [];
+      this.fail(message);
+      this.rejectedSocketClosed = Promise.resolve(socket.end(new Error('owner_identity_unverified')));
+      void this.rejectedSocketClosed.catch(() => {});
+    };
+    socket.ev.on('creds.update', update => {
       if (this.stopped || this.socket !== socket || generation !== this.generation) return;
+      // Pairing can trigger a restart-required close before open or the queued save.
+      const me = update.me ?? state.creds.me;
+      if (owner && me && jidNormalizedUser(me.id) !== owner) {
+        rejectIdentity('This WhatsApp login belongs to a different number. Scan with the original number or choose “Create profile” in Settings for a different number.');
+        return;
+      }
       this.credentialsSaved = this.credentialsSaved.then(async () => {
         if (this.stopped || generation !== this.generation) return;
         if (owner && state.creds.me && jidNormalizedUser(state.creds.me.id) !== owner) return;
@@ -157,23 +190,15 @@ export class WhatsAppAdapter {
     });
     socket.ev.on('connection.update', update => {
       if (this.stopped || this.socket !== socket || generation !== this.generation) return;
+      if (update.isNewLogin || update.connection === 'open' || !unpaired()) this.pairing = undefined;
+      if (update.isNewLogin && !this.verifiedSocket) this.status = { ...this.status, state: 'connecting', qr: null };
       if (update.qr) {
         const qr = update.qr;
         this.enqueue(async () => { const image = await QRCode.toDataURL(qr, { width: 300, margin: 2 });
-          if (this.socket === socket && this.status.state !== 'connected') this.status = { ...this.status, state: 'qr', qr: image, error: null }; });
+          if (this.socket === socket && this.pairing === pairing && this.status.state !== 'connected') this.status = { ...this.status, state: 'qr', qr: image, error: null }; });
       }
       if (update.connection === 'open') {
         const me = state.creds.me?.id;
-        const rejectIdentity = (message: string) => {
-          if (this.verifiedSocket === socket) {
-            this.connectionLife.abort(); this.clearPresence(); this.onConnectionLost?.();
-          }
-          this.stopped = true; this.generation++;
-          this.socket = undefined; this.verifiedSocket = undefined; this.preOpenEvents = [];
-          this.fail(message);
-          this.rejectedSocketClosed = Promise.resolve(socket.end(new Error('owner_identity_unverified')));
-          void this.rejectedSocketClosed.catch(() => {});
-        };
         const owner = jidNormalizedUser(me);
         if (!directJid(owner)) { rejectIdentity('WhatsApp did not provide a valid owner identity.'); return; }
         const path = join(this.authDir, 'owner-identity.json');
@@ -215,7 +240,7 @@ export class WhatsAppAdapter {
           console.warn('WhatsApp connection closed.', { code: code ?? null, conflict });
           this.stopped = true; this.generation++; this.reconnectAttempts = 0;
           this.fail(code === DisconnectReason.loggedOut
-            ? 'WhatsApp logged out. In Settings, use Repair this number to re-link it, or Use another number for a separate profile.'
+            ? 'WhatsApp logged out. In Settings, choose “Relink this profile” for the original number or “Create profile” for a different number.'
             : conflict ? 'Another WhatsApp connection replaced this one. Check linked devices before reconnecting.'
               : code === 405 ? 'WhatsApp rejected this client version (405). Try Link WhatsApp again to refresh the protocol version.'
                 : 'WhatsApp rejected the connection. Check linked devices and the saved login before reconnecting.');
@@ -396,7 +421,7 @@ export class WhatsAppAdapter {
       this.status = { ...this.status, error: 'A WhatsApp event could not be processed. No automatic retry or send was attempted.' };
     });
   }
-  private fail(message: string): void { this.status = { ...this.status, state: 'error', error: message, qr: null }; }
+  private fail(message: string): void { this.pairing = undefined; this.status = { ...this.status, state: 'error', error: message, qr: null }; }
   private canonical(jid: string, alternate?: string | null): string {
     const first = jidNormalizedUser(jid);
     const second = alternate ? jidNormalizedUser(alternate) : undefined;
@@ -817,6 +842,7 @@ export class WhatsAppAdapter {
   quiesce(): Promise<void> { this.sealed = true; return this.stop(); }
   stop(): Promise<void> {
     if (this.stopping) return this.stopping;
+    this.pairing = undefined;
     const alreadyStopped = this.stopped && !this.socket && !this.starting;
     this.stopped = true; this.generation++; this.reconnectAttempts = 0;
     clearTimeout(this.reconnect); this.reconnect = undefined;

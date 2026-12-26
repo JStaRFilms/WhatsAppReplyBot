@@ -11,7 +11,7 @@ import { ReleaseSettings } from '../../components/release-settings';
 import { chatFirstDark, fonts } from '../../lib/theme';
 import { useWideLayout } from '../../lib/responsive';
 export default function Settings() {
-  const { palette:theme, dark, acceptedScope, themeChoice, setTheme, baseUrl, connect, publicAccess, status, pcStatus, hasSavedCredential, snapshot, perform, sessionKey, client } = useApp();
+  const { palette:theme, dark, acceptedScope, themeChoice, setTheme, baseUrl, connect, publicAccess, status, pcStatus, profileNotice, hasSavedCredential, snapshot, perform, sessionKey, client } = useApp();
   const {settings}=useLocalSearchParams<{settings?:string}>();
   const desktop = useWideLayout() && !!acceptedScope;
   const ai = desktop && settings==='ai';
@@ -45,7 +45,7 @@ export default function Settings() {
   },[publicAccess,pcStatus]);
   const showLogin=!privateMode && (publicAccess || native) && pcStatus!=='authenticated';
   if (!acceptedScope && (showLogin || publicAccess && !privateMode)) return <Page hideServiceStrip>
-    {publicAccess && pcStatus==='authenticated' && <ProfileControls/>}
+    {publicAccess && (pcStatus==='authenticated' || (pcStatus==='offline' && !!profileNotice)) && <ProfileControls/>}
     <OwnerAccess/>
     {native && pcStatus!=='authenticated' && <Button secondary label="Advanced: private connection" onPress={()=>setPrivateMode(true)}/>}
   </Page>;

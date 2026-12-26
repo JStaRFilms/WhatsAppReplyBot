@@ -19,7 +19,7 @@ export function createPcQrViewer({ getIdentity, isStopping, readStatus, write, o
     active.cancelled = true;
     cleanup(active.intent.nonce);
   }
-  function request(intent, { manual = false } = {}) {
+  function request(intent, { manual = false, pairingId } = {}) {
     if (isStopping() || !sameIdentity(intent, getIdentity()) || intent.type !== 'otherme-pc-display'
       || typeof intent.requestId !== 'string' || !intent.requestId || intent.requestId.length > 96
       || typeof intent.nonce !== 'string' || !/^[0-9a-f-]{36}$/i.test(intent.nonce)) return Promise.resolve();
@@ -45,6 +45,7 @@ export function createPcQrViewer({ getIdentity, isStopping, readStatus, write, o
             terminal = 'unavailable'; break;
           }
           if (status.state === 'connected') { report('WhatsApp connected.'); break; }
+          if (manual && (!pairingId || status.pairingId !== pairingId)) break;
           const qr = status.qr;
           if (displayed && qr !== displayed) break;
           if (!displayed && typeof qr === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(qr) && qr.length < 100000) {

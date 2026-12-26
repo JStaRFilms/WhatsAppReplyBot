@@ -380,14 +380,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     await sessionWrites.current;
   };
   const continueProfile = async () => {
-    const descriptor=latestDiscovery.current;
-    if (!descriptor || profileBusy) return;
+    if (!discovery || profileBusy || !current(binding) || !sameScope(discovery.scope,latestDiscovery.current?.scope)) return;
     const epoch=connectionEpoch.current;
     setStatus('connecting');setError(null);
     try {
       // A Continue click acknowledges only the descriptor actually shown, not a
       // different account discovered while the confirmation is in flight.
-      pollBudget.current=30;setPolling(true);await startRead(descriptor.scope);
+      pollBudget.current=30;setPolling(true);await startRead(discovery.scope);
     } catch(reason){if(connectionEpoch.current===epoch){setStatus('offline');setError(reason instanceof Error ? reason.message : 'Could not verify this account.');}}
   };
   const transitionProfile = async (input: ProfileTransitionInput) => {

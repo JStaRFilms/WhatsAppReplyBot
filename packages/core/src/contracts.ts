@@ -144,6 +144,7 @@ export const Component = z.object({
 });
 export type Component = z.infer<typeof Component>;
 export const Outbox = z.object({
+  memoryRevision: Draft.shape.memoryRevision,
   id: z.string(), accountId: z.string(), conversationId: z.string(), requestId: z.string(),
   workflowVersion: z.number(), policyVersion: z.number(), sourceEpoch: z.number().int().nonnegative().optional(), action: OwnerAction, audioSourceIds:z.array(z.string().min(1)).max(4).optional(),
   origin: z.enum(['owner_manual', 'assistant_approved', 'assistant_auto']),

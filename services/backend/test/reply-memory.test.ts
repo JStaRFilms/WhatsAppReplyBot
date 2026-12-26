@@ -104,6 +104,49 @@ test('compaction receives no memory and only the reply receives confirmed backgr
   assert.equal(flow.continuity('c1').summary?.text,'Synthetic summary');
 });
 
+test('Send stale rechecks memory before handoff without blocking owner text',async()=>{
+  for(const change of ['revoke','expire','delete'] as const){
+    const {flow,store,now,permit,expire,id}=fixture();
+    store.saveWaMessage('a','c1','old-evidence','{"historyExpiresAt":200}');
+    const {revision:expectedRevision}=permit();
+    const draft=await draftGenerator(flow,{generate:async()=>action},undefined,undefined,now)('c1','draft');
+    flow.observe(message('new'));
+    const queued=flow.sendStaleDraft(draft.id,draft.revision,'override');
+    if(change==='revoke')permit(false);
+    else if(change==='expire')expire();
+    else flow.changeContactMemory('c1',{action:'delete',id,expectedRevision,requestId:'delete'});
+    let calls=0;
+    const handoff=async()=>({state:'accepted' as const,transportId:'sent-'+(++calls)});
+    assert.equal((await flow.dispatch(queued.id,handoff)).components[0]?.state,'cancelled');
+    assert.equal(calls,0);
+    const owner=flow.manualSend('c1',{kind:'text',text:'My message',reason:'Owner send'},'owner');
+    assert.equal((await flow.dispatch(owner.id,handoff)).components[0]?.state,'accepted');
+    assert.equal(calls,1);
+    store.close();
+  }
+});
+
+test('Send stale stops a sequence when memory evidence expires between parts',async()=>{
+  const {flow,store,now,permit}=fixture();
+  store.saveWaMessage('a','c1','old-evidence','{"historyExpiresAt":200}');
+  permit();
+  const draft=await draftGenerator(flow,{generate:async()=>({
+    kind:'text_sequence',messages:[{text:'First'},{text:'Second'}],reason:'Synthetic sequence'
+  })},undefined,undefined,now)('c1','draft');
+  flow.observe(message('new'));
+  const queued=flow.sendStaleDraft(draft.id,draft.revision,'override');
+  const sent:(string|null)[]=[];
+  let time=now();
+  const dispatcher=new Workflow(store,'a',()=>time,async ms=>{time+=ms;});
+  const result=await dispatcher.dispatch(queued.id,async part=>{
+    sent.push(part.text);
+    return {state:'accepted',transportId:'first'};
+  });
+  assert.deepEqual(sent,['First']);
+  assert.deepEqual(result.components.map(c=>c.state),['accepted','cancelled']);
+  store.close();
+});
+
 test('revocation cancels only queued AI work after owner approval',async()=>{
   const {flow,store,now,permit}=fixture();
   permit();

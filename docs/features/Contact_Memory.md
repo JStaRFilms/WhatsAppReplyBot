@@ -1,6 +1,8 @@
 # Contact memory
 
-The owner can save a proposed fact or preference from a direct chat and review it later. The service never extracts facts automatically. Memory stays out of summaries, profiles, model requests and send decisions. There is no client UI yet.
+The owner can save a proposed fact or preference from a direct chat and review it later. The service never extracts facts automatically. Memory stays out of summaries, profiles, model requests and send decisions. On mobile and desktop, open the chat's reply rules and select **Contact memory**. Enable memory, then choose **Add from chat** to pick one loaded text message. Review the text and choose Fact or Preference before saving a proposal. Each entry links back to its source messages. Correcting a proposal leaves it pending. Reject removes it immediately. Delete and turning off memory ask for confirmation.
+
+The sheet reads the current collection when opened and keeps edits in component state only. It submits the displayed revision with each action. If the service cannot verify a change, reload before deciding whether to try again. Closing the sheet or switching chats or accounts discards unsaved edits.
 
 ## Owner API
 

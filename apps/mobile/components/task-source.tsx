@@ -25,8 +25,8 @@ export function sameTaskMessage(m: Message, selected: Message) {
     && m.occurredAt === selected.occurredAt && m.editedAt === selected.editedAt && m.text === selected.text && taskMessage(m);
 }
 
-export function TaskSourceForm({ message, conversationId, contactId, colors, onClose }: {
-  message: Message; conversationId: string; contactId: string; colors: Palette; onClose: () => void;
+export function TaskSourceForm({ message, conversationId, contactId, colors, canSave, onClose }: {
+  message: Message; conversationId: string; contactId: string; colors: Palette; canSave: () => boolean; onClose: () => void;
 }) {
   const { client } = useApp();
   const [source, setSource] = useState<TaskSource | 'failed'>();
@@ -46,7 +46,7 @@ export function TaskSourceForm({ message, conversationId, contactId, colors, onC
     return () => controller.abort();
   }, [client, message, conversationId, contactId]);
 
-  if (source && source !== 'failed') return <TaskEditor target={{source}} onCancel={onClose} onSaved={onClose}/>;
+  if (source && source !== 'failed') return <TaskEditor target={{source}} canSave={canSave} onCancel={onClose} onSaved={onClose}/>;
   return <>
     <Text accessibilityRole={source ? 'alert' : undefined} style={{color:source ? colors.danger : colors.muted,fontFamily:fonts.regular}}>
       {source ? 'Could not verify this message. Close and check the chat before trying again.' : 'Checking message…'}

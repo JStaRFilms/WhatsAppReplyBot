@@ -107,7 +107,8 @@ export default function ConversationScreen() {
   const { id, draftId, from, nav } = useLocalSearchParams<{ id: string; draftId?: string; from?: string; nav?: string }>();
   const router = useRouter();
   const [selectedTaskScope,setSelectedTaskScope]=useState<string | null>(null);
-  const invalidateTask=useCallback(()=>setSelectedTaskScope(null),[]);
+  const activeTaskGesture=useRef<number | null>(null);
+  const invalidateTask=useCallback(()=>{activeTaskGesture.current=null;setSelectedTaskScope(null);},[]);
   const foreground = useForeground(invalidateTask);
   const localDraftIds=useLocalDraftIds();
   const { snapshot, snapshotFresh, palette:theme, dark, mutate, intents, refresh, history, status, reportError, composer, viewedMessages, client, discovery, mediaCache, clock, acceptedScope, sessionKey } = useApp();
@@ -240,7 +241,9 @@ export default function ConversationScreen() {
     dialogScope[kind]=open;dialogScope.revision++;cancelViewed();setDialogChange(value=>value+1);
   },[dialogScope,cancelViewed]);
   const pauseDialogVisibility=useCallback((open:boolean)=>setDialogVisible('pause',open),[setDialogVisible]);
-  const changeSelected=(message:Message | null,anchor:ReactionAnchor | null=null)=>{setDialogVisible('reaction',message!==null);setSelected(message);setSelectedTaskScope(message ? taskScope : null);setReactionAnchor(anchor);if(message===null){setSelectedMode('actions');setMutationError(null);setEditDraftText('');setReactionPicker(false);setReactionEmoji('');}};
+  const changeSelected=(message:Message | null,anchor:ReactionAnchor | null=null)=>{
+    activeTaskGesture.current=null;
+    setDialogVisible('reaction',message!==null);setSelected(message);setSelectedTaskScope(message ? taskScope : null);setReactionAnchor(anchor);if(message===null){setSelectedMode('actions');setMutationError(null);setEditDraftText('');setReactionPicker(false);setReactionEmoji('');}};
   const changePermissions=(open:boolean)=>{
     if(open && isDesktopWeb)setOpenDraftId(null);
     setDialogVisible('permissions',open);setPermissions(open);
@@ -262,7 +265,7 @@ export default function ConversationScreen() {
     setViewer(null);viewerOpen.current=false;pickerBusy.current=false;mediaCache?.setViewerOpen(false);
     quoteFocusRevision.current=null;
     setReactionPicker(false);setReactionEmoji('');setReactionAnchor(null);setSelectedMode('actions');setEditDraftText('');setMutationError(null);setMutating(false);setDismissingAll(false);
-    setEmojiOpen(false); setSelection(undefined); setQuote(null); setSelected(null);setSelectedTaskScope(null);setPermissions(false);
+    setEmojiOpen(false); setSelection(undefined); setQuote(null); setSelected(null);invalidateTask();setPermissions(false);
     setAttachment(null);setPicking(false);setAudioClip(null);setAudioBusy(false);
     setDraftFeedback(null);setResolvedDraftIds([]);setDrafting(false);setDraftUnconfirmed(false);draftUnknownScope.current=null;draftRequest.current=null;turns.current.clear();draftOffsets.current.clear();knownMedia.current.clear();
     composerState.current=null; seenMessage.current=null;
@@ -394,10 +397,12 @@ export default function ConversationScreen() {
     if(selectedMode==='task' && !taskAvailable)changeSelected(null);
     else if(selectedTaskScope && !taskAvailable)setSelectedTaskScope(null);
   },[selectedMode,selectedTaskScope,taskAvailable]);
+  const taskGesture=selectedGesture.current;
   const openTask=(message:Message)=>{
     if(!currentScreen() || !focusedRef.current || !isForeground() || search?.current()===false || history.get(id)!==cached)return;
     typing.clear();
     selectMessage(message);
+    activeTaskGesture.current=selectedGesture.current;
     setSelectedMode('task');
   };
   const closeViewer=()=>{
@@ -958,7 +963,8 @@ export default function ConversationScreen() {
             <Text numberOfLines={2} style={{ fontFamily: fonts.regular, color: palette.muted, fontSize: 13 }}>{selected.text || selected.media?.kind || 'Attachment'}</Text>
           </View>}
           {!!mutationError && <Text accessibilityRole="alert" style={{ color: palette.danger, fontFamily: fonts.regular, fontSize: 13 }}>{mutationError}</Text>}
-          {selectedMode==='task' ? selected && taskAvailable && <TaskSourceForm key={selectedGesture.current}
+          {selectedMode==='task' ? selected && taskAvailable && <TaskSourceForm key={taskGesture}
+            canSave={()=>activeTaskGesture.current===taskGesture && currentScreen() && focusedRef.current && isForeground()}
             message={selected} conversationId={id} contactId={c.contactId} colors={palette} onClose={()=>changeSelected(null)}/>
           : selectedMode === 'edit' && selected ? <>
             <TextInput accessibilityLabel="Edit message text" value={editDraftText} onChangeText={setEditDraftText} multiline maxLength={4000} autoFocus

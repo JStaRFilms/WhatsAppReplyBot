@@ -18,17 +18,22 @@ function fixture(rows=[message()],width=390){
   const scrolling={position:{following:false,offset:0,height:400,contentHeight:1000,editor:null},positioned:true,atBottom:false,showLatest:true,visibleIds:['source'],visibilityRevision:0,settled:true,
     scroll:{current:null},content:{current:null},editorSpace:0,latest:()=>{calls.push({path:'scroll-latest'});scrolling.position.following=true;},preserve:()=>calls.push({path:'preserve'}),restore:()=>calls.push({path:'restore'}),retainRows(){},hasCurrentGeometry:()=>true,isVisibilityCurrent:()=>true};
   const app={snapshot:{accountId:scope().accountId,conversations:[{id:'chat',accountId:scope().accountId,kind:'direct',mode:'draft_only',control:'manual',name:'Synthetic'}],lastMessages:[rows.at(-1)],historyVersions:{chat:1},drafts:[],outbox:[]},palette:{},history,intents,client,status:'online',discovery:{capabilities:{historyPaging:true}},composer:async()=>{},reportError:error=>errors.push(error),mediaCache:{setViewerOpen(){},revalidate:async()=>{}},clock:{now:()=>Date.now()}};
-  const sourceHooks=lifecycleHooks();
+  const sourceHooks=lifecycleHooks(),editorHooks=lifecycleHooks();
+  const {TaskEditor}=load('components/task-editor.tsx',{
+    react:editorHooks.react,'react-native':{Text:'text',TextInput:'input',View:'view'},'./ui':{Button:'button'},
+    '../lib/app-state':{useApp:()=>app},'../lib/api':api,'@replybot/core/api':core,'../lib/theme':{fonts:{}},
+    '../lib/uuid':{randomUUID:()=>`task-${++serial}`},'../lib/task-time':load('lib/task-time.ts'),
+  });
   const task=load('components/task-source.tsx',{
     react:sourceHooks.react,'react-native':{Text:'text'},'../lib/app-state':{useApp:()=>app},
     '../lib/foreground':{isForeground:()=>activity.foreground},'../lib/theme':{fonts:{}},
-    './ui':{Button:'button'},'./task-editor':{TaskEditor:'editor'},
+    './ui':{Button:'button'},'./task-editor':{TaskEditor},
     '@noble/hashes/sha2':require('@noble/hashes/sha2'),'@noble/hashes/utils':require('@noble/hashes/utils'),
   },{AbortController});
   const component=load('app/conversation/[id].tsx',{
     '../../components/task-source':task,
     react:h.react,'react-native':{View:'view',Text:'text',Pressable:'pressable',TextInput:'input',ScrollView:'scroll',Modal:'modal',ActivityIndicator:'spinner'},
-    'expo-router':{useLocalSearchParams:()=>({id:'chat'}),useFocusEffect:fn=>h.react.useEffect(()=>{const cleanup=fn();activity.blur=cleanup;return cleanup;},[]),useRouter:()=>({dismissTo:route=>calls.push({route})})},'lucide-react-native':{},'expo-image':{Image:'image'},
+    'expo-router':{useLocalSearchParams:()=>({id:'chat'}),useFocusEffect:fn=>h.react.useEffect(()=>{const cleanup=fn();activity.focus=fn;activity.blur=cleanup;return cleanup;},[]),useRouter:()=>({dismissTo:route=>calls.push({route})})},'lucide-react-native':{},'expo-image':{Image:'image'},
     '../../lib/uuid':{randomUUID:()=> 'composer-'+(++serial)},'@replybot/core/contracts':contracts,
     '../../components/voice-composer':{VoiceComposer:'voice'},'../../components/attachment-picker':{AttachmentPicker:'attachments'},'../../components/ui':{Page:'page',Button:'button'},
     '../../components/avatar':{Avatar:'avatar'},'../../components/chat-badge':{ChatBadge:'badge'},'../../components/media-viewer':{MediaViewer:'viewer'},'../../components/message-bubble':{MessageBubble:'bubble'},
@@ -36,9 +41,9 @@ function fixture(rows=[message()],width=390){
     '../../lib/app-state':{useApp:()=>app},'../../lib/draft-budget':{useDraftBudget:()=>null},'../../lib/api':api,'../../lib/pending-intents':{intentVisible},'../../lib/media-lease':{releaseMedia(){},releaseImage(){}},
     '../../components/outgoing-status':{OutgoingStatus:'status',OutboxStatus:'outbox-status'},'../../lib/local-drafts':{useLocalDraftIds:()=>[],useLocalDraft:()=>({text:'',setText(){},ready:true})},
     '../../lib/theme':{fonts:{}},'../../lib/history-cache':{},'../../lib/conversation-scroll':{useConversationScroll:()=>scrolling},
-    '../../lib/composer-focus':{useComposerFocus:()=>({input:{current:null},focus(){},clear(){}})},'../../lib/foreground':{isForeground:()=>activity.foreground,useForeground:()=>activity.foreground},
+    '../../lib/composer-focus':{useComposerFocus:()=>({input:{current:null},focus(){},clear(){}})},'../../lib/foreground':{isForeground:()=>activity.foreground,useForeground:onBackground=>{activity.background=onBackground;return activity.foreground;}},
   },{window:{innerWidth:width,addEventListener(){},removeEventListener(){}},setTimeout,clearTimeout,requestAnimationFrame:fn=>fn()});
-  return{h,task,sourceHooks,app,intents,storage,read,mutation,calls,errors,scrolling,activity,render:()=>h.render(component.default),cache:value=>{cached=value;}};
+  return{h,task,sourceHooks,editorHooks,TaskEditor,app,intents,storage,read,mutation,calls,errors,scrolling,activity,render:()=>h.render(component.default),cache:value=>{cached=value;}};
 }
 async function taskFixture(width=390,extra={}){
   const m=message('source',{conversationId:'123@lid',reaction:'👍',...extra});
@@ -74,8 +79,8 @@ test('Add task uses canonical contact, physical member and exact human evidence 
     let calls=0;
     app.client.taskSource=async data=>{calls++;assert.deepEqual({...data},input);return verified;};
     const form=f.open(),render=()=>sourceHooks.commit(()=>form.type(form.props));
-    assert.notEqual(render().type,'editor');await settle();
-    const editor=render();assert.equal(editor.type,'editor');assert.equal(editor.props.target.source,verified);
+    assert.notEqual(render().type,f.TaskEditor);await settle();
+    const editor=render();assert.equal(editor.type,f.TaskEditor);assert.equal(editor.props.target.source,verified);
     assert.equal(calls,1);editor.props.onSaved();assert.equal(f.form(),undefined);sourceHooks.unmount();
   }
 });
@@ -104,6 +109,31 @@ test('task form is discarded on blur, background, stale scope, identity change o
   }
 });
 
+for(const width of [390,1200])for(const action of ['Save task','Retry save']){
+  for(const dismissal of ['close','blur','background'])test(`${width}: queued ${action} stays blocked after ${dismissal} and reopen`,async()=>{
+    const f=await taskFixture(width),writes=[];
+    f.app.client.taskSource=async input=>({...input,sourceVersion:'v1'});
+    f.app.client.mutateTask=async input=>{writes.push(input);throw new Error('Unconfirmed');};
+    const form=f.open(),source=()=>f.sourceHooks.commit(()=>form.type(form.props));
+    source();await settle();
+    const editor=source(),render=()=>f.editorHooks.commit(()=>editor.type(editor.props));
+    const press=name=>nodes(render()).find(n=>n.props?.label===name).props.onPress;
+    label(render(),'Task text').props.onChangeText('Synthetic task');
+    if(action==='Retry save'){press('Save task')();await settle();assert.equal(writes[0].action,'create');}
+    const queued=press(action),expected=action==='Retry save'?1:0;
+    if(dismissal==='close')nodes(f.render()).find(n=>n.type==='modal').props.onRequestClose();
+    else if(dismissal==='blur')f.activity.blur();
+    else {f.activity.foreground=false;f.activity.background();}
+    queued();assert.equal(writes.length,expected);
+    assert.equal(f.form(),undefined);
+    f.activity.foreground=true;
+    if(dismissal==='blur')f.activity.focus();
+    // Keep the old child mounted so its own unmount guard cannot mask a revived callback.
+    assert.ok(f.open());queued();assert.equal(writes.length,expected);
+    f.editorHooks.unmount();f.sourceHooks.unmount();
+  });
+}
+
 test('a late preflight or mismatched echo cannot open the task editor',async()=>{
   for(const field of ['contactId','memberId','messageId','conversationId','displayVersion',null]){
     const f=await taskFixture(),pending=deferred();let signal;
@@ -112,7 +142,7 @@ test('a late preflight or mismatched echo cannot open the task editor',async()=>
     render();
     if(!field){form.props.onClose();assert.equal(f.form(),undefined);f.sourceHooks.unmount();assert.ok(signal.aborted);}
     pending.resolve();await settle();
-    if(field){assert.notEqual(render().type,'editor');f.sourceHooks.unmount();}
+    if(field){assert.notEqual(render().type,f.TaskEditor);f.sourceHooks.unmount();}
   }
 });
 

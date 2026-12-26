@@ -1,3 +1,4 @@
+import { WritingGuidanceStore } from './writing-guidance.ts';
 import { ContactMemoryStore } from './contact-memory.ts';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
@@ -86,6 +87,7 @@ function utcPeriods(at:number) {
 export class SqliteStore {
   private readonly db: DatabaseSync;
   readonly memory: ContactMemoryStore;
+  readonly guidance: WritingGuidanceStore;
   constructor(path = ':memory:', private readonly monotonicMs = () => Number(process.hrtime.bigint()/1_000_000n)) {
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
@@ -189,6 +191,7 @@ export class SqliteStore {
       CREATE INDEX IF NOT EXISTS asr_source ON asr_attempts(account_id,conversation_id,transport_id);
       UPDATE asr_attempts SET state='unknown' WHERE state='reserved';`);
     this.memory = new ContactMemoryStore(this.db,this);
+    this.guidance = new WritingGuidanceStore(this.db,this);
     this.pruneAsr(Date.now());
   }
   private asrKey(source:AsrSource):string {
@@ -911,6 +914,8 @@ export class SqliteStore {
     if (existing !== alias && existing !== canonical) throw new DomainError('wa_alias_conflict', 403);
     if (existing === canonical) return;
     const previous = this.historyGroup(accountId,alias);
+    this.guidance.fence(accountId,'erase',alias);
+    this.guidance.fence(accountId,'join',canonical);
     this.memory.resetProposalScope(accountId,alias);
     this.memory.resetProposalScope(accountId,canonical);
     this.db.prepare('INSERT INTO wa_aliases(account_id,alias,canonical) VALUES(?,?,?) ON CONFLICT(account_id,alias) DO NOTHING').run(accountId, alias, canonical);
@@ -976,6 +981,7 @@ export class SqliteStore {
     this.db.prepare('INSERT INTO account_settings(account_id,model_consent) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET model_consent=excluded.model_consent')
       .run(accountId, consent ? 1 : 0);
     if (!consent) {
+      this.guidance.fence(accountId,'disable');
       this.memory.revoke(accountId);
       this.suppressAsr(accountId);
       this.clearSummaries(accountId);
@@ -1138,8 +1144,17 @@ export class SqliteStore {
     const previous = this.conversation(record.accountId,record.id);
     this.put('conversations', Conversation.parse(record));
     const group = this.historyGroup(record.accountId,record.id);
-    if (previous && previous.contactId !== record.contactId) this.memory.reassign(record.accountId,group.id);
-    else if (group.aiBlocked) this.memory.revoke(record.accountId,group.id);
+    if (previous && previous.contactId !== record.contactId) {
+      // The verified mapping survives even when the canonical chat stops being direct.
+      this.guidance.fence(record.accountId,'erase',this.waCanonical(record.accountId,record.id));
+      this.memory.reassign(record.accountId,group.id);
+    } else {
+      const policyChanged = previous && (previous.kind !== record.kind || previous.mode !== record.mode
+        || previous.excluded !== record.excluded || previous.policyVersion !== record.policyVersion);
+      if (policyChanged || (!previous && group.id !== record.id))
+        this.guidance.fence(record.accountId,group.aiBlocked ? 'disable' : 'policy',group.id);
+      if (group.aiBlocked) this.memory.revoke(record.accountId,group.id);
+    }
     if(group.aiBlocked) {
       this.suppressAsr(record.accountId,record.id);
       this.clearSummaries(record.accountId,group.id);

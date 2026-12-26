@@ -15,7 +15,7 @@ export type ProfileOperation = z.infer<typeof ProfileOperation>;
 export const PcDisplay = z.object({ requestId: z.string().min(1).max(96), state: z.enum(['requested', 'ready', 'unavailable', 'expired']) }).strict();
 export type PcDisplay = z.infer<typeof PcDisplay>;
 export const SessionDiscovery = z.object({ protocol: z.literal(2), scope: ProfileScope, label: z.string(), transition: ProfileOperation.nullable(),
-  capabilities: z.object({ pcQrDisplay: z.boolean().optional(), desktopBrowser: z.boolean().optional(), ownerInstructions: z.boolean().optional(), contactBookNames: z.boolean().optional(), historyPaging: z.boolean().optional(), privateMediaCache: z.boolean().optional(), conversationContinuity: z.boolean().optional() }).strict().optional(),
+  capabilities: z.object({ pcQrDisplay: z.boolean().optional(), desktopBrowser: z.boolean().optional(), ownerInstructions: z.boolean().optional(), contactBookNames: z.boolean().optional(), historyPaging: z.boolean().optional(), privateMediaCache: z.boolean().optional(), conversationContinuity: z.boolean().optional(), writingGuidance: z.boolean().optional() }).strict().optional(),
 }).strict();
 export type SessionDiscovery = z.infer<typeof SessionDiscovery>;
 export const ProfileList = z.object({ profiles: z.array(ProfileDescriptor) }).strict();
@@ -52,6 +52,12 @@ export type OwnerInstructions = z.infer<typeof OwnerInstructions>;
 export const OwnerInstructionsInput = ReleaseRequest.extend({ text: OwnerInstructions.shape.text }).strict();
 export type OwnerInstructionsInput = z.infer<typeof OwnerInstructionsInput>;
 export const OwnerInstructionsResponse = OwnerInstructions.extend({ extractionPrompt: z.string().optional() });
+const guidanceFields = {text:plainText(1000,2000),replyEnabled:z.boolean()};
+const validGuidance = ({text,replyEnabled}:{text:string;replyEnabled:boolean}) => !replyEnabled || !!text.trim();
+export const WritingGuidance = z.object({...guidanceFields,revision:Revision}).strict().refine(validGuidance);
+export type WritingGuidance = z.infer<typeof WritingGuidance>;
+export const WritingGuidanceInput = ReleaseRequest.extend(guidanceFields).strict().refine(validGuidance);
+export type WritingGuidanceInput = z.infer<typeof WritingGuidanceInput>;
 export const ContinuityResetInput = RequestId;
 const MemoryText = plainText(500, 1500).refine(text => !!text.trim());
 const MemorySources = z.array(z.string().min(1).max(512)).min(1).max(8)

@@ -7,7 +7,7 @@ import { buildContext, CONTEXT_INPUT_BUDGET } from './context.ts';
 import { partialMessage, automaticTrigger } from './history.ts';
 import { held, OWNER_COOLDOWN, pauseState } from './pause.ts';
 import { SqliteStore, type ContextInputs, type HistoryRead } from './store.ts';
-import { ContactMemoryInput, type ContactMemoriesWithReplyConsent, OwnerInstructions, OwnerInstructionsInput, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult, DismissAllDraftsResult, DismissStaleDraftsInput, EditMessageInput, MessageMutationResult, ConversationContinuity } from './api.ts';
+import { WritingGuidanceInput, ContactMemoryInput, type ContactMemoriesWithReplyConsent, OwnerInstructions, OwnerInstructionsInput, ContactNameSettings, ContactNamesInput, ContactNamesImportInput, ContactNamesImportResult, DismissAllDraftsResult, DismissStaleDraftsInput, EditMessageInput, MessageMutationResult, ConversationContinuity } from './api.ts';
 
 export type MessageMutation = { kind: 'edit'; text: string } | { kind: 'delete' };
 const reactionClockSkewMs = 2 * 60 * 1000;
@@ -144,6 +144,8 @@ export class Workflow {
           }
         }
       }
+      if (!original && this.store.guidance.enabled(this.accountId,canonical))
+        this.invalidate(this.conversation(canonical),false,true);
       this.store.saveWaAlias(this.accountId,alias,canonical);
       if (original) this.store.mergeReleaseContext(this.accountId,alias,canonical);
     });
@@ -387,15 +389,24 @@ export class Workflow {
     for (const draft of this.store.drafts(this.accountId, c.id)) {
       if (draft.state === 'pending') this.store.saveDraft({ ...draft, state: 'stale' });
     }
+    let cancelledOverride = false;
     for (const outbox of this.store.outboxes(this.accountId, c.id)) {
       if (outbox.origin === 'owner_manual') {
-        // Context changes must not interrupt a current owner-authored sequence.
-        // Already-stale manual work stays stale after unrelated authority changes.
-        if (aiOnly && outbox.action.kind === 'text_sequence' && outbox.components.some(part => part.state === 'queued') && outbox.workflowVersion === c.workflowVersion) this.store.saveOutbox({...outbox,workflowVersion:next.workflowVersion});
-        continue;
+        if (!outbox.components.some(p=>p.state==='queued')) continue;
+        if (outbox.authoredAs === 'owner_written' || this.guidanceCurrent(outbox)) {
+          // Keep current owner sequences running, without reviving already-stale work.
+          if (aiOnly && outbox.action.kind === 'text_sequence' && outbox.workflowVersion === c.workflowVersion)
+            this.store.saveOutbox({...outbox,workflowVersion:next.workflowVersion});
+          continue;
+        }
+        cancelledOverride = true;
       }
       for (const part of outbox.components) if (part.state === 'queued') this.release(outbox, part, 'cancelled');
       outbox.state = outboxState(outbox.components); this.store.saveOutbox(outbox);
+    }
+    if (cancelledOverride && !this.deliveryPending(c.id)) {
+      next.pause = {...pauseState(next),sending:false};
+      this.store.saveConversation(next);
     }
     if (revokeGrant) for (const g of this.store.grants(this.accountId, c.id)) {
       if (g.state === 'active') this.store.saveGrant({ ...g, state: 'revoked' });
@@ -634,6 +645,19 @@ export class Workflow {
       return !!chat && automaticDecision(chat,chats,this.accountId,now,'live',undefined) !== 'none';
     });
   }
+  writingGuidance(conversationId:string,contactId?:string) {
+    if (this.suspended) throw new DomainError('profile_transition_in_progress');
+    return this.store.transaction(() => this.store.guidance.inspect(this.accountId,conversationId,false,contactId));
+  }
+  setWritingGuidance(conversationId:string,raw:WritingGuidanceInput,contactId?:string) {
+    const input = WritingGuidanceInput.parse(raw);
+    this.request(input.requestId,{operation:'writing-guidance',conversationId,contactId,input},z.object({revision:z.number()}),() => {
+      const {revision,invalidate} = this.store.guidance.change(this.accountId,conversationId,input,contactId);
+      if (invalidate) this.invalidate(this.conversation(conversationId),false,true);
+      return {revision};
+    });
+    return this.writingGuidance(conversationId,contactId);
+  }
   contactMemories(conversationId:string): ContactMemoriesWithReplyConsent {
     if (this.suspended) throw new DomainError('profile_transition_in_progress');
     return this.store.memory.inspect(this.accountId,conversationId,this.clock());
@@ -662,13 +686,16 @@ export class Workflow {
     });
   }
   context(conversationId: string, transcripts: ReadonlyMap<string,import('./contracts.ts').AudioTranscript> = new Map(),
-    options?: {inputs?:ContextInputs;measureOnly?:boolean}) {
+    options?: {inputs?:ContextInputs;measureOnly?:boolean;reply?:boolean}) {
     const c = this.effectiveConversation(conversationId);
     if (!aiAccess(c,this.accountId) || !inPermittedHours(c,this.clock())) throw new DomainError('ai_access_denied',403);
     const inputs = options?.inputs ?? this.store.contextMessages(this.accountId,c.id,this.clock());
+    const consent = this.store.modelConsent(this.accountId);
+    const guidance = options?.reply && consent && c.control !== 'manual' && this.store.guidance.enabled(this.accountId,c.id)
+      ? this.store.guidance.inspect(this.accountId,c.id) : undefined;
     return buildContext(c,this.accountId,inputs.messages,[],CONTEXT_INPUT_BUDGET,this.clock(),transcripts,
-      this.store.modelConsent(this.accountId) ? this.store.ownerInstructions(this.accountId) : undefined,
-      {...inputs,completeTranscript:true,measureOnly:options?.measureOnly ?? false});
+      consent ? this.store.ownerInstructions(this.accountId) : undefined,
+      {...inputs,...(guidance?.replyEnabled ? {guidance:guidance.text} : {}),completeTranscript:true,measureOnly:options?.measureOnly ?? false});
   }
   private targets(c: Conversation, action: OwnerAction, quotedMessageId: string | null = null): void {
     const valid = (id: string) => this.store.historySource(this.accountId,c.id,id,this.clock())?.state === 'available';
@@ -689,13 +716,19 @@ export class Workflow {
         || media.expiresAt!==null && media.expiresAt<=this.clock())throw new DomainError('audio_source_unavailable',410);
     }
   }
+  private guidanceCurrent(record: Draft | Outbox): boolean {
+    // Pre-guidance records belong to generation zero, even after an opt-in and opt-out.
+    return (record.guidanceGeneration ?? 0) === this.store.guidance.generation(this.accountId,record.conversationId);
+  }
   createDraft(conversationId: string, proposed: Action, expectedVersion: number, requestId: string, audioSourceIds:string[] = [],
-    options?: {replaceReview:true;triggerMessageId?:string;memoryRevision?:number}): Draft {
+    options?: {replaceReview:true;triggerMessageId?:string;memoryRevision?:number;guidanceGeneration?:number}): Draft {
     const action = normalizeGeneratedAction(proposed);
     return this.request(requestId, { operation: 'draft', conversationId, action, expectedVersion, ...(audioSourceIds.length ? {audioSourceIds} : {}), ...options }, Draft, () => {
       let c = this.conversation(conversationId);
       const effective = this.effectiveConversation(c.id);
       if (!aiAccess(effective, this.accountId) || effective.control === 'manual' || !inPermittedHours(effective,this.clock())) throw new DomainError('ai_access_denied', 403);
+      const guidanceGeneration = this.store.guidance.generation(this.accountId,c.id);
+      if (options?.guidanceGeneration !== undefined && options.guidanceGeneration !== guidanceGeneration) throw new DomainError('stale_workflow');
       if (c.workflowVersion !== expectedVersion || options?.memoryRevision !== undefined
         && this.store.memory.replyRevision(this.accountId,c.id,this.clock()) !== options.memoryRevision) throw new DomainError('stale_workflow');
       this.targets(c, action);this.checkAudioSources(c,audioSourceIds);
@@ -707,7 +740,7 @@ export class Workflow {
       const replaced = options?.replaceReview ? this.store.reviewDrafts(this.accountId,group.memberIds) : [];
       if (action.kind === 'handover') c = this.takeOver(c,true);
       const draft = Draft.parse({ id: randomUUID(), accountId: this.accountId, conversationId, triggerMessageId: trigger.id,
-        workflowVersion: c.workflowVersion, policyVersion: c.policyVersion, sourceEpoch:group.sourceEpoch,
+        workflowVersion: c.workflowVersion, policyVersion: c.policyVersion, sourceEpoch:group.sourceEpoch, guidanceGeneration,
         ...(options?.memoryRevision !== undefined ? {memoryRevision:options.memoryRevision} : {}), revision: 1, action, ...(audioSourceIds.length ? {audioSourceIds} : {}),
         state: action.kind === 'handover' ? 'needs_owner' : action.kind === 'silence' ? 'dismissed' : 'pending',
         createdAt: this.clock(), handoverAt: action.kind === 'handover' ? this.clock() : null, edited: false,
@@ -723,7 +756,7 @@ export class Workflow {
       if (!draft) throw new DomainError('draft_not_found', 404);
       let c = this.conversation(draft.conversationId);
       if (!aiAccess(this.effectiveConversation(c.id), this.accountId)) throw new DomainError('ai_access_denied', 403);
-      if (draft.state !== 'pending' || draft.revision !== revision || draft.workflowVersion !== c.workflowVersion
+      if (!this.guidanceCurrent(draft) || draft.state !== 'pending' || draft.revision !== revision || draft.workflowVersion !== c.workflowVersion
         || draft.sourceEpoch !== undefined && draft.sourceEpoch !== this.store.contextSourceEpoch(this.accountId,c.id,this.clock())) throw new DomainError('stale_draft');
       this.targets(c, action);
       if (action.kind === 'handover') c = this.takeOver(c,true);
@@ -896,7 +929,7 @@ export class Workflow {
       this.store.saveProposal({ ...p, consumed: true }); return c;
     });
   }
-  private queue(c: Conversation, action: OwnerAction, requestId: string, origin: Outbox['origin'], authoredAs: Outbox['authoredAs'], quotedMessageId: string | null, audioSourceIds:string[] = [], memoryRevision?:number): Outbox {
+  private queue(c: Conversation, action: OwnerAction, requestId: string, origin: Outbox['origin'], authoredAs: Outbox['authoredAs'], quotedMessageId: string | null, audioSourceIds:string[] = [], draft?:Draft): Outbox {
     quotedMessageId ??= 'quotedMessageId' in action ? action.quotedMessageId ?? null : null;
     this.targets(c, action, quotedMessageId);
     if (action.kind === 'image') {
@@ -934,7 +967,9 @@ export class Workflow {
     if (action.kind === 'image') components.push({ id: randomUUID(), kind:'image', uploadId:action.uploadId, text:action.caption, reaction:null, state:'queued', transportId:null });
     if(action.kind==='audio')components.push({id:randomUUID(),kind:'audio',uploadId:action.uploadId,text:null,reaction:null,state:'queued',transportId:null});
     const outbox = Outbox.parse({ id: randomUUID(), accountId: this.accountId, conversationId: c.id, requestId,
-      workflowVersion: c.workflowVersion, policyVersion: c.policyVersion, ...(origin === 'owner_manual' ? {} : {sourceEpoch:this.store.historyGroup(this.accountId,c.id).sourceEpoch}), action, origin, authoredAs, ...(memoryRevision !== undefined ? {memoryRevision} : {}), ...(audioSourceIds.length ? {audioSourceIds} : {}),
+      workflowVersion: c.workflowVersion, policyVersion: c.policyVersion, ...(origin === 'owner_manual' ? {} : {sourceEpoch:this.store.historyGroup(this.accountId,c.id).sourceEpoch}), action, origin, authoredAs,
+      ...(draft ? {guidanceGeneration:draft.guidanceGeneration ?? 0} : {}),
+      ...(draft?.memoryRevision !== undefined ? {memoryRevision:draft.memoryRevision} : {}), ...(audioSourceIds.length ? {audioSourceIds} : {}),
       state: 'queued', components, quotedMessageId, grantId: grant?.id ?? null, units, transportId: null, createdAt: this.clock() });
     this.store.saveOutbox(outbox); return outbox;
   }
@@ -943,9 +978,9 @@ export class Workflow {
       const draft = this.store.draft(this.accountId, id);
       if (!draft) throw new DomainError('draft_not_found', 404);
       const c = this.conversation(draft.conversationId);
-      if (draft.state !== 'pending' || draft.revision !== revision || draft.workflowVersion !== c.workflowVersion || draft.policyVersion !== c.policyVersion
+      if (!this.guidanceCurrent(draft) || draft.state !== 'pending' || draft.revision !== revision || draft.workflowVersion !== c.workflowVersion || draft.policyVersion !== c.policyVersion
         || draft.sourceEpoch !== undefined && draft.sourceEpoch !== this.store.contextSourceEpoch(this.accountId,c.id,this.clock())) throw new DomainError('stale_draft');
-      const outbox = this.queue(c, draft.action, requestId, 'assistant_approved', draft.edited ? 'owner_edited_assistant' : 'assistant_written', null, draft.audioSourceIds, draft.memoryRevision);
+      const outbox = this.queue(c, draft.action, requestId, 'assistant_approved', draft.edited ? 'owner_edited_assistant' : 'assistant_written', null, draft.audioSourceIds, draft);
       this.store.saveDraft({ ...draft, state: 'approved' }); return outbox;
     });
   }
@@ -957,9 +992,9 @@ export class Workflow {
       const stale = draft.state === 'stale' || draft.state === 'pending'
         && (draft.workflowVersion !== c.workflowVersion || draft.policyVersion !== c.policyVersion
           || draft.sourceEpoch !== undefined && draft.sourceEpoch !== this.store.contextSourceEpoch(this.accountId,c.id,this.clock()));
-      if (!stale || draft.revision !== revision || draft.memoryRevision !== undefined
+      if (!this.guidanceCurrent(draft) || !stale || draft.revision !== revision || draft.memoryRevision !== undefined
         && this.store.memory.replyRevision(this.accountId,c.id,this.clock()) !== draft.memoryRevision) throw new DomainError('stale_draft');
-      const outbox = this.queue(this.takeOver(c), draft.action, requestId, 'owner_manual', draft.edited ? 'owner_edited_assistant' : 'assistant_written', null, [], draft.memoryRevision);
+      const outbox = this.queue(this.takeOver(c), draft.action, requestId, 'owner_manual', draft.edited ? 'owner_edited_assistant' : 'assistant_written', null, [], draft);
       this.store.saveDraft({ ...draft, state: 'approved' }); return outbox;
     });
   }
@@ -968,9 +1003,9 @@ export class Workflow {
       const draft = this.store.draft(this.accountId, id);
       if (!draft) throw new DomainError('draft_not_found', 404);
       const c = this.conversation(draft.conversationId);
-      if (draft.state !== 'pending' || draft.workflowVersion !== c.workflowVersion || draft.policyVersion !== c.policyVersion
+      if (!this.guidanceCurrent(draft) || draft.state !== 'pending' || draft.workflowVersion !== c.workflowVersion || draft.policyVersion !== c.policyVersion
         || draft.sourceEpoch !== undefined && draft.sourceEpoch !== this.store.contextSourceEpoch(this.accountId,c.id,this.clock())) throw new DomainError('stale_draft');
-      const outbox = this.queue(c, draft.action, requestId, 'assistant_auto', 'assistant_written', null, draft.audioSourceIds, draft.memoryRevision);
+      const outbox = this.queue(c, draft.action, requestId, 'assistant_auto', 'assistant_written', null, draft.audioSourceIds, draft);
       this.store.saveDraft({ ...draft, state: 'approved' }); return outbox;
     });
   }
@@ -979,10 +1014,15 @@ export class Workflow {
     return this.request(requestId, { operation: 'manual', conversationId, action, quotedMessageId }, Outbox,
       () => this.queue(this.takeOver(this.conversation(conversationId)), action, requestId, 'owner_manual', 'owner_written', quotedMessageId));
   }
+  private deliveryPending(id:string): boolean {
+    return this.store.outboxes(this.accountId,id).some(o=>o.components.some(p=>['queued','dispatching','unknown'].includes(p.state)));
+  }
   private fresh(outbox: Outbox): void {
     if (this.suspended) throw new DomainError('profile_transition_in_progress', 409);
     const c = this.conversation(outbox.conversationId);
     // Send stale takes manual control but still carries model-derived content.
+    if ((outbox.origin !== 'owner_manual' || outbox.authoredAs !== 'owner_written') && !this.guidanceCurrent(outbox))
+      throw new DomainError('stale_delivery');
     if (outbox.memoryRevision !== undefined && this.store.memory.replyRevision(this.accountId,c.id,this.clock()) !== outbox.memoryRevision)
       throw new DomainError('stale_delivery');
     if (outbox.origin === 'owner_manual') {
@@ -1108,7 +1148,8 @@ export class Workflow {
         if (outbox.state === 'accepted' && outbox.origin === 'owner_manual') {
           this.store.saveConversation({ ...c, lastHumanActivityAt: Math.max(c.lastHumanActivityAt, outbox.createdAt) });
         }
-        if ((outbox.state === 'failed' || outbox.state === 'cancelled' && outbox.action.kind === 'text_sequence') && outbox.origin === 'owner_manual') {
+        if (outbox.origin === 'owner_manual' && (outbox.state === 'failed' || outbox.state === 'cancelled'
+          && (outbox.authoredAs === 'owner_written' ? outbox.action.kind === 'text_sequence' : !this.deliveryPending(c.id)))) {
           const current = this.conversation(c.id); const pause = pauseState(current); pause.sending = false;
           this.store.saveConversation({ ...current, pause });
         }
@@ -1144,7 +1185,7 @@ export class Workflow {
   }
   snapshot(): Snapshot {
     return { demo: true, connection: 'disconnected', model: 'local-demo', accountId: this.accountId,
-      conversations: this.store.conversations(this.accountId), drafts: this.store.drafts(this.accountId),
-      grants: this.store.grants(this.accountId), outbox: this.store.outboxes(this.accountId) };
+      conversations: this.store.conversations(this.accountId), drafts: this.store.drafts(this.accountId).map(({guidanceGeneration:_,...draft})=>draft),
+      grants: this.store.grants(this.accountId), outbox: this.store.outboxes(this.accountId).map(({guidanceGeneration:_,...outbox})=>outbox) };
   }
 }

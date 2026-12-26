@@ -8,10 +8,11 @@ import { ConversationContinuityDetails } from './conversation-continuity';
 import { ContactInsightsDetails } from './contact-insights';
 import { AiUsage } from './ai-usage';
 import { ContactMemoryDetails, type MemoryChat } from './contact-memory';
+import { WritingGuidanceDetails } from './writing-guidance';
 import { DateTimeField } from './date-time-field';
 const labels={never_reply:'AI off',draft_only:'Drafts only',auto_reply:'Auto reply'};
-export function PermissionSheet({conversation,visible,onClose,desktop=false,colors,memory,continuityAvailable=false}: {
-  conversation:Conversation;visible:boolean;onClose:()=>void;desktop?:boolean;colors?:Palette;memory?:MemoryChat;continuityAvailable?:boolean;
+export function PermissionSheet({conversation,visible,onClose,desktop=false,colors,memory,guidanceAvailable=false,continuityAvailable=false}: {
+  conversation:Conversation;visible:boolean;onClose:()=>void;desktop?:boolean;colors?:Palette;memory?:MemoryChat;guidanceAvailable?:boolean;continuityAvailable?:boolean;
 }) {
   const {palette:theme,perform,status,sessionKey}=useApp();
   const palette=colors ?? theme;
@@ -21,21 +22,23 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
   const [minutes,setMinutes]=useState<number | null>(null);const [dated,setDated]=useState(false);
   const [end,setEnd]=useState(()=>new Date(Date.now()+86400000));const [riskAccepted,setRiskAccepted]=useState(false);
   const [busy,setBusy]=useState(false);const lock=useRef(false);
-  const [detail,setDetail]=useState<'continuity'|'memory'|'insights' | null>(null);
+  const [detail,setDetail]=useState<'continuity'|'memory'|'guidance'|'insights' | null>(null);
   const heading=useRef<Text>(null);
   const opener=useRef<View>(null);
   const showInsights=visible && detail==='insights';
-  const restoreFocus=useRef(false);
+  const guidanceOpener=useRef<View>(null);
+  const showGuidance=visible && detail==='guidance';
+  const restoreFocus=useRef<typeof opener | null>(null);
   useEffect(()=>{
-    const target=showInsights ? heading.current : visible && restoreFocus.current ? opener.current : null;
-    restoreFocus.current=showInsights;
+    const target=showInsights || showGuidance ? heading.current : visible ? restoreFocus.current?.current : null;
+    restoreFocus.current=showInsights ? opener : showGuidance ? guidanceOpener : null;
     if(!target)return;
     const frame=requestAnimationFrame(()=>{
       if(process.env.EXPO_OS==='web')target.focus();
       else AccessibilityInfo.sendAccessibilityEvent(target,'focus');
     });
     return()=>cancelAnimationFrame(frame);
-  },[showInsights,visible]);
+  },[showInsights,showGuidance,visible]);
   useEffect(()=>{if(visible){setMode(conversation.mode ?? 'draft_only');setProposal(null);setRiskAccepted(false);}setDetail(null);},[visible,conversation.id,conversation.contactId]);
   useEffect(()=>{setRiskAccepted(false);},[limit,unlimited,minutes,dated,end]);
   const units=unlimited ? null : Number(limit);
@@ -62,13 +65,18 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
   return <Modal visible={visible} transparent animationType={desktop ? 'none' : 'slide'} onRequestClose={back}>
     <View style={{flex:1,justifyContent:desktop ? 'center' : 'flex-end',paddingHorizontal:desktop ? 20 : 0,backgroundColor:'#00000088'}}>
       <Pressable style={desktop ? {position:'absolute',top:0,right:0,bottom:0,left:0} : {flex:1}} accessibilityLabel="Close permissions" onPress={close}/>
-      <ScrollView key={showInsights ? 'insights' : 'rules'} nestedScrollEnabled keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:22,gap:16,paddingBottom:desktop ? 22 : 36}}
+      <ScrollView key={showInsights ? 'insights' : showGuidance ? 'guidance' : 'rules'} nestedScrollEnabled keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:22,gap:16,paddingBottom:desktop ? 22 : 36}}
         style={{flexGrow:desktop ? 0 : 1,maxHeight:'85%',width:'100%',maxWidth:desktop ? 540 : 680,alignSelf:'center',backgroundColor:desktop ? palette.surface : palette.background,
           borderRadius:desktop ? 14 : 0,borderTopLeftRadius:desktop ? 14 : 22,borderTopRightRadius:desktop ? 14 : 22,borderWidth:desktop ? 1 : 0,borderColor:palette.border}}>
         {showInsights ? <>
           <SecondaryHeader title="Contact insights" titleRef={heading} colors={palette} onBack={back}/>
           <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>{conversation.name}</Text>
           <ContactInsightsDetails focusHeading={()=>heading.current?.focus()} key={sessionKey} conversation={conversation} colors={palette} desktop={desktop}/>
+        </> : showGuidance ? <>
+          <SecondaryHeader title="Writing guidance" titleRef={heading} colors={palette} onBack={back}/>
+          <Text style={{fontFamily:fonts.medium,fontSize:15,color:palette.text}}>{conversation.name}</Text>
+          {guidanceAvailable ? <WritingGuidanceDetails key={JSON.stringify([sessionKey,conversation.id,conversation.contactId])} conversationId={conversation.id} contactId={conversation.contactId} colors={palette}/>
+            : <Text style={{color:palette.muted}}>Writing guidance is unavailable. Check your connection and AI permissions.</Text>}
         </> : visible && detail==='memory' ? <>
           <SecondaryHeader title="Contact memory" colors={palette} onBack={back}/>
           <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>{conversation.name}</Text>
@@ -93,6 +101,7 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
         </View>}
         {!proposal && <View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>
           <Button label="Insights" buttonRef={opener} compact secondary style={{minHeight:44}} colors={palette} disabled={busy} onPress={()=>setDetail('insights')}/>
+          {guidanceAvailable && <Button label="Writing guidance" buttonRef={guidanceOpener} compact secondary style={{minHeight:44}} colors={palette} disabled={busy} onPress={()=>setDetail('guidance')}/>}
           {memory && <Button label="Contact memory" compact secondary colors={palette} disabled={busy} onPress={()=>setDetail('memory')}/>}
           {continuityAvailable && <Button label="Conversation continuity" compact secondary colors={palette} disabled={busy} onPress={()=>setDetail('continuity')}/>}
         </View>}

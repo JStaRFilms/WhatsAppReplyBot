@@ -19,7 +19,7 @@ import { DesktopReactions, type ReactionAnchor } from '../../components/desktop-
 import { PauseControls } from '../../components/pause-controls';
 import { PermissionSheet } from '../../components/permission-sheet';
 import { useApp } from '../../lib/app-state';
-import { ApiError, ReadError } from '../../lib/api';
+import { ApiError, ReadError, sameScope } from '../../lib/api';
 import { intentVisible, type PendingIntent } from '../../lib/pending-intents';
 import { releaseMedia, releaseImage } from '../../lib/media-lease';
 import { OutgoingStatus } from '../../components/outgoing-status';
@@ -598,6 +598,9 @@ export default function ConversationScreen() {
   const dismissableDrafts = (snapshot?.drafts ?? []).filter(d => memberIds.includes(d.conversationId) && (d.state === 'pending' || d.state === 'stale'));
   const showDismissAll = !readOnly && (dismissableDrafts.length >= 2 || (dismissableDrafts.length === 1 && dismissableDrafts[0]?.state === 'stale'));
   const showControls = !readOnly && !!c && c.kind === 'direct' && c.mode !== 'never_reply' && !c.excluded;
+  // Effective chat policy includes alias exclusions. Group aiBlocked also covers pauses and quiet hours.
+  const contactEligible = permissions && focused && foreground && status==='online' && showControls && acceptedScope?.accountId===c.accountId
+    && snapshot?.modelConsent && (!id.includes('@') || /^\d+@s\.whatsapp\.net$/.test(id));
   const canDraft = showControls && c.control!=='manual';
   const draftDisabled = drafting || draftUnconfirmed || status!=='online';
   const [retries,setRetries]=useState<TranscriptRetry[]>([]);
@@ -872,9 +875,9 @@ export default function ConversationScreen() {
             && (current.media.expiresAt===null || current.media.expiresAt>clock.now()));
       }}/>}
     <PermissionSheet key={sessionKey+':'+id} conversation={c} visible={permissions} onClose={() => changePermissions(false)} desktop={isDesktopWeb} colors={palette}
-      memory={permissions && focused && foreground && status==='online' && !readOnly && acceptedScope?.accountId===c.accountId
-        && snapshot?.modelConsent && c.kind==='direct' && !c.excluded && c.mode!=='never_reply'
-        && (!id.includes('@') || /^\d+@s\.whatsapp\.net$/.test(id)) ? {
+      guidanceAvailable={!!contactEligible && discovery?.capabilities?.writingGuidance===true
+        && sameScope(acceptedScope,discovery.scope) && sameScope(acceptedScope,snapshot?.profileScope)}
+      memory={contactEligible ? {
           messages:cached?.stale || historyError || readyVersion!==version ? [] : messages.filter(m=>m.accountId===c.accountId
             && memberIds.includes(m.conversationId) && !cached?.unavailableSourceIds?.includes(m.id)),
           onLocate:source=>{if(currentScreen()){changePermissions(false);void locateSource(source);}},

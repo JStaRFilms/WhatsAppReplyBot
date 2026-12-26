@@ -18,8 +18,8 @@ function fixture(){
   const app={client:{request},mutate:request};
   const props={conversationId:'chat/a',colors:{},messages:[source],onLocate:id=>located.push(id)};
   const {ContactMemoryDetails}=load('components/contact-memory.tsx',{react:h.react,'react-native':{View:'view',Text:'text',Pressable:'press',TextInput:'input'},
-    'expo-crypto':{CryptoDigestAlgorithm:{SHA256:'sha256'},digestStringAsync:async(_,text)=>digest(text)},
-    '@replybot/core/api':core,'../lib/app-state':{useApp:()=>app},'../lib/uuid':{randomUUID:()=>`request-${calls.length}`},'../lib/theme':{fonts:{}},'./ui':{Button:'button'}},{AbortController});
+    '@noble/hashes/sha2':require('@noble/hashes/sha2'),'@noble/hashes/utils':require('@noble/hashes/utils'),
+    '@replybot/core/api':core,'../lib/app-state':{useApp:()=>app},'../lib/uuid':{randomUUID:()=>`request-${calls.length}`},'../lib/theme':{fonts:{}},'./ui':{Button:'button'}},{AbortController,crypto:{}});
   const render=()=>h.commit(()=>ContactMemoryDetails(props));
   const button=name=>{const b=nodes(render()).find(n=>n.props?.label===name);assert.ok(b,'missing '+name);return b.props;};
   const press=name=>{const b=button(name);assert.ok(!b.disabled);b.onPress();};
@@ -27,7 +27,7 @@ function fixture(){
   render();return {h,calls,app,props,located,render,button,press,resolve};
 }
 
-test('enable, propose eligible chat text, inspect, correct, confirm and delete use the displayed revision',async()=>{
+test('without crypto.subtle, proposals reach POST with the reviewed digest and edits use the displayed revision',async()=>{
   const {h,calls,props,located,render,button,press,resolve}=fixture();
   assert.equal(calls[0].path,'/v1/conversations/chat%2Fa/memories');assert.equal(calls[0].input,undefined);
   await resolve(off);press('Enable memory');assert.equal(calls[1].input.consent,true);

@@ -1,4 +1,5 @@
-import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
+import { sha256 } from '@noble/hashes/sha2';
+import { bytesToHex } from '@noble/hashes/utils';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import { ContactMemories, ContactMemory, ContactMemoryInput } from '@replybot/core/api';
@@ -62,10 +63,8 @@ export function ContactMemoryDetails({conversationId,colors,messages,onLocate}:M
     try{
       const request=ContactMemoryInput.parse({requestId:randomUUID(),expectedRevision:data.revision,action,
         ...(action==='consent'?{consent:!data.consent}:action==='propose' && source?{
-          kind,text:text.trim(),sourceIds:[source.id],sourceVersions:[await digestStringAsync(
-            CryptoDigestAlgorithm.SHA256,JSON.stringify([source.id,source.text,source.editedAt]))],
+          kind,text:text.trim(),sourceIds:[source.id],sourceVersions:[bytesToHex(sha256(JSON.stringify([source.id,source.text,source.editedAt])))],
         }:action==='correct'?{id,text:text.trim()}:{id})});
-      if(read.current!==controller || controller?.signal.aborted)return;
       const result=await mutate(path,ContactMemories,request);
       if(read.current!==controller || controller?.signal.aborted)return;
       current.current=result;setData(result);setEditor(null);setText('');setBusy(false);

@@ -40,6 +40,36 @@ test('disappearing text is restricted even without a calculable expiry', () => {
   assert.equal(inspect(encode(plain,{ephemeralDuration:10})).searchRestricted,true);
 });
 
+test('status associations and parent keys independently restrict text',()=>{
+  for (const messageAssociation of [
+    {associationType:proto.MessageAssociation.AssociationType.STATUS_REACTION},
+    {associationType:proto.MessageAssociation.AssociationType.STATUS_POLL},
+    {parentMessageKey:{remoteJid:'status@broadcast'}},
+  ]) assert.equal(inspect(encode({...plain,messageContextInfo:{messageAssociation}})).searchRestricted,true);
+});
+
+test('add-on expiry restricts search without changing shared history expiry',()=>{
+  for (const messageContextInfo of [
+    {messageAddOnDurationInSecs:10},
+    {messageAddOnExpiryType:proto.MessageContextInfo.MessageAddonExpiryType.STATIC},
+  ]) {
+    const evidence=inspect(encode({...plain,messageContextInfo}));
+    assert.equal(evidence.searchRestricted,true);
+    assert.equal(evidence.expiresAt,null);
+  }
+});
+
+test('search validates raw device identifiers before normalization',()=>{
+  for(const [remoteJid,restricted] of [['15550000001:nonsense@s.whatsapp.net',true],['123:4@lid',false]] as const)
+    assert.equal(inspect(encode(plain,{key:{...key,remoteJid}})).searchRestricted,restricted);
+});
+
+test('malformed restriction markers cannot admit text with or without protobuf',()=>{
+  for(const marker of [{historyExpiresAt:'110000'},{historyConflict:0},{historyViewOnce:'false'},{deleted:null}])
+    for(const envelope of [marker,{...marker,protobuf:encode(plain)}])
+      assert.equal(inspectHistoryRaw(JSON.stringify(envelope)).searchRestricted,true);
+});
+
 test('reject view-once, status, attachment, reaction, unsupported and mixed content', () => {
   for (const message of [
     {viewOnceMessageV2:{message:plain}}, {extendedTextMessage:{text:'once',viewOnce:true}},

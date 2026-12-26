@@ -22,11 +22,17 @@ export function attachmentIdentity(raw: WAMessage): string | null {
 function ordinarySearchText(raw: WAMessage, protobuf: unknown): boolean {
   // Inspect the original content. Normalization unwraps ephemeral messages and loses that restriction.
   const message = raw.message;
-  if (!message || !raw.key.id || !directJid(jidNormalizedUser(raw.key.remoteJid ?? undefined))
+  if (!message || !raw.key.id || !/^\d+(?::\d+)?@(?:s\.whatsapp\.net|lid)$/.test(raw.key.remoteJid ?? '')
     || !(Number(raw.messageTimestamp) > 0) || raw.messageStubType != null || raw.revokeMessageTimestamp
     || raw.ephemeralDuration || Number(raw.ephemeralStartTimestamp) > 0 || raw.keepInChat
     || raw.statusPsa || raw.isMentionedInStatus || raw.statusMentionMessageInfo || raw.statusMentions?.length
     || raw.statusMentionSources?.length || raw.statusAlreadyViewed || raw.quarantinedMessage) return false;
+  const metadata=message.messageContextInfo;
+  const association=metadata?.messageAssociation;
+  const type=association?.associationType;
+  if (metadata?.messageAddOnDurationInSecs != null || metadata?.messageAddOnExpiryType != null
+    || association?.parentMessageKey?.remoteJid==='status@broadcast'
+    || type != null && proto.MessageAssociation.AssociationType[type]?.startsWith('STATUS_')) return false;
   const extended = message.extendedTextMessage;
   const context = extended?.contextInfo;
   if (!(message.conversation ?? extended?.text)?.trim() || extended?.viewOnce
@@ -44,10 +50,14 @@ export function inspectHistoryRaw(payload: string): RawHistoryEvidence {
   const conflict='historyConflict' in record && record.historyConflict===true;
   const viewOnce='historyViewOnce' in record && record.historyViewOnce===true;
   const expiresAt='historyExpiresAt' in record && typeof record.historyExpiresAt==='number' ? record.historyExpiresAt : null;
+  const malformed = 'historyExpiresAt' in record && !Number.isSafeInteger(record.historyExpiresAt)
+    || 'historyConflict' in record && typeof record.historyConflict!=='boolean'
+    || 'historyViewOnce' in record && typeof record.historyViewOnce!=='boolean'
+    || 'deleted' in record && typeof record.deleted!=='boolean';
   const raw = decodeStoredMessage(payload);
   if (!raw) {
     return {conflict,deleted:!!value && typeof value === 'object' && 'deleted' in value && value.deleted === true,
-      ...('protobuf' in record ? {searchRestricted:true} : {}),viewOnce,expiresAt,mediaIdentity:null};
+      ...(malformed || 'protobuf' in record ? {searchRestricted:true} : {}),viewOnce,expiresAt,mediaIdentity:null};
   }
   const content=normalizeMessageContent(raw.message);
   const context=content?.extendedTextMessage?.contextInfo ?? content?.imageMessage?.contextInfo ?? content?.videoMessage?.contextInfo
@@ -55,7 +65,7 @@ export function inspectHistoryRaw(payload: string): RawHistoryEvidence {
   const seconds=Number(raw.messageTimestamp ?? 0);
   const rawExpiry=context?.expiration && seconds>0 ? (seconds+context.expiration)*1000 : null;
   const restrictedView = viewOnce || isViewOnce(raw);
-  const searchRestricted = restrictedView || expiresAt !== null || conflict || ('deleted' in record && record.deleted === true)
+  const searchRestricted = malformed || restrictedView || expiresAt !== null || conflict || ('deleted' in record && record.deleted === true)
     || !('protobuf' in record && ordinarySearchText(raw,record.protobuf));
   return {conflict,deleted:false,viewOnce:restrictedView,searchRestricted,
     expiresAt:rawExpiry===null ? expiresAt : Math.min(rawExpiry,expiresAt ?? Infinity),mediaIdentity:attachmentIdentity(raw)};

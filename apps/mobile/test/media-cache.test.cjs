@@ -296,6 +296,23 @@ test('video viewer defers until capacity frees without exceeding 16MiB or deadlo
   const recovered=await replacement.cache.acquire(reference('recovered-video'),'video','viewer');
   assert.equal(recovered.getSnapshot(),true);recovered.release();assert.equal(replacement.cache.slots,0);replacement.close();
 });
+test('closing a video during a disk read allows immediate reopening without freeing transient bytes early',async()=>{
+  const f=fixture(),read=f.saved.storage.read,gate=deferred(),started=deferred();
+  f.saved.storage.read=async record=>{started.resolve();await gate.promise;return read(record);};
+  const abort=new AbortController();
+  const first=f.cache.acquire(reference('first'),'video','viewer',abort.signal).catch(error=>error);
+  await started.promise;abort.abort();await settle();
+  const slots=f.cache.slots;
+  const second=f.cache.acquire(reference('next'),'video','viewer').catch(error=>error);
+  await settle();
+  assert.equal(f.calls.filter(call=>call[0]==='binary').length,1);
+  gate.resolve();
+  assert.ok(await first instanceof Error);
+  const reopened=await second;
+  assert.equal(slots,0);
+  assert.equal(reopened.getSnapshot(),true);reopened.release();f.close();
+});
+
 test('aborting a waiting video viewer cleans up timers, viewer slots and read queues immediately',async()=>{
   // Abort while waiting for live capacity behind two stalled previews.
   const f=timerFixture(),gates=[],content=f.client.mediaContent.bind(f.client);

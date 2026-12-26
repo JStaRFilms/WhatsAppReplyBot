@@ -317,7 +317,7 @@ export class MediaCache {
         const onAbort=()=>releaseWaiter(true);
         localAbort.signal.addEventListener('abort',onAbort,{once:true});
         if(localAbort.signal.aborted)onAbort();
-        try {live=await shared.task;}finally {releaseWaiter(false);localAbort.signal.removeEventListener('abort',onAbort);}
+        try {live=await (role==='viewer' ? waitAbortable(shared.task,localAbort.signal) : shared.task);}finally {releaseWaiter(false);localAbort.signal.removeEventListener('abort',onAbort);}
       }
       this.check();validation=live.validation;
       if(epoch!==this.sourceEpoch(reference) || activity!==this.activity || localAbort.signal.aborted || role==='thumbnail' && this.covered || validation.deadline<=this.monotonic() || pendingPurge.has(id))throw new Error('Media is not visible or no longer valid.');

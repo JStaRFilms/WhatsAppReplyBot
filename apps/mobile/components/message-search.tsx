@@ -117,7 +117,7 @@ export function MessageSearch({conversationId,onClose,onOpen,positioning,openErr
     if(fresh.conversationId!==conversationId || fresh.sourceEpoch!==sourceEpoch || fresh.unavailableSourceIds.includes(messageId)
       || !message || message.accountId!==acceptedScope?.accountId || message.conversationId!==memberId || message.deleted
       || message.direction!==hit.direction || message.authorship!==hit.authorship || message.occurredAt!==hit.occurredAt
-      || message.contentState==='partial' || message.media || message.reaction!==null || message.statusReply || !message.text.trim()) {
+      || message.contentState==='partial' || message.media || message.statusReply || !message.text.trim()) {
       unavailable();return;
     }
     setState('idle');onOpen(source,fresh);
@@ -159,7 +159,7 @@ export function MessageSearch({conversationId,onClose,onOpen,positioning,openErr
                   <Text style={{...body,fontFamily:fonts.semibold}}>{name}</Text>
                   <Text style={muted}>{hit.direction==='inbound'?'Incoming':'Outgoing'} · {authors[hit.authorship]} · {date}</Text>
                 </View>
-                <Pressable accessibilityRole="button" accessibilityLabel={`Open message in ${name}, ${date}`} disabled={busy} onPress={()=>void open(hit)}
+                <Pressable accessibilityRole="button" accessibilityLabel={`Open message in ${name}, ${authors[hit.authorship]}, ${date}`} disabled={busy} onPress={()=>void open(hit)}
                   style={{minHeight:desktop?34:48,minWidth:48,justifyContent:'center',alignItems:'center',opacity:busy?0.5:1}}>
                   <Text style={{...body,color:palette.accent,fontFamily:fonts.semibold}}>Open</Text>
                 </Pressable>

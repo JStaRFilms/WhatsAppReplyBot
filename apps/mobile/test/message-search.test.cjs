@@ -82,6 +82,12 @@ test('Open sends identity only, waits for a verified window and stays covered wh
   f.props.positioning=false;f.props.openError=true;assert.match(f.text(),/unavailable/);assert.ok(!f.text().includes(hit.snippet));
 });
 
+test('a reaction attached to a verified text match does not prevent opening the original',async()=>{
+  const f=fixture();await f.show();f.find('Pressable').onPress();
+  f.opens[0].resolve({...fresh,messages:[{...message,reaction:'👍'}]});await tick();
+  assert.equal(f.delivered.length,1);
+});
+
 test('missing, conflicting, deleted, mismatched and rejected sources never open a nearby message',async()=>{
   const f=fixture();
   for(const page of [{...fresh,messages:[{...message,id:'nearby'}]},{...fresh,unavailableSourceIds:['m']},

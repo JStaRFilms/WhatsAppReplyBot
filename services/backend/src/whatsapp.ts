@@ -494,6 +494,8 @@ export class WhatsAppAdapter {
       || !target?.id || !encPayload?.length || !encIv?.length || key.fromMe == null) return;
     const chat = this.scopedChat(key,target);
     if (!chat) return;
+    // Task evidence depends on the original text, even when the replacement cannot be read.
+    if (typeof key.fromMe === 'boolean') this.flow.store.tasks.recordEdit(this.flow.accountId,chat,target.id,key.fromMe);
     const secret = messageSecret(this.raw(chat,target.id));
     if (!secret?.length) {
       console.warn('WhatsApp secret edit skipped.', { reason: 'missing_message_secret' });
@@ -550,6 +552,7 @@ export class WhatsAppAdapter {
       return 'handled';
     }
     if (protocol && protocol.type !== protocolType.MESSAGE_EDIT) return 'handled';
+    if (typeof key.fromMe === 'boolean') this.flow.store.tasks.recordEdit(this.flow.accountId,chat,target.id,key.fromMe);
     const edited = normalizeMessageContent(protocol?.editedMessage ?? wrapped?.message);
     const text = edited?.conversation ?? edited?.extendedTextMessage?.text;
     if (!text?.trim() || text.length > 100_000 || edited?.imageMessage || edited?.videoMessage || edited?.documentMessage) return 'handled';

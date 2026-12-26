@@ -9,7 +9,7 @@ import { setImmediate } from 'node:timers/promises';
 import makeWASocket, { decryptMessageNode, DisconnectReason, initAuthCreds, MessageRetryManager, proto, type WAMessage } from '@whiskeysockets/baileys';
 import { makeLibSignalRepository } from '@whiskeysockets/baileys/lib/Signal/libsignal.js';
 import pino from 'pino';
-import { SqliteStore, Workflow, type Message } from '@replybot/core';
+import { historyDigest, SqliteStore, Workflow, type Message } from '@replybot/core';
 import { WhatsAppAdapter } from '../src/whatsapp.ts';
 import { decodeStoredMessage, normalizeWhatsApp } from '../src/whatsapp-normalize.ts';
 
@@ -39,10 +39,10 @@ const withSecret = (message: WAMessage): WAMessage => ({...message,message:{...m
 
 type Config = Parameters<typeof makeWASocket>[0];
 type Send = ReturnType<typeof makeWASocket>['sendMessage'];
-async function fixture(t: TestContext, sendMessage?: Send, open = true, saved = true) {
+async function fixture(t: TestContext, sendMessage?: Send, open = true, saved = true, path?: string) {
   const auth = mkdtempSync(join(tmpdir(),'otherme-sync-'));
   writeFileSync(join(auth,'owner-identity.json'),JSON.stringify({owner}));
-  const store = new SqliteStore();
+  const store = new SqliteStore(path);
   const flow = new Workflow(store,'a',() => now);
   const incoming: Message[] = [];
   const adapter = new WhatsAppAdapter(flow,auth,async message => {incoming.push(message);},undefined,() => now,true);
@@ -481,6 +481,49 @@ test('Baileys unwraps a device-sent message without losing either context', asyn
     assert.equal(merged?.deviceListMetadataVersion,context?.deviceListMetadataVersion ?? 1);
     assert.equal(merged?.reportingTokenVersion,3);
   }
+});
+
+function taskInput(m:Message) {
+  return {conversationId:chat,contactId:chat,memberId:m.conversationId,messageId:m.id,
+    displayVersion:historyDigest([m.id,m.text,m.editedAt ?? null,m.occurredAt,m.direction,m.authorship])};
+}
+
+test('missing secret erases Done and fences task saves only for the matching sender and chat',async t=>{
+  const f=await fixture(t);
+  await f.upsert([raw('target',chat,true)],'append');
+  const m=f.store.message('a',`wa:${chat}:target`);assert.ok(m);
+  const source=f.store.tasks.source('a',taskInput(m),now);
+  const task=f.store.tasks.create('a',source,'private',null,now);
+  const db=f.store['db'];
+  db.prepare('UPDATE owner_tasks SET completed_at=? WHERE id=?').run(now,task.id);
+  const edit=secretEdit({remoteJid:chat,id:'target'},{conversation:'Changed'});
+  const send=(jid:string,fromMe:boolean)=>f.upsert([{...raw('envelope',jid,fromMe),message:{secretEncryptedMessage:edit}}]);
+  f.store.tasks.recordEdit('b',chat,'target',true);
+  await send(foreign,true);await send(chat,false);
+  assert.equal(f.store.tasks.get('a',task.id,now)?.completedAt,now);
+  await send(chat,true);
+  assert.equal(db.prepare('SELECT 1 FROM owner_tasks WHERE id=?').get(task.id),undefined);
+  assert.throws(()=>f.store.tasks.create('a',source,'stale',null,now),{code:'task_source_changed'});
+  assert.deepEqual(f.store.message('a',m.id),m);
+  assert.deepEqual(f.incoming,[]);
+});
+
+test('protocol edit before original blocks task evidence through a later raw-only alias and restart',async t=>{
+  const dir=mkdtempSync('./synthetic-edits-'),path=join(dir,'test.sqlite');
+  t.after(()=>rmSync(dir,{recursive:true}));
+  await t.test('receive the edit before the alias is known',async child=>{
+    const f=await fixture(child,undefined,true,true,path);
+    await f.upsert([{...raw('envelope',lid),message:{protocolMessage:{type:protocol.MESSAGE_EDIT,
+      key:{remoteJid:lid,id:'early'},editedMessage:{conversation:'Changed'}}}}],'append');
+  });
+  const f=await fixture(t,undefined,true,true,path);
+  await f.upsert([raw('early')],'append');
+  const m=f.store.message('a',`wa:${chat}:early`);assert.ok(m);
+  const input=taskInput(m);
+  f.store.tasks.source('a',input,now);
+  f.store.saveWaAlias('a',lid,chat);
+  assert.equal(f.store.conversation('a',lid),undefined);
+  assert.throws(()=>f.store.tasks.source('a',input,now),{code:'task_source_changed'});
 });
 
 test('native edits update owner and contact text across PN and LID without inserting envelopes', async t => {

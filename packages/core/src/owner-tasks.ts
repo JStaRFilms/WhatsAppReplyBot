@@ -33,6 +33,9 @@ export class OwnerTaskStore {
     db.exec(`CREATE TABLE IF NOT EXISTS task_identity (
       account_id TEXT NOT NULL, conversation_id TEXT NOT NULL, generation INTEGER NOT NULL,
       PRIMARY KEY(account_id,conversation_id));
+      CREATE TABLE IF NOT EXISTS task_source_edits (
+        account_id TEXT NOT NULL, member_id TEXT NOT NULL, transport_id TEXT NOT NULL, direction TEXT NOT NULL,
+        PRIMARY KEY(account_id,member_id,transport_id,direction));
       CREATE TABLE IF NOT EXISTS owner_tasks (
         account_id TEXT NOT NULL, id TEXT NOT NULL, conversation_id TEXT NOT NULL, contact_id TEXT NOT NULL,
         member_id TEXT NOT NULL, message_id TEXT NOT NULL, transport_id TEXT NOT NULL,
@@ -54,6 +57,13 @@ export class OwnerTaskStore {
   // Covers explicit deletes, evidence invalidation and foreign-key cascades alike.
   erasureVersion(account:string):string {
     return String(this.db.prepare('SELECT version FROM task_erasures WHERE account_id=?').get(account)?.version ?? '');
+  }
+
+  recordEdit(account:string,chat:string,transport:string,fromMe:boolean):void {
+    if (!this.db.isTransaction) return this.store.transaction(()=>this.recordEdit(account,chat,transport,fromMe));
+    this.db.prepare('INSERT OR IGNORE INTO task_source_edits VALUES(?,?,?,?)')
+      .run(account,chat,transport,fromMe?'outbound':'inbound');
+    this.recheck(account,this.store.waCanonical(account,chat),transport);
   }
 
   private ownerProvenance(m:Message,members:string[]) {
@@ -84,7 +94,10 @@ export class OwnerTaskStore {
     const local=provenance==='accepted';
     if (whatsapp && (local ? !z.string().uuid().safeParse(m.id).success : m.id!==`wa:${memberId}:${m.transportId}`)) return;
     let timestamp:number|undefined=local ? undefined : m.occurredAt;
+    const edited=this.db.prepare(`SELECT 1 FROM task_source_edits WHERE account_id=? AND member_id=?
+      AND transport_id=? AND direction=?`);
     for (const member of group.mapped) {
+      if (edited.get(account,member,m.transportId,m.direction)) return;
       const payload=this.store.waMessage(account,member,m.transportId);
       if (payload===undefined) {
         if (whatsapp && !local && copies.some(copy=>copy.conversationId===member)) return;

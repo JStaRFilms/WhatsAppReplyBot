@@ -15,7 +15,7 @@ export type ProfileOperation = z.infer<typeof ProfileOperation>;
 export const PcDisplay = z.object({ requestId: z.string().min(1).max(96), state: z.enum(['requested', 'ready', 'unavailable', 'expired']) }).strict();
 export type PcDisplay = z.infer<typeof PcDisplay>;
 export const SessionDiscovery = z.object({ protocol: z.literal(2), scope: ProfileScope, label: z.string(), transition: ProfileOperation.nullable(),
-  capabilities: z.object({ pcQrDisplay: z.boolean().optional(), desktopBrowser: z.boolean().optional(), ownerInstructions: z.boolean().optional(), contactBookNames: z.boolean().optional(), historyPaging: z.boolean().optional(), privateMediaCache: z.boolean().optional(), conversationContinuity: z.boolean().optional(), writingGuidance: z.boolean().optional(), messageSearch: z.boolean().optional(), catchUp: z.literal(true).optional() }).strict().optional(),
+  capabilities: z.object({ pcQrDisplay: z.boolean().optional(), desktopBrowser: z.boolean().optional(), ownerInstructions: z.boolean().optional(), contactBookNames: z.boolean().optional(), historyPaging: z.boolean().optional(), privateMediaCache: z.boolean().optional(), conversationContinuity: z.boolean().optional(), writingGuidance: z.boolean().optional(), messageSearch: z.boolean().optional(), catchUp: z.literal(true).optional(), tasks: z.literal(true).optional() }).strict().optional(),
 }).strict();
 export type SessionDiscovery = z.infer<typeof SessionDiscovery>;
 export const ProfileList = z.object({ profiles: z.array(ProfileDescriptor) }).strict();
@@ -170,6 +170,49 @@ export const CatchUpDigest = z.object({
 }).strict().refine(validReviewWindow).refine(({start,end,asOf,items}) =>
   end <= asOf && items.every(({occurredAt}) => occurredAt >= start && occurredAt < end));
 export type CatchUpDigest = z.infer<typeof CatchUpDigest>;
+
+const taskReference = z.string().min(1).max(512);
+const taskSourceIds = {
+  conversationId: taskReference, memberId: taskReference, messageId: taskReference, contactId: taskReference,
+};
+export const TaskSourceInput = z.object({
+  ...taskSourceIds,
+  // SHA-256 of JSON.stringify([id, text, editedAt ?? null, occurredAt, direction, authorship]).
+  displayVersion: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+export type TaskSourceInput = z.infer<typeof TaskSourceInput>;
+export const TaskSource = TaskSourceInput.extend({ sourceVersion: taskReference });
+export type TaskSource = z.infer<typeof TaskSource>;
+
+const taskTime = epochMs.max(8_640_000_000_000_000);
+const taskFields = {
+  text: z.string().trim().min(1).pipe(plainText(500, 1500)),
+  dueAt: taskTime.max(Date.UTC(9999, 11, 31, 23, 59, 59, 999)).nullable(),
+};
+export const OwnerTask = z.object({
+  id: z.string().uuid(), ...taskSourceIds, ...taskFields,
+  completedAt: taskTime.nullable(), createdAt: taskTime, revision: Revision,
+}).strict();
+export type OwnerTask = z.infer<typeof OwnerTask>;
+export const TaskGroup = z.enum(['due', 'upcoming', 'undated', 'done']);
+export type TaskGroup = z.infer<typeof TaskGroup>;
+const taskCursor = z.string().min(1).max(2048);
+export const TaskListInput = z.object({ group: TaskGroup, cursor: taskCursor.optional() }).strict();
+export type TaskListInput = z.infer<typeof TaskListInput>;
+export const TaskPage = z.object({
+  group: TaskGroup, asOf: taskTime, items: z.array(OwnerTask).max(20), nextCursor: taskCursor.nullable(),
+}).strict();
+export type TaskPage = z.infer<typeof TaskPage>;
+
+const TaskTarget = ReleaseRequest.extend({ id: OwnerTask.shape.id });
+export const TaskMutation = z.discriminatedUnion('action', [
+  RequestId.extend({ action: z.literal('create'), source: TaskSource, ...taskFields }),
+  TaskTarget.extend({ action: z.literal('update'), ...taskFields }),
+  TaskTarget.extend({ action: z.enum(['complete', 'reopen', 'delete']) }),
+]);
+export type TaskMutation = z.infer<typeof TaskMutation>;
+export const TaskReceipt = z.object({ id: OwnerTask.shape.id, revision: Revision, deleted: z.boolean() }).strict();
+export type TaskReceipt = z.infer<typeof TaskReceipt>;
 
 export const MediaVariant = z.enum(['preview','image','video']);
 export type MediaVariant = z.infer<typeof MediaVariant>;

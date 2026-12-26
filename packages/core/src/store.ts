@@ -5,7 +5,7 @@ import { HistoryCursor, historyDigest, eventIdentity, partialMessage, automaticT
 import { z } from 'zod';
 import { Conversation, Message, Draft, Grant, Outbox, Proposal, DomainError, ImageUpload, AudioUpload, AudioTranscript, AsrSource, AsrProvenance, OutgoingReceipt, type NameSource } from './contracts.ts';
 
-import { AssistantTurn, OwnerInstructions, ContactNameSettings, ConversationSummary, type ConversationContinuity, type HistoryGroup, type HistoryPage } from './api.ts';
+import { ContactInsights, AssistantTurn, OwnerInstructions, ContactNameSettings, ConversationSummary, type ConversationContinuity, type HistoryGroup, type HistoryPage } from './api.ts';
 import { CONTEXT_IDLE_MS, CONTEXT_SEED_LIMIT, STYLE_EXAMPLE_LENGTH, STYLE_EXAMPLE_LIMIT, isStyleExample, requiredContextMessageIds } from './context.ts';
 
 const ContextSession = z.object({ startedAt:z.number().nullable(), lastHumanActivityAt:z.number().nullable(),
@@ -336,10 +336,61 @@ export class SqliteStore {
     read?.statements.set(sql, statement);
     return statement;
   }
-  historyGroup(accountId: string, conversationId: string, read?: HistoryRead): HistoryGroup {
-    if (read && read.accountId !== accountId) throw new DomainError('record_scope_conflict',403);
-    const saved = read?.groups.get(conversationId);
-    if (saved) return saved;
+  contactInsights(accountId:string,conversationId:string,asOf:number): ContactInsights {
+    const empty = () => ({total:0,byDirection:{inbound:0,outbound:0},
+      byAuthorship:{owner_written:0,assistant_written:0,owner_edited_assistant:0,contact_written:0,unknown:0}});
+    const result:ContactInsights={asOf,coverage:'partial',today:empty(),month:empty(),recorded:empty(),recent:[]};
+    // Never evaluate restrictions against a truncated alias set.
+    const aliasLimit=8;
+    const {canonical,memberIds,aliasCount}=this.historyMembership(accountId,conversationId,undefined,aliasLimit);
+    if (aliasCount===aliasLimit) return result;
+    const group={id:canonical,memberIds};
+    const members=JSON.stringify(memberIds);
+    const {dayStart,monthStart}=utcPeriods(asOf);
+    // Merge ordered index cursors without OFFSET or materializing message bodies. Charge
+    // physical rows, including duplicates and restricted sources, against the budget.
+    const budget=500;
+    const branch=`SELECT id,json_extract(payload,'$.occurredAt') AS occurred,
+      json_extract(payload,'$.transportId') AS transport FROM messages INDEXED BY message_paging
+      WHERE account_id=? AND conversation_id=? AND json_extract(payload,'$.occurredAt')<=?`;
+    const rows=this.db.prepare(memberIds.map(()=>branch).join(' UNION ALL ')+' ORDER BY occurred DESC,id DESC LIMIT ?')
+      .iterate(...memberIds.flatMap(id=>[accountId,id,asOf]),budget+1);
+    const copies=this.db.prepare(`SELECT payload FROM messages INDEXED BY message_transport_id
+      WHERE account_id=? AND conversation_id IN (SELECT value FROM json_each(?))
+      AND json_extract(payload,'$.transportId')=? ORDER BY rowid`);
+    // Receipt disambiguation includes mapped aliases even before they have a conversation.
+    const receiptAliases=this.db.prepare('SELECT alias FROM wa_aliases WHERE account_id=? AND canonical=? LIMIT ?')
+      .all(accountId,canonical,aliasLimit);
+    const canCheckReceipts=this.waCanonical(accountId,canonical)===canonical && receiptAliases.length<aliasLimit
+      && !this.db.prepare(`SELECT 1 FROM outbox INDEXED BY outbox_conversation WHERE account_id=?
+        AND conversation_id IN (SELECT value FROM json_each(?)) LIMIT 1 OFFSET 100`)
+        .get(accountId,JSON.stringify([canonical,...receiptAliases.map(row=>row.alias)]));
+    let scanned=0;
+    for (const row of rows) {
+      if (++scanned>budget) return ContactInsights.parse(result);
+      const candidates=copies.all(accountId,members,expectString(row.transport,'transport'))
+        .map(copy=>Message.parse(JSON.parse(Payload.parse(copy).payload)));
+      if (candidates[0]?.id!==row.id) continue;
+      const source=this.resolveHistorySource(accountId,group,candidates,asOf);
+      if (source?.state!=='available' || partialMessage(source.message)) continue;
+      const {occurredAt,direction,authorship,transportId}=source.message;
+      const periods=[result.recorded];
+      if (occurredAt>=monthStart) periods.push(result.month);
+      if (occurredAt>=dayStart) periods.push(result.today);
+      for (const counts of periods) {
+        counts.total++;
+        counts.byDirection[direction]++;
+        counts.byAuthorship[authorship]++;
+      }
+      if (result.recent.length<20) {
+        const observed=canCheckReceipts && direction==='outbound' ? this.outgoingReceipt(accountId,canonical,transportId) : undefined;
+        result.recent.push({occurredAt,direction,authorship,receipt:observed && observed.observedAt<=asOf ? observed.level : null});
+      }
+    }
+    result.coverage='recorded';
+    return ContactInsights.parse(result);
+  }
+  private historyMembership(accountId:string,conversationId:string,read?:HistoryRead,aliasLimit=-1) {
     const canonicalFor = (id:string) => read ? read.aliases.get(id) ?? id : this.waCanonical(accountId,id);
     const conversation = (id:string) => read ? read.conversations.get(id) : this.conversation(accountId,id);
     const mapped = canonicalFor(conversationId);
@@ -347,13 +398,22 @@ export class SqliteStore {
       && /^\d+@s\.whatsapp\.net$/.test(mapped) && canonicalFor(mapped) === mapped
       && conversation(mapped)?.kind === 'direct' ? mapped : conversationId;
     const existing = read?.groups.get(canonical);
-    if (existing) { read?.groups.set(conversationId,existing); return existing; }
+    if (existing) return {mapped,canonical,memberIds:existing.memberIds,existing};
     const aliases = /^\d+@s\.whatsapp\.net$/.test(canonical) && canonicalFor(canonical) === canonical
       && conversation(canonical)?.kind === 'direct'
       ? (read ? read.aliasesByCanonical.get(canonical) ?? []
-        : (this.db.prepare('SELECT alias FROM wa_aliases WHERE account_id=? AND canonical=? ORDER BY alias').all(accountId,canonical) as Record<string, unknown>[])
-          .map(row => expectString(row.alias, 'alias'))).filter(id => /^\d+@lid$/.test(id) && !!conversation(id)) : [];
-    const memberIds = [...new Set([canonical,...aliases])].sort();
+        : (this.db.prepare('SELECT alias FROM wa_aliases WHERE account_id=? AND canonical=? ORDER BY alias LIMIT ?').all(accountId,canonical,aliasLimit) as Record<string, unknown>[])
+          .map(row => expectString(row.alias, 'alias'))) : [];
+    const memberIds = [canonical,...aliases.filter(id => /^\d+@lid$/.test(id) && !!conversation(id))].sort();
+    return {mapped,canonical,memberIds,aliasCount:aliases.length};
+  }
+  historyGroup(accountId: string, conversationId: string, read?: HistoryRead): HistoryGroup {
+    if (read && read.accountId !== accountId) throw new DomainError('record_scope_conflict',403);
+    const saved = read?.groups.get(conversationId);
+    if (saved) return saved;
+    const {mapped,canonical,memberIds,existing}=this.historyMembership(accountId,conversationId,read);
+    if (existing) { read?.groups.set(conversationId,existing); return existing; }
+    const conversation = (id:string) => read ? read.conversations.get(id) : this.conversation(accountId,id);
     const readState = read ? read.states.get(canonical) : undefined;
     const versions = readState ?? (read
       ? {revision:Math.max(0,...memberIds.map(id=>read.versions.get(id) ?? 0)),sourceEpoch:0}
@@ -424,15 +484,18 @@ export class SqliteStore {
     if (!original || !group.memberIds.includes(original.conversationId)) return undefined;
     const candidates = group.memberIds.length === 1 && original.conversationId === group.id
       ? [original] : this.eventMessages(accountId,group.id,original.transportId,read);
+    return this.resolveHistorySource(accountId,group,candidates,now,read);
+  }
+  private resolveHistorySource(accountId:string,group:Pick<HistoryGroup,'id'|'memberIds'>,candidates:Message[],now:number,read?:HistoryRead): HistorySource | undefined {
     const first = candidates[0];
     if (!first) return undefined;
     const evidence = candidates.map(m => this.rawEvidence(this.waMessage(accountId,m.conversationId,m.transportId,read)));
     const allEvidence = group.memberIds.length === 1 && candidates.length === 1 && candidates[0]?.conversationId === group.memberIds[0]
-      ? evidence : group.memberIds.map(id => this.rawEvidence(this.waMessage(accountId,id,original.transportId,read)));
+      ? evidence : group.memberIds.map(id => this.rawEvidence(this.waMessage(accountId,id,first.transportId,read)));
     const expires = [...candidates.map(m => m.media?.expiresAt ?? null),...allEvidence.map(e => e.expiresAt)].filter((n): n is number => n !== null);
     const expiresAt = expires.length ? Math.min(...expires) : null;
     const identity = (m: Message, i: number) => {
-      const quote = m.quotedMessageId ? this.message(accountId,m.quotedMessageId) : undefined;
+      const quote = m.quotedMessageId ? this.read('messages',accountId,m.quotedMessageId,Message) : undefined;
       const ref = m.quotedMessageId ? /^wa:([^:]+):(.+)$/.exec(m.quotedMessageId) : null;
       const transport = quote && group.memberIds.includes(quote.conversationId) ? quote.transportId
         : ref && group.memberIds.includes(ref[1] ?? '') ? ref[2] : undefined;

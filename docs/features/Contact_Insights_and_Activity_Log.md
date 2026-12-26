@@ -1,83 +1,22 @@
-# Deferred contact insights and activity log
+# Contact insights and activity log
 
-## Status and goal
+## Recorded messages
 
-Owner proposed this after the current release extension was underway and suggested
-deferring it. This is a future discovery/design brief, not an implementation task
-or another release blocker. Current client37, review38 and release33 stay scoped
-to the approved extension. No instrumentation, private-data access or design agent
-is authorized by this note.
+`GET /v1/conversations/:id/insights` requires owner authentication and the active profile headers when profiles are enabled. A missing conversation in this account returns 404. The backend reads the current verified history group once. It does not mark messages viewed, fetch media, change permissions, call a model or write data. There is no new table, migration or client screen.
 
-Provide a contact details/insights page reached from that contact's avatar or the
-chat-header name. This is separate from WhatsApp account profiles. The owner wants
-message counts, who wrote them, human interventions and model spend, with useful
-per-contact activity history. Agree on data and definitions before designing UI.
+Use `ContactInsights` from `@replybot/core/api`. The response contains:
 
-## Source inventory, not a live-data audit
+- `asOf`: server time in Unix milliseconds. Today and month start at UTC midnight on the first applicable day, inclusive. All periods include occurrences through `asOf` and exclude future messages.
+- `today`, `month`, `recorded`: each has `total`, `byDirection` with `inbound` and `outbound`, and `byAuthorship` with `owner_written`, `assistant_written`, `owner_edited_assistant`, `contact_written` and `unknown`. Each breakdown sums to the total. Show stored authorship after edits. Approval alone does not make an assistant message owner-written.
+- `recent`: up to 20 eligible messages, newest occurrence first, with descending internal ID as the tie breaker. Each entry has only `occurredAt`, `direction`, `authorship` and `receipt`. An independently observed outbound receipt is `sent`, `delivered` or `read`. Null means inbound, missing, ambiguous or not checked. The backend checks receipts across all mapped aliases, including those without a conversation row. It skips receipt checks above 100 scoped outboxes or at eight or more mappings. Acceptance does not imply delivery, and receipt evidence does not settle uncertain sends.
+- `coverage`: `recorded` means the backend checked all stored rows through `asOf`, not that WhatsApp supplied every message. `partial` means **all counts are lower bounds** and recent activity may be incomplete. Never display partial zeros as proof of no activity. The read stops after the newest 500 physical rows plus one lookahead. At eight or more alias mappings it returns partial zeros and no activity rather than evaluate incomplete restrictions.
 
-The inspected contracts and provider parser at backend baseline b8b4f58 show:
+The store merges indexed message cursors and checks all copies of each transport ID across the group. Only the earliest physical copy counts. History source checks exclude deleted, view-once, expired and conflicting records, including raw-only restrictions. Partial messages do not count. Recorded sequence components count separately. Outboxes and reaction updates add no messages. Refresh rather than caching this response because edits, expiry and alias changes can alter results.
 
-| Requested information | Available source or gap |
-| --- | --- |
-| Recorded incoming/outgoing messages | Message account/chat/transport IDs, direction, occurredAt and live/backfill/replay/unknown source. Count only stored evidence, not all WhatsApp history. |
-| Human and AI authorship | Message authorship distinguishes owner_written, assistant_written, owner_edited_assistant, contact_written and unknown. Keep unknown separate. |
-| Draft/send activity | Draft trigger/revision/state/edited flag and Outbox origin/components/states exist. Current rows are not a complete immutable transition log. |
-| Sent/delivered/read | Optional outgoingReceipt is now in backend source. It is evidence separate from accepted/unknown accounting, not proof all historical receipts exist. |
-| Human interception | No proven canonical event/count. Owner sends, edited AI drafts, paused automation and cancelled components are different events and must not be conflated. |
-| Model usage/spend | OpenRouter's current Envelope parser retains choices, not usage/cost. No reliable per-contact paid-usage ledger was found in this source check. Historical spend must not be invented. |
+## Separate and deferred work
 
-Do not query actual databases, messages or billing to fill this brief. The owner
-also reported missing incoming messages, tracked separately in35. Coverage limits
-must be visible in future statistics even when outgoing replies are present.
+Use `GET /v1/conversations/:id/ai-usage/periods` for chat usage and `GET /v1/ai-usage/periods` for account usage and limits. See [AI usage](AI_Usage.md) for tracking dates and unknown costs.
 
-## Definitions to settle in discovery
+On mobile and desktop, select the chat name or avatar, then Insights. Reply rules remain the default. The sheet requests fresh counts on entry and refresh. Today, This month and Recorded filter the breakdowns and up to five recent records using server time. Partial periods with no verified records show an insufficient history notice instead of zeros. Chat AI usage stays in reply rules.
 
-- Count actual message records/components consistently. Do not count one accepted
-  outbox plus its own echo as two messages. Collapse only verified account-scoped
-  aliases/transport identities. Keep reactions, system events and sequence parts
-  explicit rather than silently mixing their units.
-- Decide whether By me includes owner-edited AI text, with a separate breakdown.
-  Unknown authorship is not automatically human or AI.
-- Define Intercepted with the owner. Possible distinct metrics are manual takeover
-  before an AI handoff, editing a suggestion and cancelling unsent AI work. One
-  takeover cancelling three components is not automatically three interventions.
-- Decide the date window, timezone, profile/contact identity and coverage wording.
-  Counts describe recorded history and may omit messages never ingested or old
-  history not supplied by WhatsApp. No lifetime/completeness claim.
-
-## Data that may need future collection
-
-Use a bounded backend-owned audit/usage design because Windows works while the
-phone/browser is closed. First map existing durable records, then propose only
-missing events and schema. Preserve profile isolation and retention/deletion rules.
-
-For costs, verify provider-returned request IDs, model, token/usage and cost fields
-before committing to a UI. Track generation and ASR separately, including calls
-whose result was discarded as stale or failed after billing. A cache hit is not a
-new paid call. Timeouts or absent usage mean unknown, not zero. Sum verified
-provider-reported amounts by scoped call/chat and label estimates separately.
-Do not substitute grant units, an outbox reservation or current catalog pricing
-for actual historic spend. Resolve currency/precision and any billing reconciliation
-limits during the audit. No paid or private benchmark is implied.
-
-Event metadata should refer to source/request/draft/outbox IDs, revisions, actor,
-reason and outcome as needed. Do not duplicate full message bodies, audio, prompts,
-owner instructions, contact-book snapshots, provider keys or tokens into logs.
-Resolve currently permitted display names at read time. Deleting aliases or media
-must not leave a second hidden content archive. Do not change permissions, send
-receipts, resolve unknown accounting or trigger AI by opening insights.
-
-## Handoff into design
-
-1. Audit source/API/provider documentation using synthetic fixtures and classify
-   each metric as available, derived, newly collectable or unavailable.
-2. Agree on interception, cost and coverage semantics with the owner. Author the
-   minimum event/schema/API and privacy/retention proposal before implementation.
-3. Then delegate a focused UI/UX design pass, using the selected Otherme visual
-   system and the agreed data. Design known, unknown, empty, offline and partial
-   coverage states, plus avatar/header entry and preserved permission access.
-4. Review the design with the owner before a separately scoped build.
-
-No design agent, new thread, image quota, dependency, live telemetry collection,
-real billing request or code change was launched for this deferred idea. See
-[Roadmap](../Roadmap.md) and [requirements](../Project_Requirements.md).
+A separate contact screen and broader activity log remain deferred. There is no historical intervention count. Draft edits, manual sends, pauses, cancelled components and handover resolutions describe different actions. Agree with the owner on what counts and on retention and deletion before collecting events. Do not infer transition times from current state or duplicate message bodies, media, prompts or credentials in logs.

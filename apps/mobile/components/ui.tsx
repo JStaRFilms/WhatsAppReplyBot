@@ -1,5 +1,5 @@
 import { Keyboard, KeyboardAvoidingView, Pressable, ScrollView, Text, TextInput, View, type ViewStyle } from 'react-native';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApp } from '../lib/app-state';
 import { fonts, type Palette } from '../lib/theme';
@@ -38,13 +38,13 @@ export function Page({ children, scroll = true, title, header, bottomInset = fal
     </KeyboardAvoidingView>
   </View>;
 }
-export function SecondaryHeader({title,onBack,disabled=false,colors}: {title:string;onBack:()=>void;disabled?:boolean;colors:Palette}) {
+export function SecondaryHeader({title,onBack,disabled=false,colors,titleRef}: {titleRef?:Ref<Text>;title:string;onBack:()=>void;disabled?:boolean;colors:Palette}) {
   return <View style={{flexDirection:'row',alignItems:'center',gap:12,minHeight:52}}>
     <Pressable accessibilityRole="button" disabled={disabled} onPress={onBack}
       style={{minHeight:48,minWidth:48,justifyContent:'center',opacity:disabled ? 0.45 : 1}}>
       <Text style={{color:colors.accent,fontFamily:fonts.semibold,fontSize:14}}>Back</Text>
     </Pressable>
-    <Text accessibilityRole="header" numberOfLines={1}
+    <Text ref={titleRef} {...(titleRef && process.env.EXPO_OS==='web' ? {tabIndex:-1} : {})} accessibilityRole="header" numberOfLines={titleRef ? undefined : 1}
       style={{flex:1,minWidth:0,color:colors.text,fontFamily:fonts.semibold,fontSize:18}}>{title}</Text>
   </View>;
 }
@@ -71,12 +71,14 @@ export function ErrorNotice() {
     <Text selectable style={{ fontFamily: fonts.regular, color: palette.danger, fontSize: 14 }}>{error}</Text>
   </Pressable>;
 }
-export function Button({ label, onPress, secondary = false, disabled = false, style, compact = false, colors }: {
+export function Button({ label, onPress, secondary = false, disabled = false, style, compact = false, colors, buttonRef, selected }: {
+  buttonRef?:Ref<View>; selected?:boolean;
   label: string; onPress: () => void; secondary?: boolean; disabled?: boolean; style?: ViewStyle; compact?:boolean; colors?:Palette;
 }) {
   const { palette:theme } = useApp();
   const palette = colors ?? theme;
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress}
+  return <Pressable ref={buttonRef} {...(selected===undefined ? {} : process.env.EXPO_OS==='web' ? {'aria-pressed':selected} : {accessibilityState:{selected}})}
+    accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress}
     style={[{ paddingHorizontal:compact ? 12 : 16,paddingVertical:compact ? 7 : 12,minHeight:compact ? 34 : 48,borderRadius:compact ? 8 : 24,
       borderWidth:compact && secondary ? 1 : 0,borderColor:palette.border,justifyContent:'center',
       backgroundColor:secondary ? palette.surface : palette.accent,opacity:disabled ? 0.45 : 1,alignItems:'center' }, style]}>

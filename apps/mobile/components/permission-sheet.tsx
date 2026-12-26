@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { Proposal, Conversation, type Mode } from '@replybot/core/contracts';
 import { useApp } from '../lib/app-state';
 import { fonts, type Palette } from '../lib/theme';
 import { Button, ErrorNotice, SecondaryHeader } from './ui';
 import { ConversationContinuityDetails } from './conversation-continuity';
+import { ContactInsightsDetails } from './contact-insights';
 import { AiUsage } from './ai-usage';
 import { ContactMemoryDetails, type MemoryChat } from './contact-memory';
 import { DateTimeField } from './date-time-field';
@@ -20,7 +21,21 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
   const [minutes,setMinutes]=useState<number | null>(null);const [dated,setDated]=useState(false);
   const [end,setEnd]=useState(()=>new Date(Date.now()+86400000));const [riskAccepted,setRiskAccepted]=useState(false);
   const [busy,setBusy]=useState(false);const lock=useRef(false);
-  const [detail,setDetail]=useState<'continuity'|'memory' | null>(null);
+  const [detail,setDetail]=useState<'continuity'|'memory'|'insights' | null>(null);
+  const heading=useRef<Text>(null);
+  const opener=useRef<View>(null);
+  const showInsights=visible && detail==='insights';
+  const restoreFocus=useRef(false);
+  useEffect(()=>{
+    const target=showInsights ? heading.current : visible && restoreFocus.current ? opener.current : null;
+    restoreFocus.current=showInsights;
+    if(!target)return;
+    const frame=requestAnimationFrame(()=>{
+      if(process.env.EXPO_OS==='web')target.focus();
+      else AccessibilityInfo.sendAccessibilityEvent(target,'focus');
+    });
+    return()=>cancelAnimationFrame(frame);
+  },[showInsights,visible]);
   useEffect(()=>{if(visible){setMode(conversation.mode ?? 'draft_only');setProposal(null);setRiskAccepted(false);}setDetail(null);},[visible,conversation.id,conversation.contactId]);
   useEffect(()=>{setRiskAccepted(false);},[limit,unlimited,minutes,dated,end]);
   const units=unlimited ? null : Number(limit);
@@ -47,10 +62,14 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
   return <Modal visible={visible} transparent animationType={desktop ? 'none' : 'slide'} onRequestClose={back}>
     <View style={{flex:1,justifyContent:desktop ? 'center' : 'flex-end',paddingHorizontal:desktop ? 20 : 0,backgroundColor:'#00000088'}}>
       <Pressable style={desktop ? {position:'absolute',top:0,right:0,bottom:0,left:0} : {flex:1}} accessibilityLabel="Close permissions" onPress={close}/>
-      <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:22,gap:16,paddingBottom:desktop ? 22 : 36}}
+      <ScrollView key={showInsights ? 'insights' : 'rules'} nestedScrollEnabled keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:22,gap:16,paddingBottom:desktop ? 22 : 36}}
         style={{flexGrow:desktop ? 0 : 1,maxHeight:'85%',width:'100%',maxWidth:desktop ? 540 : 680,alignSelf:'center',backgroundColor:desktop ? palette.surface : palette.background,
           borderRadius:desktop ? 14 : 0,borderTopLeftRadius:desktop ? 14 : 22,borderTopRightRadius:desktop ? 14 : 22,borderWidth:desktop ? 1 : 0,borderColor:palette.border}}>
-        {visible && detail==='memory' ? <>
+        {showInsights ? <>
+          <SecondaryHeader title="Contact insights" titleRef={heading} colors={palette} onBack={back}/>
+          <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>{conversation.name}</Text>
+          <ContactInsightsDetails focusHeading={()=>heading.current?.focus()} key={sessionKey} conversation={conversation} colors={palette} desktop={desktop}/>
+        </> : visible && detail==='memory' ? <>
           <SecondaryHeader title="Contact memory" colors={palette} onBack={back}/>
           <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>{conversation.name}</Text>
           {memory ? <ContactMemoryDetails key={conversation.contactId} conversationId={conversation.id} colors={palette} {...memory}/>
@@ -72,7 +91,8 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
             {conversation.control==='manual' ? ' · Paused' : ''}
           </Text>
         </View>}
-        {!proposal && (memory || continuityAvailable) && <View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>
+        {!proposal && <View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>
+          <Button label="Insights" buttonRef={opener} compact secondary style={{minHeight:44}} colors={palette} disabled={busy} onPress={()=>setDetail('insights')}/>
           {memory && <Button label="Contact memory" compact secondary colors={palette} disabled={busy} onPress={()=>setDetail('memory')}/>}
           {continuityAvailable && <Button label="Conversation continuity" compact secondary colors={palette} disabled={busy} onPress={()=>setDetail('continuity')}/>}
         </View>}

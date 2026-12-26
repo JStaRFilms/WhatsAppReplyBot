@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { proto, type WAMessage } from '@whiskeysockets/baileys';
 import { z } from 'zod';
-import { AudioTranscript, SqliteStore, Workflow, type Message } from '@replybot/core';
+import { AiSpendingError, AudioTranscript, SqliteStore, Workflow, type Message } from '@replybot/core';
 import { AudioService } from '../src/audio.ts';
 import { createApp } from '../src/server.ts';
 import { draftGenerator } from '../src/draft-model.ts';
@@ -42,6 +42,21 @@ function fixture() {
   const resume=()=>flow.quickControl(chat,'resume','resume-'+flow.conversation(chat).workflowVersion);
   return {store,flow,state,add,source,service,identity,resume};
 }
+test('a spending stop on an explicit retry keeps the original unknown outcome and requires fresh confirmation',async t=>{
+  const f=fixture(),note=f.add(),identity=f.identity(note),service=f.service();
+  t.after(()=>{service.close();f.store.close();});
+  const old=f.store.reserveAsr(identity,null,10000);
+  f.store.unknownAsr(identity.accountId,old);
+  const model={transcribe:async()=>{throw new AiSpendingError('ai_cost_unknown');}};
+  await assert.rejects(service.transcript(note,model,()=>{},old),AiSpendingError);
+  const pending=f.store.asrAttempt(identity,10000);
+  assert.equal(pending?.state,'unknown');
+  assert.notEqual(pending?.attemptId,old);
+  for(const retry of [undefined,old]){
+    await assert.rejects(service.transcript(note,model,()=>{},retry),{code:'audio_attempt_unavailable'});
+  }
+});
+
 test('owner confirmation consumes only the current unknown attempt, including concurrent and lost responses',async t=>{
   const f=fixture(),note=f.add(),identity=f.identity(note);
   const scope={profileId:identity.profileId,accountId:f.flow.accountId,revision:7};

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Draft, DomainError, aiAccess, CONTEXT_COMPACTION_THRESHOLD, inPermittedHours, requiredContextMessageIds, type AudioTranscript, type Action, type ModelContext, type Workflow } from '@replybot/core';
+import { Draft, AiSpendingError, DomainError, aiAccess, CONTEXT_COMPACTION_THRESHOLD, inPermittedHours, requiredContextMessageIds, type AudioTranscript, type Action, type ModelContext, type Workflow } from '@replybot/core';
 import { ConversationSummary, type DraftBudget } from '@replybot/core/api';
 import { demoReply } from './demo-model.ts';
 import type { VisualFrame } from './media.ts';
@@ -66,6 +66,8 @@ export function draftGenerator(flow:Workflow,remote?:RemoteModel,media?:{visuals
               || store.ownerInstructions(accountId).revision!==ownerInstructions.revision || (current.nameRevision ?? 0)!==nameRevision)throw new DomainError('stale_workflow');
           };
           guard();
+          // Avoid charging a draft attempt for an already blocked account. Dispatch checks again.
+          if(remote)store.assertAiSpending(accountId,now());
           if (!autoReply) flow.store.transaction(()=>{
             const at=now();
             const budget=draftBudget(flow,memberIds,at,accountBackgroundLimit);
@@ -88,7 +90,7 @@ export function draftGenerator(flow:Workflow,remote?:RemoteModel,media?:{visuals
           if(remote?.transcribe && audio)for(const message of audioTargets) {
             guard();
             try{transcripts.set(message.id,await audio.transcript(message,{transcribe:remote.transcribe,...(remote.asrProvenance ? {asrProvenance:remote.asrProvenance} : {})},guard));}
-            catch(error){guard();audioFailures.set(message.id,error instanceof DomainError ? error.code : 'transcription_unknown');}
+            catch(error){guard();if(error instanceof AiSpendingError)throw error;audioFailures.set(message.id,error instanceof DomainError ? error.code : 'transcription_unknown');}
           }
           guard();
           for(const message of context.messages)if(transcripts.has(message.id)){
@@ -101,7 +103,7 @@ export function draftGenerator(flow:Workflow,remote?:RemoteModel,media?:{visuals
               guard();
               let text:string|undefined;
               try { text=ConversationSummary.shape.text.parse(await remote.summarize(batch,conversationId)); }
-              catch { /* The complete prior context still gets a budget check below. */ }
+              catch(error) { if(error instanceof AiSpendingError)throw error; /* Otherwise try the full context. */ }
               guard();
               if (text !== undefined) {
                 store.saveContextSummary(accountId,groupId,now(),inputs.summary?.revision ?? null,text,batch.messages.map(m=>m.id));

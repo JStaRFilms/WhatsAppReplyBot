@@ -114,15 +114,52 @@ const disconnect = (socket: EventEmitter, code: number, tag?: string) => {
   socket.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: code }, data: { tag } } } });
 };
 
+test('wrong-owner pairing rejects before restart-required and ignores late socket events', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(), ev = new EventEmitter();
+  const lock = join(f.auth, 'owner-identity.json'), original = readFileSync(lock);
+  const creds: { me?: { id: string } } = {};
+  let sockets = 0, ended = 0, writes = 0;
+  Object.defineProperties(f.adapter, {
+    loadAuth: { value: async () => ({ state: { creds, keys: {} }, saveCreds: async () => { writes++; } }) },
+    makeSocket: { value: () => { sockets++; return { ev, end: () => { ended++; } }; } },
+  });
+  try {
+    await f.adapter.start();
+    const message = { type: 'notify', messages: [{ key: { remoteJid: '123@s.whatsapp.net', id: 'wrong', fromMe: false },
+      messageTimestamp: Math.floor(Date.now()/1000), message: { conversation: 'Synthetic only' } }] };
+    ev.emit('messages.upsert', message);
+    ev.emit('creds.update', {});
+    creds.me = { id: '999:1@s.whatsapp.net' };
+    ev.emit('creds.update', { me: creds.me });
+    disconnect(ev, DisconnectReason.restartRequired);
+    const rejected = f.adapter.snapshot();
+    assert.equal(rejected.state, 'error');
+    assert.match(rejected.error ?? '', /different number.*Use another number/);
+    assert.equal(rejected.qr, null);
+    creds.me = { id: '456:1@s.whatsapp.net' };
+    ev.emit('creds.update', { me: creds.me });
+    ev.emit('connection.update', { qr: 'late' });
+    ev.emit('connection.update', { connection: 'open' });
+    ev.emit('messages.upsert', message);
+    t.mock.timers.tick(60_000); await flush(); await f.adapter['events'];
+    assert.deepEqual(f.adapter.snapshot(), rejected);
+    assert.equal(sockets, 1); assert.equal(ended, 1); assert.equal(writes, 0);
+    assert.deepEqual(readFileSync(lock), original);
+    assert.deepEqual(f.store.conversations('a'), []);
+  } finally { await f.adapter.stop(); f.dispose(); }
+});
+
 test('restart-required waits for saved credentials; transient drops back off and stop cancels retries', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let now = 100_000, loads = 0;
   const f = fixture(true, () => now), sockets: EventEmitter[] = [];
+  const creds: { me?: { id: string } } = {};
   const { promise: saving, resolve: entered } = deferred();
   const { promise: save, resolve: finishSave } = deferred();
   Object.defineProperties(f.adapter, {
     loadAuth: { value: async () => { loads++; return {
-      state: { creds: { me: { id: '456@s.whatsapp.net' } }, keys: {} },
+      state: { creds, keys: {} },
       saveCreds: async () => { entered(); await save; },
     }; } },
     makeSocket: { value: () => { const ev = new EventEmitter(); sockets.push(ev); return { ev, end: async () => {} }; } },
@@ -130,7 +167,8 @@ test('restart-required waits for saved credentials; transient drops back off and
   try {
     await f.adapter.start();
     const first = sockets[0]; assert.ok(first);
-    first.emit('creds.update', {});
+    creds.me = { id: '456:1@s.whatsapp.net' };
+    first.emit('creds.update', { me: creds.me });
     disconnect(first, DisconnectReason.restartRequired);
     await saving;
     t.mock.timers.tick(1000); await flush(); assert.equal(loads, 1, 'new socket must not load stale credentials');
@@ -138,6 +176,7 @@ test('restart-required waits for saved credentials; transient drops back off and
     for (const delay of [2000, 4000, 8000, 16000, 30000, 30000]) {
       const socket = sockets.at(-1); assert.ok(socket);
       socket.emit('connection.update', { connection: 'open' });
+      f.adapter.requireReady();
       disconnect(socket, DisconnectReason.connectionLost);
       assert.equal(f.adapter.snapshot().state, 'disconnected');
       t.mock.timers.tick(delay - 1); await flush(); assert.equal(sockets.at(-1), socket);

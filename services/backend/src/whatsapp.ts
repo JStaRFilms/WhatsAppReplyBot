@@ -145,8 +145,24 @@ export class WhatsAppAdapter {
         return cached;
       };
     }
-    socket.ev.on('creds.update', () => {
+    const rejectIdentity = (message: string) => {
+      if (this.verifiedSocket === socket) {
+        this.connectionLife.abort(); this.clearPresence(); this.onConnectionLost?.();
+      }
+      this.stopped = true; this.generation++;
+      this.socket = undefined; this.verifiedSocket = undefined; this.preOpenEvents = [];
+      this.fail(message);
+      this.rejectedSocketClosed = Promise.resolve(socket.end(new Error('owner_identity_unverified')));
+      void this.rejectedSocketClosed.catch(() => {});
+    };
+    socket.ev.on('creds.update', update => {
       if (this.stopped || this.socket !== socket || generation !== this.generation) return;
+      // Pairing can trigger a restart-required close before open or the queued save.
+      const me = update.me ?? state.creds.me;
+      if (owner && me && jidNormalizedUser(me.id) !== owner) {
+        rejectIdentity('This WhatsApp login belongs to a different number. Scan with the original number, or choose Use another number for a separate profile.');
+        return;
+      }
       this.credentialsSaved = this.credentialsSaved.then(async () => {
         if (this.stopped || generation !== this.generation) return;
         if (owner && state.creds.me && jidNormalizedUser(state.creds.me.id) !== owner) return;
@@ -164,16 +180,6 @@ export class WhatsAppAdapter {
       }
       if (update.connection === 'open') {
         const me = state.creds.me?.id;
-        const rejectIdentity = (message: string) => {
-          if (this.verifiedSocket === socket) {
-            this.connectionLife.abort(); this.clearPresence(); this.onConnectionLost?.();
-          }
-          this.stopped = true; this.generation++;
-          this.socket = undefined; this.verifiedSocket = undefined; this.preOpenEvents = [];
-          this.fail(message);
-          this.rejectedSocketClosed = Promise.resolve(socket.end(new Error('owner_identity_unverified')));
-          void this.rejectedSocketClosed.catch(() => {});
-        };
         const owner = jidNormalizedUser(me);
         if (!directJid(owner)) { rejectIdentity('WhatsApp did not provide a valid owner identity.'); return; }
         const path = join(this.authDir, 'owner-identity.json');

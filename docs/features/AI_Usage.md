@@ -1,6 +1,6 @@
 # AI usage
 
-The backend records OpenRouter attempts for replies, conversation summaries and voice transcription. This is separate from draft limits and the transcript cache. No client or UI change is required. Tracking starts with the first call after upgrade. Existing drafts and transcripts contribute nothing.
+The backend records OpenRouter attempts for replies, conversation summaries and voice transcription. This is separate from draft limits and the transcript cache. Tracking starts with the first call after upgrade. Existing drafts and transcripts contribute nothing.
 
 ## Storage and counting
 
@@ -15,6 +15,12 @@ The adapter reads numeric `usage.cost` and integer `usage.prompt_tokens`, `compl
 `GET /v1/ai-usage` returns totals for the active account. `GET /v1/conversations/:id/ai-usage` restricts them to the chat's current same-account history group. Both use the normal bearer and profile checks. Neither accepts an account selector.
 
 The response contains `calls`, `knownCostUsd`, `unknownCostCalls` and `byPurpose`. Each purpose with calls has the same counts and cost plus `purpose` and `reportedTokens`, the sum of available total token counts. Sums are null when no values were reported. Show the unknown count alongside any partial spend.
+
+## Dashboard
+
+On mobile and desktop, choose **Show usage** in account settings or the chat permission sheet. The panel loads all three periods on demand. Select a period under **Calls by purpose** to change the breakdown. Dates follow the service's UTC clock. Switching profiles closes the results and clears edits.
+
+Only account settings can change limits. Enter USD amounts or choose **Disable warning** or **Disable stop**, then **Save limits**. Clearing a field does not disable a limit. Saving reloads usage. **Refresh usage** discards edits and checks whether pending costs have arrived. Neither action requests a draft or retries a blocked call.
 
 ## Monthly spending controls
 

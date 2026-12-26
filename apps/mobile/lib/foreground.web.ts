@@ -15,10 +15,14 @@ export function subscribeForegroundRecovery(refresh: () => void): () => void {
   };
 }
 
-export function useForeground() {
+export function useForeground(onBackground?:()=>void) {
   const [visible,setVisible]=useState(isForeground);
   useEffect(()=>{
-    const update=()=>setVisible(isForeground());
+    const update=()=>{
+      const active=isForeground();
+      if(!active)onBackground?.();
+      setVisible(active);
+    };
     document.addEventListener('visibilitychange',update);
     window.addEventListener('focus',update);window.addEventListener('blur',update);
     update();
@@ -26,6 +30,6 @@ export function useForeground() {
       document.removeEventListener('visibilitychange',update);
       window.removeEventListener('focus',update);window.removeEventListener('blur',update);
     };
-  },[]);
+  },[onBackground]);
   return visible;
 }

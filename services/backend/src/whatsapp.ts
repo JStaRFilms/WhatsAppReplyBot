@@ -605,9 +605,15 @@ export class WhatsAppAdapter {
     if (existing) {
       const sourceRef = this.flow.store.historySource(this.flow.accountId,chat,existing.id,this.clock());
       if (sourceRef?.state !== 'available') return false;
-      const original = decodeStoredMessage(this.flow.store.waMessage(this.flow.accountId,existing.conversationId,existing.transportId));
+      const stored = this.flow.store.waMessage(this.flow.accountId,existing.conversationId,existing.transportId);
+      const original = decodeStoredMessage(stored);
       if(isViewOnce(raw)){this.flow.restrictSource(chat,message.transportId,'view_once');return false;}
-      const expiry=inspectHistoryRaw(encodeMessage(raw)).expiresAt;
+      const {expiresAt:expiry,searchRestricted}=inspectHistoryRaw(encodeMessage(raw));
+      // A replay can add search restrictions without changing the displayed text.
+      if (searchRestricted && !existing.media) {
+        this.flow.store.saveWaMessage(this.flow.accountId,existing.conversationId,message.transportId,
+          JSON.stringify({...JSON.parse(stored ?? '{}'),historySearchRestricted:true}));
+      }
       if (expiry !== null && (sourceRef.expiresAt === null || expiry < sourceRef.expiresAt)) {
         this.flow.restrictSource(chat,message.transportId,'expiry',expiry);
         if (expiry <= this.clock()) return false;

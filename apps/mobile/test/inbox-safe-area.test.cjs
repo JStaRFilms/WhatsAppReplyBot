@@ -29,20 +29,32 @@ test('tab labels grow for large native fonts and measured browser text without d
   assert.equal(tree.props.screenOptions.tabBarStyle.paddingBottom,28);
 });
 
-function inboxFixture(snapshot,localDraftIds=[]){
+function inboxFixture(snapshot,localDraftIds=[],search=null){
   const h=hooks();h.react.useDeferredValue=value=>value;
   const component=load('components/chat-list.tsx',{'react':h.react,'react-native':{FlatList:'FlatList',ScrollView:'ScrollView',Pressable:'Pressable',Text:'Text',TextInput:'TextInput',View:'View'},
     'lucide-react-native':{Search:'Search'},'expo-router':{useFocusEffect(){},useRouter:()=>({push(){}})},
     '@replybot/core/contracts':{},'./ui':{Page:'Page',EmptyConnection:'EmptyConnection'},
+    '../lib/search-session':{useSearchSession:()=>search},
     './chat-row':{ChatRow:'ChatRow'},'../lib/app-state':{useApp:()=>({snapshot,palette,history:{load:async()=>{}}})},
     '../lib/local-drafts':{useLocalDraftIds:()=>localDraftIds},'../lib/theme':{fonts}});
-  const render=()=>h.render(()=>component.ChatList({active:true}));
+  const render=(review=false)=>h.render(()=>component.ChatList({active:true,review}));
   return{render};
 }
 const conversation=(id,name)=>({id,name,lastHumanActivityAt:0});
 const fixtureSnapshot={accountId:'a',conversations:[conversation('real','Real'),conversation('media','Media'),conversation('contact','Contact'),conversation('draft','Draft')],
   lastMessages:[{id:'m1',conversationId:'real',text:'hello',occurredAt:1,direction:'inbound',source:'live'},
     {id:'m2',conversationId:'media',text:'',media:{kind:'image'},occurredAt:2,direction:'inbound',source:'live'}],drafts:[],unreadCounts:{},latestTenIds:[]};
+
+test('Chats offers message search separately from the name filter, never in Review',()=>{
+  const calls=[],session={enabled:false,show:(...args)=>calls.push(args)};
+  const app=inboxFixture(fixtureSnapshot,[],session);
+  const action=tree=>nodes(tree).find(n=>n.props?.accessibilityLabel==='Search messages');
+  assert.equal(action(app.render()),undefined);session.enabled=true;
+  const tree=app.render();nodes(tree).find(n=>n.type==='TextInput').props.onChangeText('contact');
+  action(app.render()).props.onPress();assert.deepEqual(calls,[[null]]);
+  assert.equal(nodes(app.render()).find(n=>n.type==='TextInput').props.value,'contact');
+  assert.equal(action(app.render(true)),undefined);
+});
 
 test('empty inbox search shows only real history and explicit local drafts; search discovers contacts',()=>{
   const app=inboxFixture(fixtureSnapshot,['draft']);

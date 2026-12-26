@@ -4,6 +4,7 @@ import type { Message } from './contracts.ts';
 
 export interface RawHistoryEvidence {
   unverifiedRaw?: boolean;
+  searchRestricted?: boolean;
   deleted: boolean; viewOnce: boolean; expiresAt: number | null; mediaIdentity: string | null; conflict?:boolean;
 }
 export interface HistorySource {

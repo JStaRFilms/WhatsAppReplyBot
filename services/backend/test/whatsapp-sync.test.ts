@@ -67,6 +67,22 @@ async function fixture(t: TestContext, sendMessage?: Send, open = true, saved = 
   return {store,flow,adapter,incoming,sockets,upsert,wait,...first};
 }
 
+test('duplicate add-on expiry blocks search and reopening without replacing original evidence',async t=>{
+  const f=await fixture(t), original=raw('duplicate-expiry');
+  await f.upsert([original]);
+  const search=()=>f.store.searchMessages('a',{query:'duplicate-expiry'});
+  const hit=search().hits[0];assert.ok(hit);
+  const {conversationId,memberId,messageId,sourceEpoch,sourceVersion}=hit;
+  const before=f.store.waMessage('a',chat,'duplicate-expiry');assert.ok(before);
+  const version=f.flow.conversation(chat).workflowVersion;
+  await f.upsert([{...original,message:{...original.message,messageContextInfo:{messageAddOnDurationInSecs:10}}}]);
+  assert.deepEqual(search().hits,[]);
+  assert.throws(()=>f.store.openSearchSource('a',{conversationId,memberId,messageId,sourceEpoch,sourceVersion}),/search_source_changed/);
+  assert.equal(JSON.parse(f.store.waMessage('a',chat,'duplicate-expiry') ?? '{}').protobuf,JSON.parse(before).protobuf);
+  assert.equal(f.flow.conversation(chat).workflowVersion,version);
+  assert.equal(f.store.historyGroup('a',chat).sourceEpoch,sourceEpoch);
+});
+
 test('cancel drains pending QR work and late socket events cannot restore or cancel a replacement', async t => {
   const f = await fixture(t,undefined,false,false);
   const id = f.adapter.pairingId; assert.ok(id);

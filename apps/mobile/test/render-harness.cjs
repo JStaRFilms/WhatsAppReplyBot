@@ -10,6 +10,7 @@ function load(file,modules={},globals={}) {
   const exports={};
   vm.runInNewContext(outputText,{exports,Error,TextEncoder,process:{env:{EXPO_OS:'web'}},require:name=>{
     if(name==='react/jsx-runtime')return{jsx,jsxs:jsx,Fragment:'fragment'};
+    if(name.endsWith('/lib/search-session') && !(name in modules))return {useSearchSession:()=>null,SearchSession:'search-session'};
     assert.ok(name in modules,'Unexpected module '+name);return modules[name];
   },...globals});
   return exports;

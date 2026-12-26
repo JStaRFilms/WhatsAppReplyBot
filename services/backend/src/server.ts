@@ -1,11 +1,11 @@
 import { messagePreview, type PushSender } from './android-push.ts';
-import Fastify from 'fastify';
+import Fastify, { type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { Action, OwnerAction, AiSpendingError, DomainError, Workflow, WRITING_STYLE_EXTRACTION_PROMPT, TranscriptRetry, requiredContextMessageIds, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
-import { WritingGuidanceInput, ContactMemoryInput, MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContinuityResetInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
+import { MessageSearchInput, MessageSearchSource, WritingGuidanceInput, ContactMemoryInput, MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContinuityResetInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
 import { ProfileRegistry, bounded } from './profiles.ts';
 import { assistantTurn, attention } from './assistant.ts';
 import { draftBudget, draftGenerator, type RemoteModel } from './draft-model.ts';
@@ -227,6 +227,8 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     if (request.routeOptions.url === '/v1/contact-names/import' && error && typeof error === 'object'
       && 'code' in error && error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') return reply.code(413).send({error:'body_too_large'});
     const route = request.routeOptions.url;
+    if ((route==='/v1/message-search' || route==='/v1/message-search/open') && error && typeof error==='object' && 'statusCode' in error
+      && (error.statusCode===400 || error.statusCode===413 || error.statusCode===415)) return reply.code(422).send({error:'invalid_search_input'});
     if (route && authRoutes.has(route) && error && typeof error === 'object' && 'statusCode' in error
       && (error.statusCode === 400 || error.statusCode === 413 || error.statusCode === 415))
       return reply.code(error.statusCode).send({ error: 'invalid_request' });
@@ -297,6 +299,7 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     label: registry?.list().find(p => p.profileId === scope.profileId)?.label ?? 'Original account', transition: registry?.current() ?? null,
     ...(z.object({ capabilities: z.literal('1') }).safeParse(request.query).success ? { capabilities: { pcQrDisplay, desktopBrowser, ownerInstructions: true, contactBookNames: true,
       ...(z.object({historyMedia:z.literal('1')}).safeParse(request.query).success ? {historyPaging:true,privateMediaCache:true} : {}),
+      ...(z.object({messageSearch:z.literal('1')}).safeParse(request.query).success ? {messageSearch:true} : {}),
       ...(z.object({continuity:z.literal('1')}).safeParse(request.query).success ? {conversationContinuity:true} : {}),
       ...(z.object({writingGuidance:z.literal('1')}).safeParse(request.query).success ? {writingGuidance:true} : {}) } } : {}) }));
   app.get('/v1/profile-operations/:requestId', async request => {
@@ -434,6 +437,22 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     const {id}=Id.parse(request.params);flow.conversation(id);
     const messages=options.store.recentMessages(accountId,id,100,now());
     return{messages,watermark:options.store.historyWatermark(accountId,id,messages.map(m=>m.id))};
+  });
+  const checkSearchSession=(request:FastifyRequest)=>{
+    // A session admitted before body parsing may have expired or been revoked.
+    if (publicPeers.has(request) && !ownerSessions?.authenticate(request.headers.authorization)) throw ownerAuthRequired();
+  };
+  app.post('/v1/message-search',async request=>{
+    checkSearchSession(request);
+    const input=MessageSearchInput.safeParse(request.body);
+    if (!input.success) throw new DomainError('invalid_search_input',422);
+    return options.store.searchMessages(accountId,input.data,now());
+  });
+  app.post('/v1/message-search/open',async request=>{
+    checkSearchSession(request);
+    const source=MessageSearchSource.safeParse(request.body);
+    if (!source.success) throw new DomainError('invalid_search_input',422);
+    return options.store.openSearchSource(accountId,source.data,now());
   });
   app.get('/v1/conversations/:id/history-page',async request=>{
     const {id}=Id.parse(request.params);flow.conversation(id);

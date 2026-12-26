@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TextInput, View, type TextInputKeyPressEvent } from 'react-native';
 import { useLocalSearchParams, useFocusEffect, useRouter } from 'expo-router';
-import { ChevronDown, ChevronLeft, Image as ImageIcon, Mic, SlidersHorizontal, Smile, WandSparkles, X } from 'lucide-react-native';
+import { ChevronDown, ChevronLeft, Image as ImageIcon, Mic, Search, SlidersHorizontal, Smile, WandSparkles, X } from 'lucide-react-native';
 import { randomUUID } from '../../lib/uuid';
 import { Draft, type Message, type Outbox, type OutgoingReceipt, type TranscriptRetry, OwnerAction } from '@replybot/core/contracts';
 import { Image } from 'expo-image';
@@ -18,6 +18,7 @@ import { DesktopDraftDock } from '../../components/desktop-draft-dock';
 import { DesktopReactions, type ReactionAnchor } from '../../components/desktop-reactions';
 import { PauseControls } from '../../components/pause-controls';
 import { PermissionSheet } from '../../components/permission-sheet';
+import { useSearchSession } from '../../lib/search-session';
 import { useApp } from '../../lib/app-state';
 import { ApiError, ReadError, sameScope } from '../../lib/api';
 import { intentVisible, type PendingIntent } from '../../lib/pending-intents';
@@ -102,7 +103,7 @@ function outboxParts(box: Outbox, messages: readonly Message[], simulated?: bool
 }
 
 export default function ConversationScreen() {
-  const { id, draftId, from } = useLocalSearchParams<{ id: string; draftId?: string; from?: string }>();
+  const { id, draftId, from, nav } = useLocalSearchParams<{ id: string; draftId?: string; from?: string; nav?: string }>();
   const router = useRouter();
   const foreground = useForeground();
   const localDraftIds=useLocalDraftIds();
@@ -120,7 +121,13 @@ export default function ConversationScreen() {
   const turns = useRef(new Map<string, number>());
   const draftOffsets = useRef(new Map<string, number>());
   const knownMedia=useRef(new Map<string,Message>());
-  const cached = useSyncExternalStore(history.subscribe,() => history.get(id),() => undefined);
+  const search=useSearchSession(),searchButton=useRef<View>(null);
+  // A popped screen may still be mounted while the origin is already active.
+  const activeRoute=search?.selected===id && search.nav===nav;
+  const covered=search && (search.covered || !activeRoute);
+  const target=activeRoute && search.target?.source.conversationId===id ? search.target : undefined;
+  const stored = useSyncExternalStore(history.subscribe,() => history.get(id),() => undefined);
+  const cached = target?.window ?? stored;
   const scopedOutboxes = [...(snapshot?.outbox ?? [])];
   for (const row of pending) if (row.outbox) {
     const index=scopedOutboxes.findIndex(box => box.accountId === row.scope.accountId && box.conversationId === row.conversationId && box.requestId === row.requestId);
@@ -219,7 +226,7 @@ export default function ConversationScreen() {
   const viewedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const viewedProbe = useRef<(() => void) | undefined>(undefined);
   const cancelViewed = useCallback(() => { clearTimeout(viewedTimer.current);viewedProbe.current?.();viewedProbe.current=undefined; }, []);
-  const scrolling = useConversationScroll(history, id, !!cached, cancelViewed, cached, client);
+  const scrolling = useConversationScroll(history, id, !!cached, cancelViewed, cached, client,target?.source.messageId);
   const { scroll, position, positioned } = scrolling;
   const dialogs=useRef({id,client,reaction:false,permissions:false,pause:false,revision:0});
   if(dialogs.current.id!==id || dialogs.current.client!==client)dialogs.current={id,client,reaction:false,permissions:false,pause:false,revision:0};
@@ -279,13 +286,13 @@ export default function ConversationScreen() {
   }, [snapshot, focused, foreground, status, paging]);
   useEffect(() => {
     retryHistory.current=false;
-    if (!id || status !== 'online' || paging || loadedVersion.current===version && history.get(id) && !history.get(id)?.stale) return;
+    if (covered || !id || status !== 'online' || paging || loadedVersion.current===version && history.get(id) && !history.get(id)?.stale) return;
     let active = true;
     const previous = pendingHistory.current;
     void (async () => {
       // A new version must not adopt the response from an older in-flight fetch.
       if (previous?.history === history && previous.version !== version) await previous.request.catch(() => {});
-      if (!active) return;
+      if (!active || search?.current()===false) return;
       const openingDraft=!isDesktopWeb && selectedDraft && selectedNavigation.current!==selectedDraft.id;
       if(openingDraft){selectedNavigation.current=selectedDraft.id;pendingLocation.current={source:selectedDraft.triggerMessageId,draftId:selectedDraft.id};finishLocation(selectedDraft.triggerMessageId);}
       const currentPage=history.get(id);
@@ -304,9 +311,9 @@ export default function ConversationScreen() {
       setHistoryError(e instanceof Error ? e.message : 'Could not load messages.');
     });
     return () => { active = false; };
-  }, [id, history, version, status, paging, historyAttempt]);
+  }, [id, history, version, status, paging, historyAttempt,covered]);
   useEffect(()=>{
-    if(!draftReady||status!=='online'||!id||readOnly)return;
+    if(covered || !draftReady || status!=='online' || !id || readOnly)return;
     const hasText=occupied;
     if(composerState.current?.id===id&&composerState.current.hasText===hasText)return;
     let active=true;let retry:ReturnType<typeof setTimeout> | undefined;
@@ -317,7 +324,24 @@ export default function ConversationScreen() {
       if(active){composerState.current=null;setPauseState('failed');reportError(e instanceof Error?e.message:'AI pause was not acknowledged.');retry=setTimeout(()=>setComposerRetry(n=>n+1),2000);}
     });
     return()=>{active=false;clearTimeout(retry);};
-  },[id,occupied,draftReady,status,composer,composerRetry,readOnly]);
+  },[id,occupied,draftReady,status,composer,composerRetry,readOnly,covered]);
+  useLayoutEffect(()=>{
+    if(!target)return;
+    pendingLocation.current=null;pendingHistory.current=null;jumpRequests.current.clear();
+    pagingRead.current++;pageBusy.current=false;setPaging(false);cancelViewed();
+  },[target,cancelViewed]);
+  useEffect(()=>{
+    if(!target || !search || !focused || !foreground || !scrolling.settled || !scrolling.sourceVisible(target.source.messageId))return;
+    const current=()=>search.current() && focusedRef.current && isForeground() && currentScreen() && scrolling.isVisibilityCurrent();
+    if(!current())return;
+    // Confirm against a second physical read, not the requested scroll offset.
+    return scrolling.verifyVisibility(()=>{
+      if(!current() || !search.confirm(target))return;
+      selectedNavigation.current=draftId ?? null;
+      loadedVersion.current=version;setReadyVersion(version);setHistoryError(null);
+      autoNewer.current='search';
+    },current);
+  },[target,focused,foreground,scrolling.settled,scrolling.visibilityRevision,version]);
   const seenMessage = useRef<string | null>(null);
   useEffect(() => {
     cancelViewed();
@@ -325,10 +349,10 @@ export default function ConversationScreen() {
     const ids=messages.filter(message=>visible.has(message.id) && message.direction==='inbound'
       && !cached?.unavailableSourceIds?.includes(message.id)).map(message=>message.id).slice(0,100);
     const key=JSON.stringify([historyVersion,ids]),dialogRevision=dialogScope.revision;
-    if (!ids.length || !discovery?.capabilities?.historyPaging || !focused || !foreground || !positioned || !scrolling.settled || historyError || cached?.stale || paging || viewer || dialogScope.reaction || dialogScope.permissions || dialogScope.pause
+    if (covered || !ids.length || !discovery?.capabilities?.historyPaging || !focused || !foreground || !positioned || !scrolling.settled || historyError || cached?.stale || paging || viewer || dialogScope.reaction || dialogScope.permissions || dialogScope.pause
       || readyVersion !== version || status !== 'online' || seenMessage.current === key) return;
     let active=true;
-    const current=()=>active && dialogs.current===dialogScope && dialogScope.revision===dialogRevision && !dialogScope.reaction && !dialogScope.permissions && !dialogScope.pause && !viewerOpen.current
+    const current=()=>active && search?.current()!==false && dialogs.current===dialogScope && dialogScope.revision===dialogRevision && !dialogScope.reaction && !dialogScope.permissions && !dialogScope.pause && !viewerOpen.current
       && focusedRef.current && isForeground() && !position.dragging && position.target===null && scrolling.isVisibilityCurrent?.()!==false
       && currentScreen() && history.get(id)===cached;
     viewedTimer.current = setTimeout(() => {
@@ -340,7 +364,7 @@ export default function ConversationScreen() {
       },current);
     }, 600);
     return ()=>{active=false;cancelViewed();};
-  }, [id, cached, historyVersion, version, readyVersion, focused, foreground, positioned, scrolling.visibilityRevision, scrolling.settled, historyError, paging, viewer, dialogScope, dialogChange, status, viewedMessages, position, cancelViewed]);
+  }, [covered,id, cached, historyVersion, version, readyVersion, focused, foreground, positioned, scrolling.visibilityRevision, scrolling.settled, historyError, paging, viewer, dialogScope, dialogChange, status, viewedMessages, position, cancelViewed]);
   useEffect(()=>{
     if(!draftUnconfirmed || draftFeedback?.draft || !c || draftUnknownScope.current?.id!==id || draftUnknownScope.current.client!==client)return;
     const available=snapshot?.drafts.filter(draft=>draft.accountId===snapshot.accountId && draft.conversationId===id
@@ -369,7 +393,7 @@ export default function ConversationScreen() {
       }
     }
   }},[cached,viewer,mediaCache,clock]);
-  useEffect(()=>{if(focused && foreground)void mediaCache?.revalidate();},[mediaCache,historyVersion,focused,foreground]);
+  useEffect(()=>{if(!covered && focused && foreground)void mediaCache?.revalidate();},[mediaCache,historyVersion,focused,foreground,covered]);
   const requestDraft = async () => {
     if (!id || readOnly || draftRequest.current || status !== 'online') return;
     const requestId=randomUUID(); draftRequest.current=requestId;
@@ -414,7 +438,7 @@ export default function ConversationScreen() {
     if (key.key!=='Enter' || 'shiftKey' in key && key.shiftKey || 'isComposing' in key && key.isComposing || 'keyCode' in key && key.keyCode===229) return;
     if ('altKey' in key && key.altKey || 'ctrlKey' in key && key.ctrlKey || 'metaKey' in key && key.metaKey) return;
     event.preventDefault();
-    if (!('repeat' in key && key.repeat) && focusedRef.current && !viewerOpen.current && !picking && !audioBusy) void sendComposed();
+    if (!covered && search?.current()!==false && !('repeat' in key && key.repeat) && focusedRef.current && !viewerOpen.current && !picking && !audioBusy) void sendComposed();
   };
   const restoreIntent=(row:PendingIntent)=>{
     void intents.restore(row.requestId,value=>{
@@ -505,6 +529,7 @@ export default function ConversationScreen() {
     : feedbackDraft.action.kind==='handover' || feedbackDraft.state==='needs_owner' ? 'Needs your input. '+feedbackDraft.action.reason
     : feedbackDraft.state==='pending' ? 'Draft ready' : 'Draft '+feedbackDraft.state : draftFeedback?.text;
   const pageHistory=async(direction:'older'|'newer'|'latest'|'refresh')=>{
+    if(covered || search?.current()===false)return;
     if(pageBusy.current && direction!=='latest')return;const request=++pagingRead.current;
     cancelViewed();
     if(direction==='latest'){
@@ -519,10 +544,10 @@ export default function ConversationScreen() {
     finally {if(currentScreen() && request===pagingRead.current){pageBusy.current=false;setPaging(false);}}
   };
   useEffect(()=>{
-    if(!focused || !foreground || viewer || status!=='online' || historyError || paging || pageBusy.current || !cached?.hasNewer
+    if(covered || !focused || !foreground || viewer || status!=='online' || historyError || paging || pageBusy.current || !cached?.hasNewer
       || !scrolling.settled || !scrolling.atBottom || pendingLocation.current || position.editor!==null)return;
     const edge=JSON.stringify([id,cached.sourceEpoch,cached.revision,cached.afterCursor]);
-    if(!cached.afterCursor || autoNewer.current===edge)return;
+    if(!cached.afterCursor || autoNewer.current==='search' || autoNewer.current===edge)return;
     autoNewer.current=edge;void pageHistory('newer');
   },[id,cached,focused,foreground,viewer,status,historyError,paging,scrolling.settled,scrolling.atBottom]);
   useEffect(()=>{for(const row of pending)if(jumpRequests.current.has(row.requestId) && row.phase==='accepted'){
@@ -555,7 +580,7 @@ export default function ConversationScreen() {
   const displayedDraftIds=new Set(isDesktopWeb ? [] : displayedDrafts.map(draft=>draft.id));
   const turnIds=[...messages.map(message=>message.id),...[...turnDrafts].filter(([source,draft])=>displayedDraftIds.has(draft.id) && !messages.some(message=>message.id===source)).map(([source])=>source)];
   function finishLocation(source:string,measured=false){
-    const target=pendingLocation.current;if(!currentScreen() || target?.source!==source || scrolling.hasCurrentGeometry?.()===false)return;
+    const target=pendingLocation.current;if(covered || !currentScreen() || target?.source!==source || scrolling.hasCurrentGeometry?.()===false)return;
     if(target.bodyLocated && scrolling.position.editor!==null){pendingLocation.current=null;return;}
     const actual=history.get(id)?.messages.some(message=>message.id===source);
     if(target.bodyLocated && (!actual || !target.contextArrived))return;
@@ -607,7 +632,7 @@ export default function ConversationScreen() {
   const [confirmation,setConfirmation]=useState<string|null>(null);
   const [retryStatus,setRetryStatus]=useState<Record<string,string>>({});
   const retryLock=useRef(false);
-  const checkRetries=canDraft && !!snapshot?.modelConsent && focused && foreground && !viewer && !draftDisabled
+  const checkRetries=!covered && canDraft && !!snapshot?.modelConsent && focused && foreground && !viewer && !draftDisabled
     && !cached?.stale && !historyError && messages.some(m=>m.direction==='inbound' && m.media?.kind==='audio');
   useEffect(()=>{
     setRetries([]);setConfirmation(null);setRetryStatus({});
@@ -672,6 +697,10 @@ export default function ConversationScreen() {
       </View>
     </Pressable>
     <View style={{flexDirection:'row',alignItems:'center',gap:4,flexShrink:0}}>
+      {c && search?.enabled && <Pressable ref={searchButton} accessibilityRole="button" accessibilityLabel="Search this chat"
+        onPress={()=>search.show(searchButton.current,group?.id ?? id)} style={{width:40,height:40,alignItems:'center',justifyContent:'center'}}>
+        <Search size={20} color={palette.text}/>
+      </Pressable>}
       {!isDesktopWeb && canDraft && <Pressable accessibilityRole="button" accessibilityLabel="Draft reply"
         accessibilityState={{busy:drafting,disabled:draftDisabled || mobileAllUsed}} disabled={draftDisabled || mobileAllUsed}
         onPress={updateDraft.run} style={{width:40,height:40,alignItems:'center',justifyContent:'center',opacity:draftDisabled || mobileAllUsed ? 0.5 : 1}}>
@@ -722,7 +751,7 @@ export default function ConversationScreen() {
       <ScrollView key={'history:'+id} ref={scroll} contentInsetAdjustmentBehavior="never" keyboardDismissMode="none" keyboardShouldPersistTaps="always"
         accessibilityLabel="Conversation history" scrollEnabled style={{ flex: 1 }}
         onLayout={scrolling.onLayout} onContentSizeChange={scrolling.onContentSizeChange}
-        onScrollBeginDrag={()=>{pendingLocation.current=null;scrolling.onScrollBeginDrag();}} onScrollEndDrag={scrolling.onScrollEndDrag}
+        onScrollBeginDrag={()=>{pendingLocation.current=null;if(autoNewer.current==='search')autoNewer.current=null;scrolling.onScrollBeginDrag();}} onScrollEndDrag={scrolling.onScrollEndDrag}
         onMomentumScrollBegin={()=>{pendingLocation.current=null;scrolling.onMomentumScrollBegin();}} onMomentumScrollEnd={scrolling.onMomentumScrollEnd}
         scrollEventThrottle={16} onScroll={scrolling.onScroll}>
         <View ref={scrolling.content} collapsable={false} testID="history-content" style={{width:'100%',maxWidth:isDesktopWeb ? undefined : 784,
@@ -755,7 +784,7 @@ export default function ConversationScreen() {
               const {y,height}=event.nativeEvent.layout;scrolling.refreshRows?.();
               // The card follows this measured sibling with no intervening margin. Keep its editor mounted when the source first arrives.
               if(draft)draftOffsets.current.set(draft.id,y+height);finishLocation(source);
-            }}>{m ? cached?.unavailableSourceIds?.includes(source) ? <Text style={{color:palette.muted,padding:8}}>Original source unavailable. Its verified copies conflict.</Text> : <MessageBubble wide={isDesktopWeb} colors={palette} onReact={isDesktopWeb ? openDesktopReaction : undefined} message={projectReaction(m,projected)} active={focused && foreground && !viewer} visible={scrolling.visibleIds?.includes(m.id) ?? false}
+            }}>{m ? cached?.unavailableSourceIds?.includes(source) ? <Text style={{color:palette.muted,padding:8}}>Original source unavailable. Its verified copies conflict.</Text> : <MessageBubble wide={isDesktopWeb} colors={palette} onReact={isDesktopWeb ? openDesktopReaction : undefined} message={projectReaction(m,projected)} active={focused && foreground && !viewer && !covered} visible={scrolling.visibleIds?.includes(m.id) ?? false}
               retainPreview={scrolling.previewIds?.includes(m.id) ?? false} onOpenMedia={openViewer} quoted={messages.find(q=>q.id===m.quotedMessageId)} onSelect={selectMessage} onQuote={quoteMessage} onEdit={readOnly ? undefined : openEditMessage} onDelete={readOnly ? undefined : openDeleteMessage} onQuoteSource={source=>{void locateSource(source);}}/>
               : <View style={{padding:8,gap:4}}><Text style={{color:palette.muted,fontSize:12}}>Original message not loaded.</Text><Button label="View original source" secondary disabled={paging || status!=='online'} onPress={()=>{void locateSource(source,draft?.id);}}/></View>}</View>
             {retry && <View style={{padding:8,gap:6}}>

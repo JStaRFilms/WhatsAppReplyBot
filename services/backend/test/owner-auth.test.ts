@@ -113,6 +113,22 @@ test('public sessions are separate, expire and support both logout operations', 
   assert.equal((await logout(false, phoneToken)).statusCode, 401);
 });
 
+test('search rechecks the owner session after parsing each request',async t=>{
+  let at=Date.now();
+  const app=setup({publicOwner:config,now:()=>at});
+  t.after(()=>app.close());
+  app.addHook('preValidation',async request=>{
+    if(request.url.startsWith('/v1/message-search'))at+=12*60*60_000;
+  });
+  for(const url of ['/v1/message-search','/v1/message-search/open']){
+    const session=await login(app,proxy);
+    assert.equal(session.statusCode,200);
+    const payload=url.endsWith('/open')?{conversationId:'c',memberId:'c',messageId:'m',sourceEpoch:0,sourceVersion:'v'}:{query:'private'};
+    const response=await app.inject({method:'POST',url,headers:{...proxy,...auth(session.json().token)},payload});
+    assert.equal(response.statusCode,401);
+  }
+});
+
 test('failed logins are capped by normalized IP and globally, with no scrypt queue', async t => {
   let at = Date.now();
   const app = setup({ publicOwner: config, now: () => at });

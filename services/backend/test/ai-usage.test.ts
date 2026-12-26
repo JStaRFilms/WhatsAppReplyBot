@@ -100,6 +100,8 @@ test('a pending summary blocks a competing connection across UTC rollover withou
   await assert.rejects(competitor.summarize(input),/ai_cost_unknown/);
   t.mock.timers.setTime(midnight);
   await assert.rejects(competitor.summarize(input),/ai_cost_unknown/);
+  t.mock.timers.setTime(midnight+60_000);
+  await assert.rejects(competitor.summarize(input),/ai_cost_unknown/);
   assert.equal(calls,0);
   const periods=()=>other.aiUsagePeriods('a',Date.now());
   assert.equal(periods().month.calls,0);
@@ -122,15 +124,17 @@ test('a pending summary blocks a competing connection across UTC rollover withou
 test('abandoned calls expire after timeout plus grace without clearing monthly unknown costs',t=>{
   const midnight=Date.UTC(2028,0,1);
   t.mock.timers.enable({apis:['Date'],now:midnight-1});
-  const store=new SqliteStore();t.after(()=>store.close());
+  let elapsed=0;
+  const store=new SqliteStore(':memory:',()=>elapsed);t.after(()=>store.close());
   const begin=()=>store.beginAiCall('a','chat','summary','test');
   begin();
   store.saveAiLimits('a','on',{warningUsd:null,stopUsd:1},{warningUsd:null,stopUsd:null});
-  t.mock.timers.tick(34_999);
+  t.mock.timers.setTime(midnight);
+  elapsed=34_999;
   assert.throws(begin,/ai_cost_unknown/);
-  t.mock.timers.tick(1);
+  elapsed++;
   begin();
-  t.mock.timers.tick(35_000);
+  elapsed+=35_000;
   assert.throws(begin,/ai_cost_unknown/);
   assert.equal(store.aiUsage('a').unknownCostCalls,2);
 });

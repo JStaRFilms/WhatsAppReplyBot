@@ -84,7 +84,7 @@ function utcPeriods(at:number) {
 
 export class SqliteStore {
   private readonly db: DatabaseSync;
-  constructor(path = ':memory:') {
+  constructor(path = ':memory:', private readonly monotonicMs = () => Number(process.hrtime.bigint()/1_000_000n)) {
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS conversations (
@@ -137,6 +137,9 @@ export class SqliteStore {
         this.db.exec('ALTER TABLE ai_usage ADD COLUMN active_until INTEGER');
       }
       this.db.exec('CREATE INDEX IF NOT EXISTS ai_usage_active ON ai_usage(account_id,active_until) WHERE active_until IS NOT NULL');
+      // A previous boot can leave deadlines beyond the current clock's maximum lease.
+      const now=this.monotonicMs();
+      this.db.prepare('UPDATE ai_usage SET active_until=NULL WHERE active_until<=? OR active_until>?').run(now,now+AI_CALL_LEASE_MS);
     });
     const columns = new Set(this.db.prepare('PRAGMA table_info(account_settings)').all().map(row => row.name));
     for (const [column, declaration] of Object.entries({
@@ -1105,7 +1108,7 @@ export class SqliteStore {
       const at=Date.now();
       this.assertAiSpending(accountId,at);
       this.db.prepare(`INSERT INTO ai_usage(account_id,call_id,conversation_id,started_at,purpose,model,active_until)
-        VALUES(?,?,?,?,?,?,?)`).run(accountId,callId,conversationId,at,purpose,model,at+AI_CALL_LEASE_MS);
+        VALUES(?,?,?,?,?,?,?)`).run(accountId,callId,conversationId,at,purpose,model,this.monotonicMs()+AI_CALL_LEASE_MS);
     });
     // Keep an unknown-cost row even if the request times out or the process stops.
     return (usage?:{promptTokens:number|null;completionTokens:number|null;totalTokens:number|null;costUsd:number|null})=>{
@@ -1141,14 +1144,14 @@ export class SqliteStore {
     });
   }
 
-  private aiLimitStatus(accountId:string,at:number,limits:z.infer<typeof AiLimits>,month:{knownCostUsd:number|null;unknownCostCalls:number}) {
+  private aiLimitStatus(accountId:string,limits:z.infer<typeof AiLimits>,month:{knownCostUsd:number|null;unknownCostCalls:number}) {
     const {warningUsd,stopUsd}=limits;
     const spent=month.knownCostUsd ?? 0;
     // Decimal costs can sum one floating-point step below the threshold.
     const reached=(limit:number|null)=>limit!==null && limit-spent<=Number.EPSILON*spent;
     const blockedReason=reached(stopUsd) ? 'ai_monthly_limit' :
       stopUsd!==null && (month.unknownCostCalls>0 || this.db.prepare(
-        'SELECT 1 FROM ai_usage WHERE account_id=? AND active_until>? LIMIT 1').get(accountId,at)) ? 'ai_cost_unknown' : null;
+        'SELECT 1 FROM ai_usage WHERE account_id=? AND active_until>? LIMIT 1').get(accountId,this.monotonicMs())) ? 'ai_cost_unknown' : null;
     return {...limits,warningReached:reached(warningUsd),blockedReason} as const;
   }
 
@@ -1157,7 +1160,7 @@ export class SqliteStore {
     if(limits.stopUsd===null)return;
     const {monthStart,monthEnd}=utcPeriods(at);
     const month=this.aiUsage(accountId,undefined,monthStart,monthEnd);
-    const {blockedReason}=this.aiLimitStatus(accountId,at,limits,month);
+    const {blockedReason}=this.aiLimitStatus(accountId,limits,month);
     if(blockedReason)throw new AiSpendingError(blockedReason);
   }
 
@@ -1166,7 +1169,7 @@ export class SqliteStore {
     const today=this.aiUsage(accountId,memberIds,periods.dayStart,periods.dayEnd);
     const month=this.aiUsage(accountId,memberIds,periods.monthStart,periods.monthEnd);
     return {...periods,today,month,lifetime:this.aiUsage(accountId,memberIds),
-      ...(memberIds ? {} : {limits:this.aiLimitStatus(accountId,at,this.aiLimits(accountId),month)})};
+      ...(memberIds ? {} : {limits:this.aiLimitStatus(accountId,this.aiLimits(accountId),month)})};
   }
 
   aiUsage(accountId:string,memberIds?:string[],start=Number.MIN_SAFE_INTEGER,end=Number.MAX_SAFE_INTEGER) {

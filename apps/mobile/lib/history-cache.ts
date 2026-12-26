@@ -34,7 +34,7 @@ export class HistoryCache {
     const message=matches[0];
     if(this.disposed || !this.paging || page.conversationId!==id || page.sourceEpoch!==sourceEpoch
       || (saved?.sourceEpoch ?? 0)>sourceEpoch || (saved?.revision ?? 0)>page.revision
-      || (group ? !group.memberIds.includes(memberId) || group.sourceEpoch>sourceEpoch || group.revision>page.revision : memberId!==id)
+      || !group || !group.memberIds.includes(memberId) || group.sourceEpoch>sourceEpoch || group.revision>page.revision
       || matches.length!==1 || !message || message.accountId!==this.client.scope?.accountId || message.conversationId!==memberId
       || page.unavailableSourceIds.includes(messageId) || message.deleted || message.media || message.statusReply
       || message.contentState==='partial' || !message.text.trim())throw new Error('Search source unavailable.');

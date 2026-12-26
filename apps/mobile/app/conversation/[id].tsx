@@ -122,6 +122,8 @@ export default function ConversationScreen() {
   const draftOffsets = useRef(new Map<string, number>());
   const knownMedia=useRef(new Map<string,Message>());
   const search=useSearchSession(),searchButton=useRef<View>(null);
+  // A popped screen may still be mounted while the origin is already active.
+  const covered=search && (search.covered || search.selected!==id);
   const target=search?.target?.source.conversationId===id ? search.target : undefined;
   const stored = useSyncExternalStore(history.subscribe,() => history.get(id),() => undefined);
   const cached = target?.window ?? stored;
@@ -283,7 +285,7 @@ export default function ConversationScreen() {
   }, [snapshot, focused, foreground, status, paging]);
   useEffect(() => {
     retryHistory.current=false;
-    if (search?.covered || !id || status !== 'online' || paging || loadedVersion.current===version && history.get(id) && !history.get(id)?.stale) return;
+    if (covered || !id || status !== 'online' || paging || loadedVersion.current===version && history.get(id) && !history.get(id)?.stale) return;
     let active = true;
     const previous = pendingHistory.current;
     void (async () => {
@@ -308,9 +310,9 @@ export default function ConversationScreen() {
       setHistoryError(e instanceof Error ? e.message : 'Could not load messages.');
     });
     return () => { active = false; };
-  }, [id, history, version, status, paging, historyAttempt,search?.covered]);
+  }, [id, history, version, status, paging, historyAttempt,covered]);
   useEffect(()=>{
-    if(!draftReady||status!=='online'||!id||readOnly)return;
+    if(covered || !draftReady || status!=='online' || !id || readOnly)return;
     const hasText=occupied;
     if(composerState.current?.id===id&&composerState.current.hasText===hasText)return;
     let active=true;let retry:ReturnType<typeof setTimeout> | undefined;
@@ -321,7 +323,7 @@ export default function ConversationScreen() {
       if(active){composerState.current=null;setPauseState('failed');reportError(e instanceof Error?e.message:'AI pause was not acknowledged.');retry=setTimeout(()=>setComposerRetry(n=>n+1),2000);}
     });
     return()=>{active=false;clearTimeout(retry);};
-  },[id,occupied,draftReady,status,composer,composerRetry,readOnly]);
+  },[id,occupied,draftReady,status,composer,composerRetry,readOnly,covered]);
   useLayoutEffect(()=>{
     if(!target)return;
     pendingLocation.current=null;pendingHistory.current=null;jumpRequests.current.clear();
@@ -346,7 +348,7 @@ export default function ConversationScreen() {
     const ids=messages.filter(message=>visible.has(message.id) && message.direction==='inbound'
       && !cached?.unavailableSourceIds?.includes(message.id)).map(message=>message.id).slice(0,100);
     const key=JSON.stringify([historyVersion,ids]),dialogRevision=dialogScope.revision;
-    if (search?.covered || !ids.length || !discovery?.capabilities?.historyPaging || !focused || !foreground || !positioned || !scrolling.settled || historyError || cached?.stale || paging || viewer || dialogScope.reaction || dialogScope.permissions || dialogScope.pause
+    if (covered || !ids.length || !discovery?.capabilities?.historyPaging || !focused || !foreground || !positioned || !scrolling.settled || historyError || cached?.stale || paging || viewer || dialogScope.reaction || dialogScope.permissions || dialogScope.pause
       || readyVersion !== version || status !== 'online' || seenMessage.current === key) return;
     let active=true;
     const current=()=>active && search?.current()!==false && dialogs.current===dialogScope && dialogScope.revision===dialogRevision && !dialogScope.reaction && !dialogScope.permissions && !dialogScope.pause && !viewerOpen.current
@@ -361,7 +363,7 @@ export default function ConversationScreen() {
       },current);
     }, 600);
     return ()=>{active=false;cancelViewed();};
-  }, [search?.covered,id, cached, historyVersion, version, readyVersion, focused, foreground, positioned, scrolling.visibilityRevision, scrolling.settled, historyError, paging, viewer, dialogScope, dialogChange, status, viewedMessages, position, cancelViewed]);
+  }, [covered,id, cached, historyVersion, version, readyVersion, focused, foreground, positioned, scrolling.visibilityRevision, scrolling.settled, historyError, paging, viewer, dialogScope, dialogChange, status, viewedMessages, position, cancelViewed]);
   useEffect(()=>{
     if(!draftUnconfirmed || draftFeedback?.draft || !c || draftUnknownScope.current?.id!==id || draftUnknownScope.current.client!==client)return;
     const available=snapshot?.drafts.filter(draft=>draft.accountId===snapshot.accountId && draft.conversationId===id
@@ -390,7 +392,7 @@ export default function ConversationScreen() {
       }
     }
   }},[cached,viewer,mediaCache,clock]);
-  useEffect(()=>{if(focused && foreground)void mediaCache?.revalidate();},[mediaCache,historyVersion,focused,foreground]);
+  useEffect(()=>{if(!covered && focused && foreground)void mediaCache?.revalidate();},[mediaCache,historyVersion,focused,foreground,covered]);
   const requestDraft = async () => {
     if (!id || readOnly || draftRequest.current || status !== 'online') return;
     const requestId=randomUUID(); draftRequest.current=requestId;
@@ -435,7 +437,7 @@ export default function ConversationScreen() {
     if (key.key!=='Enter' || 'shiftKey' in key && key.shiftKey || 'isComposing' in key && key.isComposing || 'keyCode' in key && key.keyCode===229) return;
     if ('altKey' in key && key.altKey || 'ctrlKey' in key && key.ctrlKey || 'metaKey' in key && key.metaKey) return;
     event.preventDefault();
-    if (!search?.covered && search?.current()!==false && !('repeat' in key && key.repeat) && focusedRef.current && !viewerOpen.current && !picking && !audioBusy) void sendComposed();
+    if (!covered && search?.current()!==false && !('repeat' in key && key.repeat) && focusedRef.current && !viewerOpen.current && !picking && !audioBusy) void sendComposed();
   };
   const restoreIntent=(row:PendingIntent)=>{
     void intents.restore(row.requestId,value=>{
@@ -526,7 +528,7 @@ export default function ConversationScreen() {
     : feedbackDraft.action.kind==='handover' || feedbackDraft.state==='needs_owner' ? 'Needs your input. '+feedbackDraft.action.reason
     : feedbackDraft.state==='pending' ? 'Draft ready' : 'Draft '+feedbackDraft.state : draftFeedback?.text;
   const pageHistory=async(direction:'older'|'newer'|'latest'|'refresh')=>{
-    if(search?.covered || search?.current()===false)return;
+    if(covered || search?.current()===false)return;
     if(pageBusy.current && direction!=='latest')return;const request=++pagingRead.current;
     cancelViewed();
     if(direction==='latest'){
@@ -541,7 +543,7 @@ export default function ConversationScreen() {
     finally {if(currentScreen() && request===pagingRead.current){pageBusy.current=false;setPaging(false);}}
   };
   useEffect(()=>{
-    if(search?.covered || !focused || !foreground || viewer || status!=='online' || historyError || paging || pageBusy.current || !cached?.hasNewer
+    if(covered || !focused || !foreground || viewer || status!=='online' || historyError || paging || pageBusy.current || !cached?.hasNewer
       || !scrolling.settled || !scrolling.atBottom || pendingLocation.current || position.editor!==null)return;
     const edge=JSON.stringify([id,cached.sourceEpoch,cached.revision,cached.afterCursor]);
     if(!cached.afterCursor || autoNewer.current==='search' || autoNewer.current===edge)return;
@@ -577,7 +579,7 @@ export default function ConversationScreen() {
   const displayedDraftIds=new Set(isDesktopWeb ? [] : displayedDrafts.map(draft=>draft.id));
   const turnIds=[...messages.map(message=>message.id),...[...turnDrafts].filter(([source,draft])=>displayedDraftIds.has(draft.id) && !messages.some(message=>message.id===source)).map(([source])=>source)];
   function finishLocation(source:string,measured=false){
-    const target=pendingLocation.current;if(search?.covered || !currentScreen() || target?.source!==source || scrolling.hasCurrentGeometry?.()===false)return;
+    const target=pendingLocation.current;if(covered || !currentScreen() || target?.source!==source || scrolling.hasCurrentGeometry?.()===false)return;
     if(target.bodyLocated && scrolling.position.editor!==null){pendingLocation.current=null;return;}
     const actual=history.get(id)?.messages.some(message=>message.id===source);
     if(target.bodyLocated && (!actual || !target.contextArrived))return;
@@ -629,7 +631,7 @@ export default function ConversationScreen() {
   const [confirmation,setConfirmation]=useState<string|null>(null);
   const [retryStatus,setRetryStatus]=useState<Record<string,string>>({});
   const retryLock=useRef(false);
-  const checkRetries=!search?.covered && canDraft && !!snapshot?.modelConsent && focused && foreground && !viewer && !draftDisabled
+  const checkRetries=!covered && canDraft && !!snapshot?.modelConsent && focused && foreground && !viewer && !draftDisabled
     && !cached?.stale && !historyError && messages.some(m=>m.direction==='inbound' && m.media?.kind==='audio');
   useEffect(()=>{
     setRetries([]);setConfirmation(null);setRetryStatus({});
@@ -781,7 +783,7 @@ export default function ConversationScreen() {
               const {y,height}=event.nativeEvent.layout;scrolling.refreshRows?.();
               // The card follows this measured sibling with no intervening margin. Keep its editor mounted when the source first arrives.
               if(draft)draftOffsets.current.set(draft.id,y+height);finishLocation(source);
-            }}>{m ? cached?.unavailableSourceIds?.includes(source) ? <Text style={{color:palette.muted,padding:8}}>Original source unavailable. Its verified copies conflict.</Text> : <MessageBubble wide={isDesktopWeb} colors={palette} onReact={isDesktopWeb ? openDesktopReaction : undefined} message={projectReaction(m,projected)} active={focused && foreground && !viewer && !search?.covered} visible={scrolling.visibleIds?.includes(m.id) ?? false}
+            }}>{m ? cached?.unavailableSourceIds?.includes(source) ? <Text style={{color:palette.muted,padding:8}}>Original source unavailable. Its verified copies conflict.</Text> : <MessageBubble wide={isDesktopWeb} colors={palette} onReact={isDesktopWeb ? openDesktopReaction : undefined} message={projectReaction(m,projected)} active={focused && foreground && !viewer && !covered} visible={scrolling.visibleIds?.includes(m.id) ?? false}
               retainPreview={scrolling.previewIds?.includes(m.id) ?? false} onOpenMedia={openViewer} quoted={messages.find(q=>q.id===m.quotedMessageId)} onSelect={selectMessage} onQuote={quoteMessage} onEdit={readOnly ? undefined : openEditMessage} onDelete={readOnly ? undefined : openDeleteMessage} onQuoteSource={source=>{void locateSource(source);}}/>
               : <View style={{padding:8,gap:4}}><Text style={{color:palette.muted,fontSize:12}}>Original message not loaded.</Text><Button label="View original source" secondary disabled={paging || status!=='online'} onPress={()=>{void locateSource(source,draft?.id);}}/></View>}</View>
             {retry && <View style={{padding:8,gap:6}}>

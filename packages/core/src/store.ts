@@ -282,7 +282,7 @@ export class SqliteStore {
     if (this.inspectHistoryRaw) return this.inspectHistoryRaw(payload);
     const value: unknown = JSON.parse(payload);
     const record = !!value && typeof value === 'object' ? value as Record<string, unknown> : {};
-    return {deleted:record.deleted === true,
+    return {deleted:record.deleted === true,unverifiedRaw:'protobuf' in record,
       conflict:record.historyConflict === true,
       viewOnce:record.historyViewOnce === true,
       expiresAt:typeof record.historyExpiresAt === 'number' ? record.historyExpiresAt : null,
@@ -460,6 +460,7 @@ export class SqliteStore {
     }
     else if (first.media) message = {...first,media:{...first.media,expiresAt}};
     return {message,accountId,conversationId:first.conversationId,messageId:first.id,transportId:first.transportId,
+      ...(allEvidence.some(e => e.unverifiedRaw) ? {unverifiedRaw:true} : {}),
       candidateIds:candidates.map(m => m.id),state,expiresAt};
   }
   private historyMessage(accountId: string, conversationId: string, message: Message, now: number, read?: HistoryRead): Message {

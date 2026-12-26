@@ -17,7 +17,7 @@ function fixture(id='c1',path=':memory:') {
   store.saveConversation(chat(id));
   flow.setModelConsent(true,'model');
   flow.changeContactMemory(id,{action:'consent',consent:true,expectedRevision:0,requestId:'storage'});
-  const enable = (revision=1) => store.memory.setProposalConsent('a',id,true,revision,clock.now);
+  const enable = (revision=1) => store.memory.setProposalConsent('a',id,true,revision);
   return {clock,store,flow,enable};
 }
 
@@ -62,7 +62,7 @@ test('observed idle boundary survives restart without a seed or draft and consum
       assert.equal(result.generation,1);
       assert.equal(next.assessMemoryProposals('c1'),undefined);
       const saved = next.changeContactMemory('c1',{action:'propose',kind:'preference',text:'Evenings',sourceIds:['first'],
-        sourceVersions:[historyDigest(['first',text,null])],requestId:'save',expectedRevision:2});
+        sourceVersions:[historyDigest(['first',text,null])],requestId:'save',expectedRevision:1});
       assert.equal(saved.memories.length,1);
     } finally {reopened.close();}
   } finally {rmSync(dir,{recursive:true,force:true});}
@@ -95,19 +95,75 @@ test('reply consent cannot enroll evidence and revoked permissions cannot resurr
   flow.observe(live('before'));
   clock.now += idle;
   assert.equal(flow.assessMemoryProposals('c1'),undefined);
-  assert.throws(()=>enable(),/memory_revision_conflict/);
-  enable(2);
+  enable();
   flow.observe(live('after'));
-  store.memory.setProposalConsent('a','c1',false,3,clock.now);
-  enable(4);
+  const disabled = store.memory.setProposalConsent('a','c1',false,2);
+  assert.throws(()=>enable(),/memory_revision_conflict/);
+  enable(disabled);
   clock.now += idle;
   assert.equal(flow.assessMemoryProposals('c1'),undefined);
   flow.observe(live('new'));
-  flow.changeContactMemory('c1',{action:'consent',consent:false,requestId:'erase',expectedRevision:5});
-  assert.throws(()=>enable(6),/memory_consent_required/);
+  flow.changeContactMemory('c1',{action:'consent',consent:false,requestId:'erase',expectedRevision:2});
+  assert.throws(()=>enable(5),/memory_consent_required/);
+  flow.changeContactMemory('c1',{action:'consent',consent:true,requestId:'restore',expectedRevision:3});
+  assert.throws(()=>enable(4),/memory_revision_conflict/);
   clock.now += idle;
   assert.equal(flow.assessMemoryProposals('c1'),undefined);
   store.close();
+});
+
+test('proposal toggles preserve the memory revision of a queued reply through handoff',async()=>{
+  const {flow,store,enable} = fixture();
+  flow.observe(live('trigger'));
+  const {revision} = flow.changeContactMemory('c1',{action:'reply_consent',consent:true,requestId:'reply',expectedRevision:1});
+  const draft = flow.createDraft('c1',{kind:'text',text:'Good evening',reason:'Greeting'},
+    flow.conversation('c1').workflowVersion,'draft',[],{replaceReview:true,memoryRevision:revision});
+  const queued = flow.approve(draft.id,1,'approve');
+  assert.equal(queued.memoryRevision,revision);
+  const enabled = enable();
+  assert.equal(store.memory.replyRevision('a','c1',5000),revision);
+  store.memory.setProposalConsent('a','c1',false,enabled);
+  let calls = 0;
+  await flow.dispatch(queued.id,async()=>{calls++;return {state:'accepted',transportId:'synthetic'};});
+  assert.equal(calls,1);
+  store.close();
+});
+
+test('a harmless alias merge invalidates even the first proposal opt-in',()=>{
+  const phone='123@s.whatsapp.net',lid='42@lid';
+  const {store,enable} = fixture(phone);
+  const reviewed = store.memory.proposalRevision('a',phone);
+  store.saveConversation(chat(lid));
+  store.saveWaAlias('a',lid,phone);
+  assert.throws(()=>enable(reviewed),/memory_revision_conflict/);
+  enable(store.memory.proposalRevision('a',phone));
+  store.close();
+});
+
+test('a core-only restart cannot verify disappearing protobuf text',()=>{
+  const dir = mkdtempSync(join(tmpdir(),'proposal-test-'));
+  const path = join(dir,'synthetic.sqlite');
+  const phone = '123@s.whatsapp.net';
+  const {flow,clock,enable,store} = fixture(phone,path);
+  try {
+    enable();
+    // Synthetic WebMessageInfo: sent at 5 seconds with a 3600 second expiration.
+    const protobuf = 'Ch8KEjEyM0BzLndoYXRzYXBwLm5ldBoJdGVtcG9yYXJ5ElAyTgpFSSBwcmVmZXIgZXZlbmluZyBhcHBvaW50bWVudHMgYmVjYXVzZSBJIHdvcmsgbW9ybmluZ3MgYXQgdGhlIGhvc3BpdGFsigEEyAGQHBgF';
+    const expiresAt = clock.now+idle;
+    store.inspectHistoryRaw = () => ({deleted:false,viewOnce:false,expiresAt,mediaIdentity:null});
+    store.saveWaMessage('a',phone,'temporary',JSON.stringify({protobuf}));
+    flow.observe(live('temporary',phone));
+    store.close();
+    const db = new DatabaseSync(path,{readOnly:true});
+    try {
+      assert.equal(db.prepare('SELECT candidates FROM memory_proposal_sessions').get()?.candidates,'["temporary"]');
+    } finally {db.close();}
+    const reopened = new SqliteStore(path);
+    try {
+      const next = new Workflow(reopened,'a',()=>expiresAt);
+      assert.equal(next.assessMemoryProposals(phone)?.state,'insufficient');
+    } finally {reopened.close();}
+  } finally {rmSync(dir,{recursive:true,force:true});}
 });
 
 test('alias merge resets consent, verified activity shares the canonical generation, account revocation clears it',()=>{
@@ -139,7 +195,7 @@ test('changed, expired, claimed and conflicting evidence cannot qualify a sessio
   store.saveWaMessage('a','c1','conflict',JSON.stringify({historyConflict:true}));
   store.saveWaMessage('a','c1','deleted',JSON.stringify({deleted:true}));
   flow.changeContactMemory('c1',{action:'propose',kind:'fact',text:'Saved',sourceIds:['claimed'],
-    sourceVersions:[historyDigest(['claimed',text+' claimed',null])],requestId:'claim',expectedRevision:2});
+    sourceVersions:[historyDigest(['claimed',text+' claimed',null])],requestId:'claim',expectedRevision:1});
   clock.now += idle;
   assert.equal(flow.assessMemoryProposals('c1')?.state,'insufficient');
   store.close();

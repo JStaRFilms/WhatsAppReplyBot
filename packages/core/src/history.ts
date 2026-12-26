@@ -3,10 +3,12 @@ import { z } from 'zod';
 import type { Message } from './contracts.ts';
 
 export interface RawHistoryEvidence {
+  unverifiedRaw?: boolean;
   deleted: boolean; viewOnce: boolean; expiresAt: number | null; mediaIdentity: string | null; conflict?:boolean;
 }
 export interface HistorySource {
   message: Message; accountId: string; conversationId: string; messageId: string; transportId: string;
+  unverifiedRaw?: boolean;
   candidateIds: string[]; state: 'available'|'deleted'|'expired'|'view_once'|'conflict'; expiresAt: number|null;
 }
 export const HistoryCursor = z.tuple([

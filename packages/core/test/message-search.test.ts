@@ -47,6 +47,20 @@ test('manual literal search preserves authorship, scopes verified aliases and op
   assert.equal(changes(),before);
 });
 
+test('opening a match redacts neighbors restricted on a mapped alias without a chat',t=>{
+  const s=fixture();t.after(()=>s.close());
+  s.saveMessage({...message('anchor',phone),text:'needle'});
+  for(const [id,marker] of Object.entries({removed:{deleted:true},expired:{historyExpiresAt:1},once:{historyViewOnce:true},conflict:{historyConflict:true}})){
+    s.saveMessage({...message(id,phone),text:'redact '+id});
+    s.saveWaMessage('a',missing,id,JSON.stringify(marker));
+  }
+  const ref=source(s.searchMessages('a',{query:'needle'}).hits[0]);
+  const page=s.openSearchSource('a',ref);
+  assert.equal(page.messages.length,5);
+  assert.ok(!JSON.stringify(page).includes('redact '));
+  assert.ok(page.unavailableSourceIds.includes('conflict'));
+});
+
 test('all mapped evidence, including aliases without a conversation, gates both reads',t=>{
   const s=fixture();t.after(()=>s.close());
   s.inspectHistoryRaw=payload=>{

@@ -1,5 +1,5 @@
 import { messagePreview, type PushSender } from './android-push.ts';
-import Fastify from 'fastify';
+import Fastify, { type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
@@ -438,12 +438,18 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     const messages=options.store.recentMessages(accountId,id,100,now());
     return{messages,watermark:options.store.historyWatermark(accountId,id,messages.map(m=>m.id))};
   });
+  const checkSearchSession=(request:FastifyRequest)=>{
+    // A session admitted before body parsing may have expired or been revoked.
+    if (publicPeers.has(request) && !ownerSessions?.authenticate(request.headers.authorization)) throw ownerAuthRequired();
+  };
   app.post('/v1/message-search',async request=>{
+    checkSearchSession(request);
     const input=MessageSearchInput.safeParse(request.body);
     if (!input.success) throw new DomainError('invalid_search_input',422);
     return options.store.searchMessages(accountId,input.data,now());
   });
   app.post('/v1/message-search/open',async request=>{
+    checkSearchSession(request);
     const source=MessageSearchSource.safeParse(request.body);
     if (!source.success) throw new DomainError('invalid_search_input',422);
     return options.store.openSearchSource(accountId,source.data,now());

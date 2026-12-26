@@ -312,7 +312,7 @@ export class SqliteStore {
       const result=read(new MessageSearch(this.db,accountId,{
         conversation:id=>this.conversation(accountId,id),
         raw:(id,transport)=>this.searchEvidence(this.waMessage(accountId,id,transport)),
-        resolve:(group,copies)=>this.resolveHistorySource(accountId,group,copies,now),
+        resolve:(group,copies)=>this.resolveHistorySource(accountId,{id:group.id,memberIds:group.mapped},copies,now),
       }));
       if (!nested) this.db.exec('COMMIT');
       return result;
@@ -993,7 +993,7 @@ export class SqliteStore {
     }
     if (previous === payload) return;
     this.db.prepare('INSERT INTO wa_messages VALUES(?,?,?,?) ON CONFLICT(account_id,conversation_id,transport_id) DO UPDATE SET payload=excluded.payload').run(accountId, conversationId, transportId, payload);
-    const evidence=this.rawEvidence(payload);
+    const evidence=this.searchEvidence(payload);
     // A search-only decoder restriction must not invalidate AI or media state.
     const historyState=(raw:RawHistoryEvidence)=>historyDigest({...raw,searchRestricted:undefined});
     const sourceChanged = previous !== undefined && historyState(this.rawEvidence(previous)) !== historyState(evidence);

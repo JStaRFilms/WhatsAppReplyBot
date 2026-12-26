@@ -41,15 +41,15 @@ function fixture(rows=[message()],width=390){
   return{h,task,sourceHooks,app,intents,storage,read,mutation,calls,errors,scrolling,activity,render:()=>h.render(component.default),cache:value=>{cached=value;}};
 }
 async function taskFixture(width=390,extra={}){
-  const m=message('source',{conversationId:'alias',reaction:'👍',...extra});
+  const m=message('source',{conversationId:'123@lid',reaction:'👍',...extra});
   const f=fixture([m],width);
   const {app}=f;
   app.snapshotFresh=true;app.sessionKey='active';app.acceptedScope=app.discovery.scope=app.snapshot.profileScope=scope();
   app.discovery.capabilities.tasks=true;
   const chat=app.snapshot.conversations[0];
   Object.assign(chat,{contactId:'canonical',excluded:true,mode:'never_reply'});
-  app.snapshot.conversations.push({...chat,id:'alias',contactId:'original'});
-  app.snapshot.historyGroups=[{id:'chat',sourceEpoch:1,revision:1,memberIds:['chat','alias'],aiBlocked:true}];
+  app.snapshot.conversations.push({...chat,id:'123@lid',kind:'unknown',contactId:'original'});
+  app.snapshot.historyGroups=[{id:'chat',sourceEpoch:1,revision:1,memberIds:['chat','123@lid'],aiBlocked:true}];
   f.cache({messages:[m],sourceEpoch:1});
   f.render();f.h.flush();f.read.resolve();await settle();
   const render=()=>{f.render();f.h.flush();return f.render();};
@@ -65,10 +65,10 @@ async function taskFixture(width=390,extra={}){
 }
 
 test('Add task uses canonical contact, physical member and exact human evidence even in excluded Never reply chats',async()=>{
-  for(const [width,extra] of [[390,{}],[1200,{direction:'outbound',authorship:'owner_written',editedAt:101}]]){
+  for(const [width,extra] of [[390,{}],[1200,{direction:'outbound',authorship:'owner_written'}]]){
     const f=await taskFixture(width,extra);
     const {m,app,sourceHooks}=f;
-    const input={conversationId:'chat',memberId:'alias',contactId:'canonical',messageId:m.id,
+    const input={conversationId:'chat',memberId:'123@lid',contactId:'canonical',messageId:m.id,
       displayVersion:createHash('sha256').update(JSON.stringify([m.id,m.text,m.editedAt ?? null,m.occurredAt,m.direction,m.authorship])).digest('hex')};
     const verified={...input,sourceVersion:'v1'};
     let calls=0;
@@ -82,7 +82,7 @@ test('Add task uses canonical contact, physical member and exact human evidence 
 
 test('task actions reject ineligible messages, unsupported services and stale action sheets',async()=>{
   const f=await taskFixture(1200);
-  for(const patch of [{media:{}},{statusReply:true},{deleted:true},{text:'  '},{text:'[Source unavailable]'},{source:'unknown'},
+  for(const patch of [{editedAt:101},{editedLocally:true},{media:{}},{statusReply:true},{deleted:true},{text:'  '},{text:'[Source unavailable]'},{source:'unknown'},
     {contentState:'partial'},{authorship:'unknown'},{authorship:'owner_written'},{direction:'outbound',authorship:'assistant_written'},
     {direction:'outbound',authorship:'owner_edited_assistant'}])assert.equal(f.task.taskMessage({...f.m,...patch}),false);
   f.app.discovery.capabilities.tasks=false;

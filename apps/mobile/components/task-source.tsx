@@ -13,7 +13,7 @@ import { Button } from './ui';
 // A reaction badge on ordinary text doesn't change its author. Raw transport
 // restrictions that aren't in the history window are checked by taskSource.
 export function taskMessage(m: Message) {
-  return !m.deleted && !m.media && !m.statusReply && !m.statusContext && m.source !== 'unknown'
+  return m.editedAt===undefined && !m.editedLocally && !m.deleted && !m.media && !m.statusReply && !m.statusContext && m.source !== 'unknown'
     && m.contentState !== 'partial' && !!m.transportId && !!m.id && !!m.text.trim()
     && m.text !== '[Source unavailable]' && m.text !== '[Unsupported attachment]'
     && m.authorship === (m.direction === 'inbound' ? 'contact_written' : 'owner_written');

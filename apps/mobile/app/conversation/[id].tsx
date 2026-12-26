@@ -376,7 +376,8 @@ export default function ConversationScreen() {
   },[snapshot,id,c,draftUnconfirmed,draftFeedback]);
   const currentScreen = () => alive.current && activeId.current===id && activeClient.current===client;
   const taskMembers=discovery?.capabilities?.tasks && c && snapshot ? snapshot.conversations
-    .filter(member=>memberIds.includes(member.id) && member.accountId===c.accountId && member.kind==='direct')
+    .filter(member=>memberIds.includes(member.id) && member.accountId===c.accountId
+      && (member.kind==='direct' || (member.kind==='unknown' && member.id.endsWith('@lid'))))
     .map(member=>[member.id,member.contactId]) : [];
   const taskScope=discovery?.capabilities?.tasks===true && snapshotFresh && status==='online' && acceptedScope
     && snapshot?.accountId===acceptedScope.accountId && sameScope(acceptedScope,snapshot.profileScope) && sameScope(acceptedScope,discovery.scope)

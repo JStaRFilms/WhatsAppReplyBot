@@ -52,7 +52,8 @@ async function notifyQuiesced(requestId: string): Promise<void> {
 }
 const addresses = Object.entries(networkInterfaces()).flatMap(([name, entries]) =>
   (entries ?? []).filter(i => !i.internal && i.family === 'IPv4' && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(i.address)).map(i => ({ name, address: i.address })));
-const replyClient = () => new OpenRouterClient({
+const replyClient = (conversationId:string,audioModel?:string) => new OpenRouterClient({
+  usage:{store,accountId,conversationId}, ...(audioModel ? {audioModel} : {}),
   apiKey, allowRemote: true, ownerConsent: store.modelConsent(accountId),
   appName:process.env.OPENROUTER_APP_NAME || 'Otherme', appUrl:process.env.OPENROUTER_APP_URL || 'http://localhost:8081',
 });
@@ -77,11 +78,9 @@ const app = createApp({ store, token, accountId, profileScope,
     ...(typeof process !== 'undefined' ? (process.env.OTHERME_ALLOWED_ORIGINS ?? '').split(',').map(v => v.trim()).filter(v => /^https?:\/\/[^/\s]+$/.test(v)) : []),
   ],
   ...(live ? { whatsapp: { authDir: paths.auth, requireOwnerLock: registry?.requiresOwnerLock(profileScope.profileId) ?? false } } : {}),
-  ...(remote ? { remoteModel: { generate: (context,visuals) => replyClient().generate(context,visuals),
-    summarize: input => replyClient().summarize(input), asrProvenance:ASR_PROVENANCE, transcribe:(bytes,guard)=>new OpenRouterClient({
-    apiKey,allowRemote:true,ownerConsent:store.modelConsent(accountId),audioModel:resolveAudioModel(process.env.OPENROUTER_AUDIO_MODEL),
-    appName:process.env.OPENROUTER_APP_NAME || 'Otherme',appUrl:process.env.OPENROUTER_APP_URL || 'http://localhost:8081',
-  }).transcribe(bytes,guard) } } : {}),
+  ...(remote ? { remoteModel: { generate: (context,visuals,id) => replyClient(id).generate(context,visuals),
+    summarize: (input,id) => replyClient(id).summarize(input), asrProvenance:ASR_PROVENANCE,
+    transcribe:(bytes,guard,id)=>replyClient(id,resolveAudioModel(process.env.OPENROUTER_AUDIO_MODEL)).transcribe(bytes,guard) } } : {}),
 });
 process.on('message', app.acknowledgePcDisplay);
 const lifecycle = manageServer({ events: process,

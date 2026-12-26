@@ -5,12 +5,14 @@ import { useApp } from '../lib/app-state';
 import { fonts, type Palette } from '../lib/theme';
 import { Button, ErrorNotice, SecondaryHeader } from './ui';
 import { ConversationContinuityDetails } from './conversation-continuity';
+import { AiUsage } from './ai-usage';
+import { ContactMemoryDetails, type MemoryChat } from './contact-memory';
 import { DateTimeField } from './date-time-field';
 const labels={never_reply:'AI off',draft_only:'Drafts only',auto_reply:'Auto reply'};
-export function PermissionSheet({conversation,visible,onClose,desktop=false,colors,continuityAvailable=false}: {
-  conversation:Conversation;visible:boolean;onClose:()=>void;desktop?:boolean;colors?:Palette;continuityAvailable?:boolean;
+export function PermissionSheet({conversation,visible,onClose,desktop=false,colors,memory,continuityAvailable=false}: {
+  conversation:Conversation;visible:boolean;onClose:()=>void;desktop?:boolean;colors?:Palette;memory?:MemoryChat;continuityAvailable?:boolean;
 }) {
-  const {palette:theme,perform,status}=useApp();
+  const {palette:theme,perform,status,sessionKey}=useApp();
   const palette=colors ?? theme;
   const [proposal,setProposal]=useState<Proposal | null>(null);
   const [mode,setMode]=useState<Mode>(conversation.mode ?? 'draft_only');
@@ -18,8 +20,8 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
   const [minutes,setMinutes]=useState<number | null>(null);const [dated,setDated]=useState(false);
   const [end,setEnd]=useState(()=>new Date(Date.now()+86400000));const [riskAccepted,setRiskAccepted]=useState(false);
   const [busy,setBusy]=useState(false);const lock=useRef(false);
-  const [continuity,setContinuity]=useState(false);
-  useEffect(()=>{if(visible){setMode(conversation.mode ?? 'draft_only');setProposal(null);setRiskAccepted(false);}setContinuity(false);},[visible,conversation.id]);
+  const [detail,setDetail]=useState<'continuity'|'memory' | null>(null);
+  useEffect(()=>{if(visible){setMode(conversation.mode ?? 'draft_only');setProposal(null);setRiskAccepted(false);}setDetail(null);},[visible,conversation.id,conversation.contactId]);
   useEffect(()=>{setRiskAccepted(false);},[limit,unlimited,minutes,dated,end]);
   const units=unlimited ? null : Number(limit);
   const expiresAt=dated ? end.getTime() : minutes===null ? null : Date.now()+minutes*60000;
@@ -39,16 +41,21 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
       }
     }finally{lock.current=false;setBusy(false);}
   };
-  const close=()=>{if(!busy){setProposal(null);setContinuity(false);onClose();}};
-  const showContinuity=visible && continuityAvailable && continuity;
-  const back=showContinuity ? ()=>setContinuity(false) : close;
+  const close=()=>{if(!busy){setProposal(null);setDetail(null);onClose();}};
+  const showContinuity=visible && continuityAvailable && detail==='continuity';
+  const back=detail ? ()=>setDetail(null) : close;
   return <Modal visible={visible} transparent animationType={desktop ? 'none' : 'slide'} onRequestClose={back}>
     <View style={{flex:1,justifyContent:desktop ? 'center' : 'flex-end',paddingHorizontal:desktop ? 20 : 0,backgroundColor:'#00000088'}}>
       <Pressable style={desktop ? {position:'absolute',top:0,right:0,bottom:0,left:0} : {flex:1}} accessibilityLabel="Close permissions" onPress={close}/>
       <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:22,gap:16,paddingBottom:desktop ? 22 : 36}}
         style={{flexGrow:desktop ? 0 : 1,maxHeight:'85%',width:'100%',maxWidth:desktop ? 540 : 680,alignSelf:'center',backgroundColor:desktop ? palette.surface : palette.background,
           borderRadius:desktop ? 14 : 0,borderTopLeftRadius:desktop ? 14 : 22,borderTopRightRadius:desktop ? 14 : 22,borderWidth:desktop ? 1 : 0,borderColor:palette.border}}>
-        {showContinuity ? <>
+        {visible && detail==='memory' ? <>
+          <SecondaryHeader title="Contact memory" colors={palette} onBack={back}/>
+          <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>{conversation.name}</Text>
+          {memory ? <ContactMemoryDetails key={conversation.contactId} conversationId={conversation.id} colors={palette} {...memory}/>
+            : <Text style={{color:palette.muted}}>Memory is unavailable. Check your connection and contact permissions.</Text>}
+        </> : showContinuity ? <>
           <SecondaryHeader title="Conversation continuity" colors={palette} onBack={back}/>
           <Text style={{fontFamily:fonts.regular,fontSize:13,color:palette.muted}}>{conversation.name}</Text>
           <ConversationContinuityDetails conversationId={conversation.id} colors={palette}/>
@@ -65,8 +72,10 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
             {conversation.control==='manual' ? ' · Paused' : ''}
           </Text>
         </View>}
-        {continuityAvailable && !proposal && <Button label="Conversation continuity" secondary colors={palette}
-          style={{alignSelf:'flex-start'}} disabled={busy} onPress={()=>setContinuity(true)}/>}
+        {!proposal && (memory || continuityAvailable) && <View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>
+          {memory && <Button label="Contact memory" compact secondary colors={palette} disabled={busy} onPress={()=>setDetail('memory')}/>}
+          {continuityAvailable && <Button label="Conversation continuity" compact secondary colors={palette} disabled={busy} onPress={()=>setDetail('continuity')}/>}
+        </View>}
         <ErrorNotice/>
         {proposal ? <>
           <Text style={{fontFamily:fonts.regular,fontSize:16,lineHeight:24,color:palette.text}}>
@@ -103,6 +112,7 @@ export function PermissionSheet({conversation,visible,onClose,desktop=false,colo
           </>}
           <Button label={busy ? 'Saving…' : 'Save'} disabled={busy || status!=='online' || mode==='auto_reply' && (!validLimit || !validEnd || risky && !riskAccepted)} onPress={()=>{void apply();}}/>
           {desktop && <Button label="Close" secondary disabled={busy} onPress={close}/>}
+          {visible && <AiUsage key={JSON.stringify([sessionKey,conversation.id])} conversationId={conversation.id} colors={palette}/>}
         </>}
         </>}
       </ScrollView>

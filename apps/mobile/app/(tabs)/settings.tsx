@@ -6,6 +6,7 @@ import { Page, Button, SecondaryHeader } from '../../components/ui';
 import { useApp } from '../../lib/app-state';
 import { WhatsAppConnection } from '../../components/whatsapp-connection';
 import { ProfileControls } from '../../components/profile-controls';
+import { AiUsage } from '../../components/ai-usage';
 import { ReleaseSettings } from '../../components/release-settings';
 import { chatFirstDark, fonts } from '../../lib/theme';
 import { useWideLayout } from '../../lib/responsive';
@@ -77,6 +78,7 @@ export default function Settings() {
       <Button label={modelBusy ? 'Applying…' : modelConsent ? 'Pause AI' : 'Enable AI'} secondary={modelConsent} disabled={modelBusy || status !== 'online'} onPress={() => { void changeModelConsent(); }}/>
     </>}
     </View>}
+    {acceptedScope && (!desktop || ai) && <View style={section}><AiUsage key={'usage:'+sessionKey} colors={palette}/></View>}
     {!desktop && <Button label="Writing Profile" secondary onPress={()=>setWritingProfileOpen(true)}/>}
     <ReleaseSettings key={sessionKey} section={ai ? 'instructions' : 'names'} colors={ai ? palette : undefined}/>
     {!desktop && writingProfileOpen && <Modal animationType="slide" onRequestClose={closeWritingProfile}>

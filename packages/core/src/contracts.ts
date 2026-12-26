@@ -49,6 +49,10 @@ export const ImageUpload = z.object({
   width: z.number().int().positive(), height: z.number().int().positive(),
 });
 export type ImageUpload = z.infer<typeof ImageUpload>;
+export const TranscriptRetry = z.object({
+  messageId:z.string().min(1).max(256),attemptId:z.string().uuid(),workflowVersion:z.number().int().nonnegative(),
+}).strict();
+export type TranscriptRetry = z.infer<typeof TranscriptRetry>;
 export const AudioUpload = z.object({
   id:z.string().uuid(), mime:z.literal('audio/ogg; codecs=opus'), duration:z.number().positive().max(300),
 });
@@ -121,7 +125,7 @@ export const Draft = z.object({
   workflowVersion: z.number(), policyVersion: z.number(), sourceEpoch: z.number().int().nonnegative().optional(), revision: z.number().int().positive(),
   action: Action, audioSourceIds:z.array(z.string().min(1)).max(4).optional(), state: z.enum(['pending', 'needs_owner', 'approved', 'dismissed', 'stale', 'resolved']),
   createdAt: z.number(), handoverAt: z.number().nullable().optional(), edited: z.boolean(),
-  reviewHold: z.literal(true).optional(),
+  reviewHold: z.literal(true).optional(), memoryRevision:z.number().int().positive().optional(),
 });
 export type Draft = z.infer<typeof Draft>;
 export const Grant = z.object({
@@ -140,6 +144,7 @@ export const Component = z.object({
 });
 export type Component = z.infer<typeof Component>;
 export const Outbox = z.object({
+  memoryRevision: Draft.shape.memoryRevision,
   id: z.string(), accountId: z.string(), conversationId: z.string(), requestId: z.string(),
   workflowVersion: z.number(), policyVersion: z.number(), sourceEpoch: z.number().int().nonnegative().optional(), action: OwnerAction, audioSourceIds:z.array(z.string().min(1)).max(4).optional(),
   origin: z.enum(['owner_manual', 'assistant_approved', 'assistant_auto']),

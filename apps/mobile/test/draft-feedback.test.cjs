@@ -37,6 +37,27 @@ function fixture(options={}){
   const request=()=>{label(render().props.header,'Draft reply').props.onPress();return render();};
   return{h,app,response,reads,requests,locates,render,request,api,historyCalls,viewedIds,scrolling,fireFrames:()=>frames.splice(0).forEach(fn=>fn()),fireVisible:()=>{for(const [id,timer] of timers)if(timer.delay===600){timers.delete(id);timer.fn();}},background:()=>{foreground=false;return render();},context:value=>{cached=value;return render();},route:next=>{id=next;return render();}};
 }
+test('voice retry requires confirmation, respects manual control and ignores duplicate taps',async()=>{
+  const f=fixture(),pending=deferred(),calls=[];
+  const row={messageId:'source',attemptId:'one',workflowVersion:1};
+  f.app.snapshot.modelConsent=true;
+  const chat=f.app.snapshot.conversations[0];chat.mode='draft_only';chat.kind='direct';chat.excluded=false;
+  f.app.client.transcriptRetries=async()=>[row];
+  f.app.client.retryTranscript=(id,body)=>{calls.push({id,body});return pending.promise;};
+  const note={id:'source',direction:'inbound',occurredAt:1,media:{kind:'audio',access:'available',expiresAt:null}};
+  chat.control='manual';f.context({messages:[note]});await settle();
+  assert.ok(!nodes(f.render()).some(n=>n.props?.label==='Retry transcription'));
+  chat.control='assistant_allowed';f.render();await settle();
+  button(f.render(),'Retry transcription').props.onPress();
+  assert.match(copy(f.render()),/charged again/);
+  button(f.render(),'Cancel').props.onPress();assert.equal(calls.length,0);
+  button(f.render(),'Retry transcription').props.onPress();
+  const confirm=button(f.render(),'Confirm paid retry').props.onPress;
+  confirm();confirm();assert.deepEqual(calls,[{id:'chat',body:row}]);
+  pending.resolve({completed:true});await settle();assert.match(copy(f.render()),/Transcript saved/);
+  assert.equal(f.requests.length,0);f.h.unmount();
+});
+
 test('Drafting is immediate, typing/history/quote stay available; validated result and View do not wait for snapshot/history reads',async()=>{
   const f=fixture();let tree=f.request();assert.equal(label(tree.props.header,'Draft reply').props.accessibilityState.busy,true);assert.equal(label(tree,'Message').props.editable,true);
   label(tree,'Message').props.onChangeText('New owner composition');nodes(tree).find(node=>node.type==='bubble').props.onQuote({id:'source',text:'Invented source'});
@@ -240,7 +261,7 @@ test('PermissionSheet defaults auto-reply to limit 20 and Indefinitely duration'
   const component=load('components/permission-sheet.tsx',{react:h.react,'react-native':{Modal:'modal',Pressable:'pressable',ScrollView:'scroll',Text:'text',TextInput:'input',View:'view'},
     '@replybot/core/contracts':contracts,'../lib/app-state':{useApp:()=>({palette:{},status:'online',perform:async(...args)=>{performs.push(args);return null;}})},
     '../lib/theme':{fonts:{}},'./ui':{Button:'button',ErrorNotice:'notice',SecondaryHeader:'secondary-header'},'./date-time-field':{DateTimeField:'date'},
-    './conversation-continuity':{ConversationContinuityDetails:'continuity'}});
+    './ai-usage':{AiUsage:'usage'},'./contact-memory':{ContactMemoryDetails:'memory'},'./conversation-continuity':{ConversationContinuityDetails:'continuity'}});
   const tree=h.commit(()=>component.PermissionSheet({conversation,visible:true,onClose(){}}));
   assert.equal(button(tree,'20').props.secondary,false);
   assert.equal(button(tree,'Indefinitely').props.secondary,false);

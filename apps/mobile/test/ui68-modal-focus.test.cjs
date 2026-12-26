@@ -29,6 +29,23 @@ function fixture(os='web'){
   return {h,app,render,modal,select,quote,focuses:()=>focuses};
 }
 
+test('contact memory is offered only for an online, consented, writable direct chat in the active account',()=>{
+  const f=fixture();try{
+    const c=f.app.snapshot.conversations[0];c.accountId='synthetic';
+    const memory=()=>nodes(f.render()).find(n=>n.type==='permissions').props.memory;
+    label(nodes(f.render()).find(n=>n.type==='page').props.header,'Contact permissions').props.onPress();assert.equal(memory(),undefined);
+    f.app.acceptedScope={accountId:'synthetic'};assert.equal(memory(),undefined);
+    f.app.snapshot.historyGroups=[{id:'chat',memberIds:['chat','linked'],aiBlocked:true}];
+    f.app.snapshot.modelConsent=true;assert.ok(memory(),'manual control');
+    c.control='assistant_allowed';c.hours={timezone:'UTC',start:8,end:17};
+    assert.ok(memory(),'quiet hours');
+    for(const [object,key,value] of [[f.app,'status','offline'],[c,'kind','group'],[c,'excluded',true],[c,'mode','never_reply'],
+      [f.app.acceptedScope,'accountId','other']]){
+      const old=object[key];object[key]=value;assert.equal(memory(),undefined,key);object[key]=old;
+    }
+  }finally{f.h.unmount();}
+});
+
 test('ui68 web closes without an exit fade and focuses Quote once only after public dismissal',()=>{
   const f=fixture();try{
     assert.equal(f.select().props.animationType,'none');f.quote();

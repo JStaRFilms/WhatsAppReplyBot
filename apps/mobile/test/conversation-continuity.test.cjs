@@ -14,10 +14,16 @@ test('chat reply rules open continuity as a detail on mobile and desktop only wh
     const h=lifecycleHooks(),conversation=snapshot(scope()).conversations[0];
     const {PermissionSheet}=load('components/permission-sheet.tsx',{react:h.react,'react-native':native,
       '@replybot/core/contracts':contracts,'../lib/app-state':{useApp:()=>({palette:{},status:'online'})},
-      '../lib/theme':{fonts:{}},'./ui':ui,'./date-time-field':{DateTimeField:'date'},'./conversation-continuity':{ConversationContinuityDetails:'continuity'}});
-    let continuityAvailable=false;
-    const render=()=>h.commit(()=>PermissionSheet({conversation,visible:true,desktop,continuityAvailable,onClose:()=>assert.fail('Back should return to reply rules')}));
+      '../lib/theme':{fonts:{}},'./ui':ui,'./date-time-field':{DateTimeField:'date'},'./ai-usage':{AiUsage:'usage'},'./contact-memory':{ContactMemoryDetails:'memory'},'./conversation-continuity':{ConversationContinuityDetails:'continuity'}});
+    let continuityAvailable=false,memory;
+    const render=()=>h.commit(()=>PermissionSheet({conversation,visible:true,desktop,continuityAvailable,memory,onClose:()=>assert.fail('Back should return to reply rules')}));
     assert.equal(nodes(render()).some(n=>n.props?.label==='Conversation continuity'),false);
+    assert.equal(nodes(render()).find(n=>n.type==='usage').props.conversationId,conversation.id);
+    memory={messages:[],onLocate(){}};
+    button(render(),'Contact memory').props.onPress();
+    assert.equal(nodes(render()).find(n=>n.type==='memory').props.conversationId,conversation.id);
+    memory=undefined;assert.equal(nodes(render()).some(n=>n.type==='memory'),false);
+    nodes(render()).find(n=>n.type==='secondary-header').props.onBack();
     continuityAvailable=true;button(render(),'Conversation continuity').props.onPress();const detail=render();
     assert.equal(nodes(detail).find(n=>n.type==='continuity').props.conversationId,conversation.id);
     assert.equal(nodes(detail).some(n=>['Done','Save'].includes(n.props?.label)),false);
@@ -56,7 +62,7 @@ test('continuity uses a clamped preview, labeled chevron, and one inline reset a
   assert.equal(calls.length,2);assert.equal(calls[1].path,path+'/reset');assert.deepEqual({...calls[1].payload},{requestId:'reset-synthetic-summary'});
   assert.equal(button(render(),'Resetting…').props.disabled,true);
   response.resolve({session:{...session,state:'idle',messageCount:0},summary:null});await settle();const cleared=render();
-  assert.match(copy(cleared),/Session idle.*0 messages/);assert.match(copy(cleared),/no summary yet.*Summary reset.*does not keep long-term memories/);
+  assert.match(copy(cleared),/Session idle.*0 messages/);assert.match(copy(cleared),/no summary yet.*Summary reset.*does not erase contact memory/);
   assert.equal(nodes(cleared).some(n=>n.props?.label==='Reset summary'),false);
   h.unmount();assert.equal(calls[0].signal.aborted,true);
 });

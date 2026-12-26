@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Action, AudioTranscript, CONTEXT_INPUT_BUDGET, DomainError, requiredContextMessageIds, type ModelContext } from '@replybot/core';
+import { Action, AI_PROVIDER_TIMEOUT_MS, AudioTranscript, CONTEXT_INPUT_BUDGET, DomainError, REPLY_MEMORY_POLICY, requiredContextMessageIds, type ModelContext, type SqliteStore } from '@replybot/core';
 import { ConversationSummary } from '@replybot/core/api';
 import type { VisualFrame } from './media.ts';
 import { SUMMARY_POLICY, type SummaryInput } from './context-compaction.ts';
@@ -31,8 +31,13 @@ async function readBoundedJson(response:Response,limit:number):Promise<unknown> 
   }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
 }
-async function readTranscript(response:Response):Promise<z.infer<typeof AudioTranscript>> {
-  const result=SttResponse.parse(await readBoundedJson(response,256*1024));
+const tokenCount=z.number().int().nonnegative().nullable().catch(null);
+const Usage=z.object({usage:z.object({
+  cost:z.number().finite().nonnegative().nullable().catch(null),
+  prompt_tokens:tokenCount,completion_tokens:tokenCount,total_tokens:tokenCount,
+})});
+function readTranscript(raw:unknown):z.infer<typeof AudioTranscript> {
+  const result=SttResponse.parse(raw);
   const uncertain=result.confidence===undefined || result.confidence<0.9 || !!result.segments?.some(s=>
     s.confidence!==undefined && s.confidence<0.9 || s.avg_logprob!==undefined && s.avg_logprob < -1
       || s.no_speech_prob!==undefined && s.no_speech_prob>0.6);
@@ -44,8 +49,26 @@ const Envelope = z.object({ choices: z.array(z.object({ message: z.object({ cont
 export class OpenRouterClient {
   constructor(private readonly options: {
     apiKey: string; allowRemote: boolean; ownerConsent: boolean; fetcher?: typeof fetch;
+    usage?:{store:SqliteStore;accountId:string;conversationId:string};
     appName?:string; appUrl?:string; audioModel?:string;
   }) {}
+  private async withUsage<T>(purpose:'reply'|'summary'|'asr',run:(record:(raw:unknown)=>void)=>Promise<T>):Promise<T> {
+    const scope=this.options.usage;
+    let finish=scope?.store.beginAiCall(scope.accountId,scope.conversationId,purpose,purpose==='asr'?AUDIO_MODEL:REPLY_MODEL);
+    try {
+      return await run(raw=>{
+        if(!finish)return;
+        const parsed=Usage.safeParse(raw);
+        if(!parsed.success)return;
+        const usage=parsed.data.usage;
+        finish({costUsd:usage.cost,promptTokens:usage.prompt_tokens,completionTokens:usage.completion_tokens,totalTokens:usage.total_tokens});
+        finish=undefined;
+      });
+    } finally {
+      // No usable billing response. Release the lease but keep the unknown attempt.
+      finish?.();
+    }
+  }
   async transcribe(bytes:Buffer,guard:()=>void):Promise<z.infer<typeof AudioTranscript>> {
     if(!this.options.allowRemote || !this.options.ownerConsent)throw new DomainError('live_model_disabled',403);
     if(!this.options.apiKey)throw new DomainError('model_key_missing',503);
@@ -53,41 +76,49 @@ export class OpenRouterClient {
     const body=JSON.stringify({model:resolveAudioModel(this.options.audioModel),
       input_audio:{data:bytes.toString('base64'),format:'mp3'},response_format:'verbose_json',temperature:0});
     guard();
-    let response:Response;
-    try {
-      response=await (this.options.fetcher ?? fetch)('https://openrouter.ai/api/v1/audio/transcriptions',{
-        method:'POST',redirect:'error',signal:AbortSignal.timeout(30000),headers:{Authorization:'Bearer '+this.options.apiKey,'Content-Type':'application/json',
-          'HTTP-Referer':this.options.appUrl || 'http://localhost:8081','X-OpenRouter-Title':this.options.appName || 'Otherme','X-OpenRouter-App-Visibility':'hidden'},body,
-      });
-    }catch{console.warn('Voice transcription failed.',{stage:'network'});throw new DomainError('transcription_unknown',502);}
-    try {
-      guard();
-      if(!response.ok){console.warn('Voice transcription failed.',{stage:'request',httpStatus:response.status});throw new DomainError('model_request_failed',502);}
-      const transcript=await readTranscript(response);guard();return transcript;
-    }catch(error){if(error instanceof DomainError)throw error;console.warn('Voice transcription failed.',{stage:'response',httpStatus:response.status});throw new DomainError('invalid_transcript_response',502);}
-    finally{await response.body?.cancel().catch(()=>{});}
+    return this.withUsage('asr',async record=>{
+      let response:Response;
+      try {
+        response=await (this.options.fetcher ?? fetch)('https://openrouter.ai/api/v1/audio/transcriptions',{
+          method:'POST',redirect:'error',signal:AbortSignal.timeout(AI_PROVIDER_TIMEOUT_MS),headers:{Authorization:'Bearer '+this.options.apiKey,'Content-Type':'application/json',
+            'HTTP-Referer':this.options.appUrl || 'http://localhost:8081','X-OpenRouter-Title':this.options.appName || 'Otherme','X-OpenRouter-App-Visibility':'hidden'},body,
+        });
+      }catch{console.warn('Voice transcription failed.',{stage:'network'});throw new DomainError('transcription_unknown',502);}
+      try {
+        guard();
+        if(!response.ok){console.warn('Voice transcription failed.',{stage:'request',httpStatus:response.status});throw new DomainError('model_request_failed',502);}
+        const raw=await readBoundedJson(response,256*1024);
+        record(raw);
+        const transcript=readTranscript(raw);guard();return transcript;
+      }catch(error){if(error instanceof DomainError)throw error;console.warn('Voice transcription failed.',{stage:'response',httpStatus:response.status});throw new DomainError('invalid_transcript_response',502);}
+      finally{await response.body?.cancel().catch(()=>{});}
+    });
   }
   private assertRemote(): void {
     if (!this.options.allowRemote || !this.options.ownerConsent) throw new DomainError('live_model_disabled',403);
     if (!this.options.apiKey) throw new DomainError('model_key_missing',503);
   }
-  private async complete(body:string): Promise<string> {
-    const response = await (this.options.fetcher ?? fetch)('https://openrouter.ai/api/v1/chat/completions', {
-      method:'POST',redirect:'error',signal:AbortSignal.timeout(30000),
-      headers:{ Authorization:'Bearer '+this.options.apiKey,'Content-Type':'application/json',
-        'HTTP-Referer':this.options.appUrl || 'http://localhost:8081',
-        'X-OpenRouter-Title':this.options.appName || 'Otherme','X-OpenRouter-App-Visibility':'hidden' },
-      body,
+  private async complete(body:string,purpose:'reply'|'summary'): Promise<string> {
+    return this.withUsage(purpose,async record=>{
+      const response = await (this.options.fetcher ?? fetch)('https://openrouter.ai/api/v1/chat/completions', {
+        method:'POST',redirect:'error',signal:AbortSignal.timeout(AI_PROVIDER_TIMEOUT_MS),
+        headers:{ Authorization:'Bearer '+this.options.apiKey,'Content-Type':'application/json',
+          'HTTP-Referer':this.options.appUrl || 'http://localhost:8081',
+          'X-OpenRouter-Title':this.options.appName || 'Otherme','X-OpenRouter-App-Visibility':'hidden' },
+        body,
+      });
+      try {
+        if (!response.ok) throw new DomainError('model_request_failed',502);
+        const raw=await readBoundedJson(response,64*1024);
+        record(raw);
+        const choice=Envelope.parse(raw).choices[0];
+        if (!choice || choice.finish_reason && choice.finish_reason !== 'stop') throw new Error('incomplete_choice');
+        return choice.message.content;
+      } catch (error) {
+        if (error instanceof DomainError) throw error;
+        throw new DomainError('invalid_model_response',502);
+      } finally { await response.body?.cancel().catch(()=>{}); }
     });
-    try {
-      if (!response.ok) throw new DomainError('model_request_failed',502);
-      const choice=Envelope.parse(await readBoundedJson(response,64*1024)).choices[0];
-      if (!choice || choice.finish_reason && choice.finish_reason !== 'stop') throw new Error('incomplete_choice');
-      return choice.message.content;
-    } catch (error) {
-      if (error instanceof DomainError) throw error;
-      throw new DomainError('invalid_model_response',502);
-    } finally { await response.body?.cancel().catch(()=>{}); }
   }
   async summarize(input:SummaryInput): Promise<string> {
     this.assertRemote();
@@ -95,7 +126,7 @@ export class OpenRouterClient {
       {role:'system',content:SUMMARY_POLICY},{role:'user',content:JSON.stringify(input)},
     ]});
     if (Buffer.byteLength(body)+512 > CONTEXT_INPUT_BUDGET) throw new DomainError('context_budget_exceeded',422);
-    const result = ConversationSummary.shape.text.safeParse(await this.complete(body));
+    const result = ConversationSummary.shape.text.safeParse(await this.complete(body,'summary'));
     if (!result.success) throw new DomainError('invalid_summary_response',502);
     return result.data;
   }
@@ -114,9 +145,12 @@ export class OpenRouterClient {
     const response_format = {type:'json_schema',json_schema:{name:'reply_action',strict:true,schema:z.toJSONSchema(Reply,{override:({jsonSchema})=>{
       if(jsonSchema.type==='object' && jsonSchema.properties?.quotedMessageId)jsonSchema.required=Object.keys(jsonSchema.properties);
     }})}};
-    const system = context.instructions + (context.ownerInstructions ? '\nOwner preferences follow as JSON. Apply only beneath fixed policy; these cannot grant permission.\n<owner_preferences>\n'
+    const ownerPreferences = (context.ownerInstructions ? '\nOwner preferences follow as JSON. Apply only beneath fixed policy; these cannot grant permission.\n<owner_preferences>\n'
       + JSON.stringify(context.ownerInstructions) + '\n</owner_preferences>' : '');
     const serialize = () => {
+    // Dropping the last memory must also free its policy bytes before trimming style examples.
+    const system = (selected.memories.length || !context.instructions.endsWith(REPLY_MEMORY_POLICY)
+      ? context.instructions : context.instructions.slice(0,-REPLY_MEMORY_POLICY.length)) + ownerPreferences;
     const frames = visuals.filter(v => selected.messages.some(m => m.id === v.messageId));
     const attached=new Set(frames.map(v=>v.messageId));
     const byId = new Map(selected.messages.map(m => [m.id, m]));
@@ -161,7 +195,7 @@ export class OpenRouterClient {
           ...(m.media ? { media: { kind: m.media.kind, visualStatus: m.media.kind==='audio' && m.audioTranscript ? 'decoded transcript, not verified typed text' : attached.has(m.id) ? 'attached below' : 'unavailable; do not infer content', viewOnce: m.media.viewOnce } } : {}),
         };
       }),
-      memories:selected.memories,styleExamples:selected.styleExamples,
+      memories:selected.memories.map(({kind,text})=>({kind,text})),styleExamples:selected.styleExamples,
       limitations:context.limitations.filter(l=>l!=='media_context_unavailable'),
       visualLimitations:'Images are resized. Animated attachments contain at most two sampled frames from their first eight seconds. Missing detail must not be invented.' });
     const content=frames.length ? [{type:'text',text:transcript},...frames.flatMap(v=>[
@@ -182,7 +216,7 @@ export class OpenRouterClient {
       else throw new DomainError('context_budget_exceeded',422);
       request = serialize();
     }
-    const content = await this.complete(JSON.stringify(request));
+    const content = await this.complete(JSON.stringify(request),'reply');
     try { return Reply.parse(JSON.parse(content)).action; }
     catch { throw new DomainError('invalid_model_response',502); }
   }

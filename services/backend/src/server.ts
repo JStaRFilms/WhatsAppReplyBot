@@ -4,8 +4,8 @@ import cors from '@fastify/cors';
 import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
-import { Action, OwnerAction, DomainError, Workflow, WRITING_STYLE_EXTRACTION_PROMPT, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
-import { MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContinuityResetInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
+import { Action, OwnerAction, AiSpendingError, DomainError, Workflow, WRITING_STYLE_EXTRACTION_PROMPT, TranscriptRetry, requiredContextMessageIds, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
+import { ContactMemoryInput, MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContinuityResetInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
 import { ProfileRegistry, bounded } from './profiles.ts';
 import { assistantTurn, attention } from './assistant.ts';
 import { draftBudget, draftGenerator, type RemoteModel } from './draft-model.ts';
@@ -72,7 +72,8 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     if(decision==='none' || flow.groupUnknown(c.id))return;
     let draft;
     try{draft=await generateDraft(c.id,'window-'+message.id+':'+c.workflowVersion,decision==='auto'?'auto_reply':'background');}
-    catch(error){if(error instanceof DomainError && ['stale_workflow','stale_draft','ai_access_denied','model_consent_revoked',
+    catch(error){if(error instanceof AiSpendingError)return;
+      if(error instanceof DomainError && ['stale_workflow','stale_draft','ai_access_denied','model_consent_revoked',
       'draft_awaiting_review','draft_generation_in_progress','contact_draft_limit','account_draft_limit','no_inbound_message'].includes(error.code))return;throw error;}
     if(decision!=='auto' || blocked() || !isCurrent() || whatsapp && whatsapp.snapshot().state!=='connected')return;
     const current=flow.effectiveConversation(c.id);const allowance=options.store.grants(accountId,c.id).find(g=>g.state==='active');
@@ -359,6 +360,15 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     ...(z.object({extractionPrompt:z.literal('1')}).safeParse(request.query).success ? {extractionPrompt:WRITING_STYLE_EXTRACTION_PROMPT} : {})}));
   app.post('/v1/owner-instructions', {bodyLimit:80*1024}, async request => flow.setOwnerInstructions(OwnerInstructionsInput.parse(request.body)));
   app.get('/v1/conversations/:id/continuity', async request => flow.continuity(Id.parse(request.params).id));
+  // Installed clients validate the original response with a strict schema.
+  const memoryResponse = (query:unknown, collection:ReturnType<Workflow['contactMemories']>) => {
+    const {replyConsent,...legacy} = collection;
+    return z.object({replyConsent:z.literal('1')}).safeParse(query).success ? collection : legacy;
+  };
+  app.get('/v1/conversations/:id/memories', async request =>
+    memoryResponse(request.query,flow.contactMemories(Id.parse(request.params).id)));
+  app.post('/v1/conversations/:id/memories', async request =>
+    memoryResponse(request.query,flow.changeContactMemory(Id.parse(request.params).id,ContactMemoryInput.parse(request.body))));
   app.post('/v1/conversations/:id/continuity/reset', async request =>
     flow.resetContinuity(Id.parse(request.params).id,ContinuityResetInput.parse(request.body).requestId));
   app.get('/v1/contact-names', async () => options.store.contactNameSettings(accountId));
@@ -491,10 +501,68 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     const {requestId} = DismissStaleDraftsInput.parse(request.body);
     return flow.dismissStaleDrafts(requestId);
   });
+  app.post('/v1/ai-usage/limits', async request => {
+    const {requestId,expected,...limits}=Request.loose().parse(request.body);
+    return options.store.saveAiLimits(accountId,requestId,limits,expected);
+  });
+  app.get('/v1/ai-usage/periods', async () => options.store.aiUsagePeriods(accountId,now()));
+  app.get('/v1/conversations/:id/ai-usage/periods', async request => {
+    const {id}=Id.parse(request.params);
+    flow.conversation(id);
+    return options.store.aiUsagePeriods(accountId,now(),options.store.historyGroup(accountId,id).memberIds);
+  });
+  app.get('/v1/ai-usage', async () => options.store.aiUsage(accountId));
+  app.get('/v1/conversations/:id/ai-usage', async request => {
+    const {id}=Id.parse(request.params);
+    flow.conversation(id);
+    return options.store.aiUsage(accountId,options.store.historyGroup(accountId,id).memberIds);
+  });
   app.get('/v1/conversations/:id/draft-budget', async request => {
     const {id} = Id.parse(request.params);
     flow.conversation(id);
     return draftBudget(flow,options.store.historyGroup(accountId,id).memberIds,now(),accountBackgroundDraftLimit);
+  });
+  function retryContext(id:string) {
+    flow.assertFreshAction(id);
+    const c=flow.effectiveConversation(id);
+    const epoch=options.store.contextSourceEpoch(accountId,id,now());
+    const historyRevision=options.store.historyGroup(accountId,id).revision;
+    const guard=()=>{
+      const current=flow.effectiveConversation(id);
+      if(!options.remoteModel?.transcribe || !options.store.modelConsent(accountId) || !aiAccess(current,accountId)
+        || current.control==='manual' || !inPermittedHours(current,now()))throw new DomainError('ai_access_denied',403);
+      if(flow.groupUnknown(id))throw new DomainError('delivery_unknown');
+      if(current.workflowVersion!==c.workflowVersion || current.policyVersion!==c.policyVersion
+        || options.store.contextSourceEpoch(accountId,id,now())!==epoch
+        || options.store.historyGroup(accountId,id).revision!==historyRevision)throw new DomainError('stale_workflow');
+    };
+    guard();
+    const {messages}=flow.context(id,new Map(),{measureOnly:true});
+    const required=requiredContextMessageIds(messages);
+    return {guard,workflowVersion:c.workflowVersion,notes:messages.filter(m=>required.has(m.id) && m.direction==='inbound' && readableAudio(m,now()))};
+  }
+  app.get('/v1/conversations/:id/transcript-retry',async request=>{
+    const {id}=Id.parse(request.params);
+    const {notes,workflowVersion}=retryContext(id);
+    return notes.flatMap(note=>{
+      try{
+        const candidate=audio.retryCandidate(note);
+        return candidate ? [{messageId:note.id,attemptId:candidate.attemptId,workflowVersion}] : [];
+      }catch(error){
+        if(error instanceof DomainError && error.code==='media_unavailable')return [];
+        throw error;
+      }
+    });
+  });
+  app.post('/v1/conversations/:id/transcript-retry',async request=>{
+    const {id}=Id.parse(request.params);
+    const body=Request.extend({...TranscriptRetry.shape,confirmCharge:z.literal(true)}).strict().parse(request.body);
+    const {notes,guard,workflowVersion}=retryContext(id);
+    const note=notes.find(m=>m.id===body.messageId);
+    const remote=options.remoteModel;
+    if(!note || !remote?.transcribe || workflowVersion!==body.workflowVersion)throw new DomainError('audio_attempt_unavailable',409);
+    await audio.transcript(note,{transcribe:remote.transcribe,...(remote.asrProvenance ? {asrProvenance:remote.asrProvenance} : {})},guard,body.attemptId);
+    return {completed:true};
   });
   app.post('/v1/conversations/:id/draft', async request => {
     const { id } = Id.parse(request.params); const body = Request.strict().parse(request.body);

@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { proto, type WAMessage } from '@whiskeysockets/baileys';
 import { z } from 'zod';
-import { AudioTranscript, SqliteStore, Workflow, type Message } from '@replybot/core';
+import { AiSpendingError, AudioTranscript, SqliteStore, Workflow, type Message } from '@replybot/core';
 import { AudioService } from '../src/audio.ts';
+import { createApp } from '../src/server.ts';
 import { draftGenerator } from '../src/draft-model.ts';
 import { ASR_PROVENANCE, OpenRouterClient } from '../src/openrouter.ts';
 import { WhatsAppAdapter } from '../src/whatsapp.ts';
@@ -41,6 +42,87 @@ function fixture() {
   const resume=()=>flow.quickControl(chat,'resume','resume-'+flow.conversation(chat).workflowVersion);
   return {store,flow,state,add,source,service,identity,resume};
 }
+test('a spending stop on an explicit retry keeps the original unknown outcome and requires fresh confirmation',async t=>{
+  const f=fixture(),note=f.add(),identity=f.identity(note),service=f.service();
+  t.after(()=>{service.close();f.store.close();});
+  const old=f.store.reserveAsr(identity,null,10000);
+  f.store.unknownAsr(identity.accountId,old);
+  const model={transcribe:async()=>{throw new AiSpendingError('ai_cost_unknown');}};
+  await assert.rejects(service.transcript(note,model,()=>{},old),AiSpendingError);
+  const pending=f.store.asrAttempt(identity,10000);
+  assert.equal(pending?.state,'unknown');
+  assert.notEqual(pending?.attemptId,old);
+  for(const retry of [undefined,old]){
+    await assert.rejects(service.transcript(note,model,()=>{},retry),{code:'audio_attempt_unavailable'});
+  }
+});
+
+test('owner confirmation consumes only the current unknown attempt, including concurrent and lost responses',async t=>{
+  const f=fixture(),note=f.add(),identity=f.identity(note);
+  const scope={profileId:identity.profileId,accountId:f.flow.accountId,revision:7};
+  const headers={authorization:'Bearer synthetic-token','x-otherme-profile':scope.profileId,'x-otherme-revision':'7'};
+  const url='/v1/conversations/'+encodeURIComponent(chat)+'/transcript-retry';
+  let calls=0;
+  const preview=t.mock.method(AudioService.prototype,'preview',async()=>Buffer.from('synthetic-mp3'));
+  const app=createApp({store:f.store,token:'synthetic-token',profileScope:scope,accountId:scope.accountId,
+    whatsapp:{authDir:'unused-ui59-auth'},now:()=>10000,remoteModel:{
+      generate:async()=>assert.fail('retry must not generate a reply'),
+      transcribe:async()=>{if(++calls===1)throw new Error('lost response');return {text:'Synthetic',uncertain:false};},
+    }});
+  try{
+    const attemptId=f.store.reserveAsr(identity,null,10000);
+    const get=()=>app.inject({method:'GET',url,headers});
+    assert.deepEqual((await get()).json(),[]);
+    f.store.unknownAsr(scope.accountId,attemptId);
+    const row={messageId:note.id,attemptId,workflowVersion:f.flow.effectiveConversation(chat).workflowVersion};
+    assert.deepEqual((await get()).json(),[row]);
+    const payload={...row,requestId:'retry',confirmCharge:true};
+    const post=(body=payload,h=headers)=>app.inject({method:'POST',url,headers:h,payload:body});
+    assert.equal((await post(payload,{...headers,authorization:''})).statusCode,401);
+    assert.equal((await post(payload,{...headers,'x-otherme-revision':'6'})).statusCode,409);
+    assert.equal((await post({...payload,confirmCharge:false})).statusCode,422);
+    assert.equal((await post({...payload,messageId:'another'})).statusCode,409);
+    assert.equal((await post({...payload,workflowVersion:0})).statusCode,409);
+    const conversation=f.flow.conversation(chat);
+    f.store.saveConversation({...conversation,control:'manual'});
+    assert.equal((await post()).statusCode,403);
+    f.store.saveConversation(conversation);
+    assert.equal(preview.mock.callCount(),0);
+    const pair=await Promise.all([post(),post({...payload,requestId:'double-click'})]);
+    assert.deepEqual(pair.map(r=>r.statusCode).sort(),[409,502]);
+    assert.equal(calls,1);
+    assert.equal((await post()).statusCode,409);
+    const next=f.store.asrAttempt(identity,10000);assert.ok(next && next.state==='unknown');
+    assert.notEqual(next.attemptId,attemptId);
+    const again={...payload,attemptId:next.attemptId,requestId:'confirmed-again'};
+    assert.deepEqual((await post(again)).json(),{completed:true});
+    assert.equal((await post(again)).statusCode,409);
+    assert.deepEqual((await get()).json(),[]);
+    assert.equal(f.store.asrAttempt(identity,10000)?.transcript?.text,'Synthetic');
+    f.store.saveModelConsent(scope.accountId,false);
+    assert.equal((await post(again)).statusCode,403);
+    assert.equal(calls,2);assert.equal(f.store.outboxes(scope.accountId).length,0);
+  }finally{await app.close();}
+});
+
+test('retry cannot override suppressed or changed sources, or export after guard revocation',async()=>{
+  const f=fixture(),note=f.add(),identity=f.identity(note),audio=f.service();
+  const id=f.store.reserveAsr(identity,null,10000);
+  f.store.unknownAsr(identity.accountId,id);
+  const model={transcribe:async()=>assert.fail('must not export')};
+  try{
+    let allowed=true;
+    const pending=audio.transcript(note,model,()=>{if(!allowed)throw new Error('revoked');},id);
+    allowed=false;await assert.rejects(pending,/revoked/);
+    const changed=new AudioService(async()=>assert.fail('must not download'),()=>true,()=>10000,
+      {store:f.store,profileId:identity.profileId,source:()=>({message:note,contentId:'b'.repeat(64)})});
+    try{await assert.rejects(changed.transcript(note,model,()=>{},id),/audio_attempt_unavailable/);}
+    finally{changed.close();}
+    assert.equal(f.store.asrAttempt(identity,10000)?.state,'suppressed');
+    await assert.rejects(audio.transcript(note,model,()=>{},id),/audio_attempt_unavailable/);
+  }finally{audio.close();f.store.close();}
+});
+
 const Request=z.object({messages:z.array(z.object({role:z.string(),content:z.string()}))});
 const Transcript=z.object({messages:z.array(z.object({id:z.string(),audioTranscript:AudioTranscript.extend({actor:z.string(),source:z.literal('decoded_audio')}).optional()}))});
 function remote(fetcher:typeof fetch) {

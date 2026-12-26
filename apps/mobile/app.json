@@ -4,11 +4,16 @@
     "slug": "whatsapp-reply-bot",
     "scheme": "replybot",
     "version": "0.1.5",
+    "icon": "./assets/icon.png",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "com.jstarstudios.otherme",
       "versionCode": 6,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#131619"
+      },
       "googleServicesFile": "./google-services.json",
       "softwareKeyboardLayoutMode": "resize",
       "blockedPermissions": ["android.permission.SYSTEM_ALERT_WINDOW", "android.permission.READ_MEDIA_AUDIO", "android.permission.WRITE_CONTACTS", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"]
@@ -30,6 +35,7 @@
       ["expo-audio", {"microphonePermission": "Allow Otherme to record voice notes you choose to send.", "enableBackgroundRecording": false, "enableBackgroundPlayback": false}]
     ],
     "web": {
+      "favicon": "./assets/favicon.png",
       "bundler": "metro",
       "output": "single"
     }

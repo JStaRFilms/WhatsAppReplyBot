@@ -7,8 +7,10 @@ const settle=()=>new Promise(resolve=>setImmediate(resolve));
 const digest=text=>require('node:crypto').createHash('sha256').update(text).digest('hex');
 const source={id:'a',text:'Tea',editedAt:17,direction:'inbound',authorship:'contact_written',source:'live',occurredAt:1};
 const entry={id:'a1111111-1111-4111-8111-111111111111',text:'Tea',sourceIds:['a'],kind:'preference',status:'proposed',updatedAt:1};
-const off={revision:0,consent:false,memories:[]};
-const saved={revision:2,consent:true,memories:[entry]};
+const path='/v1/conversations/chat%2Fa/memories?replyConsent=1';
+const off={revision:0,consent:false,replyConsent:false,memories:[]};
+const saved={revision:2,consent:true,replyConsent:false,memories:[entry]};
+const enabled={...saved,revision:3,replyConsent:true};
 function fixture(){
   const h=lifecycleHooks(),calls=[],located=[];
   const request=(path,schema,input,signal)=>{
@@ -29,7 +31,7 @@ function fixture(){
 
 test('without crypto.subtle, proposals reach POST with the reviewed digest and edits use the displayed revision',async()=>{
   const {h,calls,props,located,render,button,press,resolve}=fixture();
-  assert.equal(calls[0].path,'/v1/conversations/chat%2Fa/memories');assert.equal(calls[0].input,undefined);
+  assert.equal(calls[0].path,path);assert.equal(calls[0].input,undefined);
   await resolve(off);press('Enable memory');assert.equal(calls[1].input.consent,true);
   await resolve({...off,revision:1,consent:true});
   props.messages=[source,...[{deleted:true},{source:'unknown'},{statusReply:true},{media:{viewOnce:true}},{reaction:'x'},{contentState:'partial'},
@@ -49,6 +51,42 @@ test('without crypto.subtle, proposals reach POST with the reviewed digest and e
   h.unmount();
 });
 
+test('reply permission needs confirmation and revocation keeps saved entries',async()=>{
+  const {h,calls,render,press,button,resolve}=fixture();await resolve(saved);
+  press('Use memories in replies');
+  assert.ok(nodes(render()).some(n=>String(n.props?.children).includes('up to eight confirmed memories to the model. Proposals are never included.')));
+  press('Cancel');assert.equal(calls.length,1);
+  press('Use memories in replies');const allow=button('Allow memories in replies');allow.onPress();allow.onPress();
+  assert.equal(calls.length,2);assert.equal(calls[1].path,path);
+  assert.deepEqual(calls[1].input,{requestId:'request-1',action:'reply_consent',consent:true,expectedRevision:2});
+  await resolve(enabled);press('Stop using memories in replies');
+  assert.equal(calls[2].path,path);
+  assert.deepEqual(calls[2].input,{requestId:'request-2',action:'reply_consent',consent:false,expectedRevision:3});
+  await resolve({...saved,revision:4});button('View source');button('Use memories in replies');h.unmount();
+});
+
+test('erasing storage while sharing requires confirmation and leaves sharing off',async()=>{
+  const {h,calls,press,button,resolve}=fixture();await resolve(enabled);
+  press('Turn off memory');assert.equal(calls.length,1);press('Erase all and turn off');
+  assert.equal(calls[1].input.action,'consent');assert.equal(calls[1].input.consent,false);
+  await resolve({...off,revision:4});press('Enable memory');await resolve({...off,consent:true,revision:5});
+  button('Use memories in replies');assert.equal(calls.length,3);h.unmount();
+});
+
+test('missing permission blocks edits and a conflict requires fresh opt-in',async()=>{
+  const {h,calls,press,button,resolve,render}=fixture();await resolve({revision:2,consent:true,memories:[entry]});
+  press('Reload memory');render();await resolve(saved);press('Use memories in replies');press('Allow memories in replies');
+  calls[2].reject({code:'memory_revision_conflict'});await settle();press('Reload memory');render();
+  await resolve({...saved,revision:9});button('Use memories in replies');assert.equal(calls.length,4);h.unmount();
+});
+
+test('switching profiles dismisses confirmation and ignores late permission responses',async()=>{
+  const {h,calls,app,press,button,resolve,render}=fixture();await resolve(saved);press('Use memories in replies');
+  app.client={...app.client};render();await resolve(saved);press('Use memories in replies');press('Allow memories in replies');
+  app.client={...app.client};render();await resolve(saved);calls[2].resolve(enabled);await settle();
+  button('Use memories in replies');h.unmount();
+});
+
 test('reject removes a proposal and disabling needs a separate erase confirmation',async()=>{
   const {h,calls,press,resolve}=fixture();await resolve(saved);press('Reject');assert.equal(calls[1].input.action,'reject');
   await resolve({...saved,revision:3,memories:[]});press('Turn off memory');press('Cancel');assert.equal(calls.length,2);
@@ -66,6 +104,6 @@ test('read failure and revision conflict require a fresh read, never an automati
 test('account and chat changes discard pending reads, editors and late writes',async()=>{
   const {h,calls,app,props,press,button,resolve,render}=fixture();app.client={...app.client};render();assert.ok(calls[0].signal.aborted);
   await resolve(saved);calls[0].resolve(off);await settle();press('Correct');press('Save correction');
-  props.conversationId='other';render();assert.equal(calls[3].path,'/v1/conversations/other/memories');
+  props.conversationId='other';render();assert.equal(calls[3].path,'/v1/conversations/other/memories?replyConsent=1');
   await resolve(off);calls[2].resolve(saved);await settle();button('Enable memory');h.unmount();assert.ok(calls[3].signal.aborted);
 });

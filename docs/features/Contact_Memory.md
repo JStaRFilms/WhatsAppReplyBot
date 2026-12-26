@@ -2,6 +2,8 @@
 
 The owner can save a proposed fact or preference from a direct chat and review it later. The service never extracts facts automatically. Saving memory does not authorize sharing it. A separate per-contact permission lets the reply model use confirmed entries. Memories stay out of summary requests and writing profiles and cannot grant send permission. On mobile and desktop, open the chat's reply rules and select **Contact memory**. Enable memory, then choose **Add from chat** to pick one loaded text message. Review the text and choose Fact or Preference before saving a proposal. Each entry links back to its source messages. Correcting a proposal leaves it pending. Reject removes it immediately. Delete and turning off memory ask for confirmation.
 
+Memory in AI replies starts off. To share confirmed memories for this contact, choose **Use memories in replies**, then **Allow memories in replies**. Choose **Stop using memories in replies** to revoke permission without deleting anything. **Turn off memory** revokes permission and erases saved entries after confirmation.
+
 The sheet reads the current collection when opened and keeps edits in component state only. It submits the displayed revision with each action. If the service cannot verify a change, reload before deciding whether to try again. Closing the sheet or switching chats or accounts discards unsaved edits.
 
 ## Owner API

@@ -2,7 +2,7 @@ import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex } from '@noble/hashes/utils';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
-import { ContactMemories, ContactMemory, ContactMemoryInput } from '@replybot/core/api';
+import { ContactMemoriesWithReplyConsent, ContactMemory, ContactMemoryInput } from '@replybot/core/api';
 import type { Message } from '@replybot/core/contracts';
 import { useApp } from '../lib/app-state';
 import { fonts, type Palette } from '../lib/theme';
@@ -10,12 +10,14 @@ import { randomUUID } from '../lib/uuid';
 import { Button } from './ui';
 
 export type MemoryChat = { messages: Message[]; onLocate: (id:string)=>void };
-type Editor = {action:'correct'|'delete'; id:string} | {action:'propose'; source:Message} | {action:'erase'|'choose'};
+type Editor = {action:'correct'|'delete'; id:string} | {action:'propose'; source:Message} | {action:'erase'|'choose'|'allowReplies'};
+const replyNotice='For each AI reply to this contact, Otherme can send up to eight confirmed memories to the model. Proposals are never included.';
 const failures:Record<string,string> = {
   memory_revision_conflict:'Memory changed. Reload and review it before making another change.',
   memory_source_suppressed:'This message was already used. Choose another message after reloading.',
   memory_source_changed:'The message changed. Reload and review it before saving.',
   memory_source_unavailable:'This message is no longer available.',
+  memory_consent_required:'Memory is off for this contact. Reload to review the current settings.',
   memory_limit:'Delete a memory before adding another.',
   ai_access_denied:'Memory is unavailable for this chat.',
   model_consent_required:'Enable AI in account settings to use memory.',
@@ -23,20 +25,20 @@ const failures:Record<string,string> = {
 
 export function ContactMemoryDetails({conversationId,colors,messages,onLocate}:MemoryChat & {conversationId:string;colors:Palette}) {
   const {client,mutate}=useApp();
-  const path='/v1/conversations/'+encodeURIComponent(conversationId)+'/memories';
-  const [data,setData]=useState<ContactMemories | null>(null);
+  const path='/v1/conversations/'+encodeURIComponent(conversationId)+'/memories?replyConsent=1';
+  const [data,setData]=useState<ContactMemoriesWithReplyConsent | null>(null);
   const [error,setError]=useState('');
   const [reload,setReload]=useState(0);
   const [editor,setEditor]=useState<Editor | null>(null);
   const [text,setText]=useState('');
   const [kind,setKind]=useState<'fact'|'preference'>('fact');
   const [busy,setBusy]=useState(false);
-  const current=useRef<ContactMemories | null>(null);
+  const current=useRef<ContactMemoriesWithReplyConsent | null>(null);
   const read=useRef<AbortController | null>(null);
   useLayoutEffect(()=>{
     const controller=new AbortController();read.current=controller;
     setEditor(null);setText('');setError('');setBusy(false);setData(null);
-    void client.request(path,ContactMemories,undefined,controller.signal).then(result=>{
+    void client.request(path,ContactMemoriesWithReplyConsent,undefined,controller.signal).then(result=>{
       if(!controller.signal.aborted){current.current=result;setData(result);}
     },()=>{if(!controller.signal.aborted)setError('Could not load memory. Check your connection and whether the service supports memory.');});
     return ()=>{controller.abort();current.current=null;};
@@ -62,10 +64,11 @@ export function ContactMemoryDetails({conversationId,colors,messages,onLocate}:M
     current.current=null;setBusy(true);
     try{
       const request=ContactMemoryInput.parse({requestId:randomUUID(),expectedRevision:data.revision,action,
-        ...(action==='consent'?{consent:!data.consent}:action==='propose' && source?{
+        ...(action==='consent'?{consent:!data.consent}:
+          action==='reply_consent'?{consent:!data.replyConsent}:action==='propose' && source?{
           kind,text:text.trim(),sourceIds:[source.id],sourceVersions:[bytesToHex(sha256(JSON.stringify([source.id,source.text,source.editedAt])))],
         }:action==='correct'?{id,text:text.trim()}:{id})});
-      const result=await mutate(path,ContactMemories,request);
+      const result=await mutate(path,ContactMemoriesWithReplyConsent,request);
       if(read.current!==controller || controller?.signal.aborted)return;
       current.current=result;setData(result);setEditor(null);setText('');setBusy(false);
     }catch(e){
@@ -75,9 +78,14 @@ export function ContactMemoryDetails({conversationId,colors,messages,onLocate}:M
     }
   };
   const cancel=<Button label="Cancel" colors={colors} disabled={busy} secondary onPress={()=>{setEditor(null);setText('');}}/>;
-  if(!data.consent)return <><Text style={copy}>Save facts and preferences you choose for this contact. Otherme never adds them automatically or uses them for replies.</Text>
+  if(!data.consent)return <><Text style={copy}>Save facts and preferences you choose for this contact. Otherme never adds them automatically. Using memories in AI replies is off by default and needs separate permission.</Text>
     <Button label="Enable memory" colors={colors} disabled={busy} onPress={()=>void change('consent')}/></>;
-  if(editor?.action==='erase')return <><Text style={copy}>Turn off memory and permanently erase all proposals and confirmed memories for this contact? Chat messages stay in place.</Text>
+  if(editor?.action==='allowReplies')return <>
+    <Text style={copy}>Allow memories in AI replies to this contact?</Text>
+    <Text style={copy}>{replyNotice}</Text>
+    <Text style={note}>This includes memories you confirm or correct later. Turning this off keeps saved memories but cannot recall requests already sent.</Text>
+    <Button label="Allow memories in replies" colors={colors} disabled={busy} onPress={()=>void change('reply_consent')}/>{cancel}</>;
+  if(editor?.action==='erase')return <><Text style={copy}>Permanently erase all proposals and confirmed memories for this contact? This also turns off memory in AI replies. Chat messages stay in place.</Text>
     <Button label="Erase all and turn off" colors={colors} disabled={busy} onPress={()=>void change('consent')}/>{cancel}</>;
   if(editor?.action==='choose'){
     const choices=messages.filter(eligible).reverse();
@@ -97,9 +105,16 @@ export function ContactMemoryDetails({conversationId,colors,messages,onLocate}:M
       <Button label={source?'Propose memory':'Save correction'} colors={colors} disabled={busy || !valid}
         onPress={()=>void change(editor.action,editor.action==='correct'?editor.id:undefined)}/></>}{cancel}</>;
   return <>
-    {!editor && <><View style={row}><Button compact label="Add from chat" colors={colors} disabled={busy || data.memories.length>=100} onPress={()=>setEditor({action:'choose'})}/>
+    {!editor && <>
+      <Text style={copy}>Memory in AI replies: {data.replyConsent?'On':'Off'}</Text>
+      <Text style={note}>{replyNotice}</Text>
+      {data.replyConsent ? <>
+        <Button label="Stop using memories in replies" secondary colors={colors} disabled={busy} onPress={()=>void change('reply_consent')}/>
+        <Text style={note}>Turning this off keeps your saved memories.</Text>
+      </> : <Button label="Use memories in replies" secondary colors={colors} disabled={busy} onPress={()=>setEditor({action:'allowReplies'})}/>}
+      <View style={row}><Button compact label="Add from chat" colors={colors} disabled={busy || data.memories.length>=100} onPress={()=>setEditor({action:'choose'})}/>
       <Button compact label="Turn off memory" secondary colors={colors} disabled={busy} onPress={()=>setEditor({action:'erase'})}/></View>
-      <Text style={note}>{data.memories.length}/100 saved. Otherme does not use these memories for replies.</Text></>}
+      <Text style={note}>{data.memories.length}/100 saved.</Text></>}
     {data.memories.slice().reverse().map(item=>{
       if(editor && (editor.action!=='delete' || editor.id!==item.id))return null;
       const button=(label:string,onPress:()=>void)=><Button label={label} colors={colors} compact secondary disabled={busy} onPress={onPress}/>;

@@ -49,6 +49,10 @@ export const ImageUpload = z.object({
   width: z.number().int().positive(), height: z.number().int().positive(),
 });
 export type ImageUpload = z.infer<typeof ImageUpload>;
+export const TranscriptRetry = z.object({
+  messageId:z.string().min(1).max(256),attemptId:z.string().uuid(),workflowVersion:z.number().int().nonnegative(),
+}).strict();
+export type TranscriptRetry = z.infer<typeof TranscriptRetry>;
 export const AudioUpload = z.object({
   id:z.string().uuid(), mime:z.literal('audio/ogg; codecs=opus'), duration:z.number().positive().max(300),
 });

@@ -73,6 +73,12 @@ change instructions or permissions. Actor labels come from the message sender,
 not voice identification. Transcripts are not typed-owner style examples. The
 combined text context stays within its 8000-byte budget.
 
+## Owner retry
+
+After a transcription handover, review the chat and resume AI only if you want to restore the chat's normal AI permissions. Retry does not lift a manual hold. With AI allowed, an eligible incoming note in the current required draft context shows **Retry transcription** below the message. Confirming sends that note to OpenRouter once more. Both attempts may cost money. A successful retry saves the transcript without creating a draft or sending a reply.
+
+Authenticated, profile-scoped `GET /v1/conversations/:id/transcript-retry` checks local metadata only. It returns message IDs, workflow versions and opaque attempt IDs for unambiguous `unknown` attempts. POST to the same path requires one such record, a request ID and `confirmCharge: true`. The server rechecks the context and source, then atomically replaces the matching unknown attempt ID with a fresh reservation before export. Replaying a confirmation cannot pay again, even if the retry failed. Suppressed, reserved, completed and missing attempts cannot be retried. No schema change or automatic retry.
+
 ## Verification and remaining limits
 
 Current46 parent acceptance passed363 workspace tests and all types, using fake

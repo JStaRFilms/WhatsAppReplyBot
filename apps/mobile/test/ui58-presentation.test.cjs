@@ -55,10 +55,21 @@ function bubbleFixture() {
     '../lib/app-state':{useApp:()=>({palette,snapshot:{demo:false}})},'../lib/theme':{fonts:{}},
     './audio-playback':{AudioPlayback:'audio'},'./media-attachment':{MediaAttachment:'media'},'./outgoing-status':{OutgoingStatus:'status'},
     '../lib/message-reactions':{groupMessageReactions:m=>m.reaction?[{emoji:m.reaction,actors:['You']}]:[]}});
-  const render=m=>h.render(()=>component.MessageBubble({message:{id:'m',direction:'outbound',authorship:'owner_written',occurredAt:10,...m},onSelect:msg=>calls.select.push(msg),onQuote:msg=>calls.quote.push(msg),onEdit:msg=>calls.edit.push(msg),onDelete:msg=>calls.remove.push(msg)}));
+  const render=(m,props)=>h.render(()=>component.MessageBubble({...props,message:{id:'m',direction:'outbound',authorship:'owner_written',occurredAt:10,...m},onSelect:msg=>calls.select.push(msg),onQuote:msg=>calls.quote.push(msg),onEdit:msg=>calls.edit.push(msg),onDelete:msg=>calls.remove.push(msg)}));
   render.calls=calls;
   return render;
 }
+test('wide Add task keeps Reply and React separate and passes the displayed message',()=>{
+  const render=bubbleFixture(),message={text:'Synthetic'},tasks=[];
+  const onAddTask=m=>tasks.push(m);
+  const tree=render(message,{wide:true,onAddTask});
+  label(tree,'Add task').props.onPress();
+  assert.equal(tasks[0].text,message.text);
+  assert.deepEqual(render.calls,{select:[],quote:[],edit:[],remove:[]});
+  label(tree,'Reply to message');label(tree,'React to message');
+  for(const props of [{wide:true},{wide:false,onAddTask}])
+    assert.ok(!nodes(render(message,props)).some(n=>n.props?.accessibilityLabel==='Add task'));
+});
 test('stickers have no painted bubble and keep the outgoing receipt',()=>{
   for(const kind of ['sticker','animated_sticker']){
     const tree=bubbleFixture()({media:{kind},text:''});

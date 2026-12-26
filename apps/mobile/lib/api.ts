@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { randomUUID } from './uuid';
 import { Conversation, Draft, Outbox, Message, ImageUpload, AudioUpload, TranscriptRetry } from '@replybot/core/contracts';
+import { TaskSourceInput, TaskSource, TaskListInput, TaskPage, TaskMutation, TaskReceipt } from '@replybot/core/api';
 import { ProfileScope, ProfileOperation, SessionDiscovery, HistoryPage, CatchUpInput, CatchUpDigest, MessageSearchInput, MessageSearchPage, MessageSearchSource, MediaSource, DismissAllDraftsResult, MessageMutationResult, type MediaVariant } from '@replybot/core/api';
 export const PauseResult = z.object({ acknowledged: z.literal(true), conversation: Conversation });
 export const DecisionResult = z.object({ draft: Draft.nullable().optional(), outbox: Outbox.nullable().optional(), simulated: z.boolean().optional() });
@@ -11,9 +12,14 @@ export type History=z.infer<typeof History>;
 const searchPath = '/v1/message-search';
 const openSearchPath = '/v1/message-search/open';
 const reviewPath = '/v1/reviews';
+const taskPath = '/v1/tasks';
+const taskSourcePath = '/v1/tasks/source';
+const taskListPath = '/v1/tasks/list';
 const scopeErrors = ['profile_scope_changed','profile_transition_in_progress','client_upgrade_required','owner_auth_required'];
 const searchErrors = new Set([...scopeErrors,'message_not_found','invalid_search_cursor','search_source_changed','invalid_search_input']);
 const reviewErrors = new Set([...scopeErrors,'invalid_review_input']);
+const taskErrors = new Set([...scopeErrors,'invalid_task_input','invalid_task_cursor','task_source_changed','task_gone',
+  'task_duplicate','task_changed','request_id_conflict','tasks_unavailable']);
 const Failure = z.object({ error: z.string() });
 const labels: Record<string, string> = {
   composer_has_text: 'Send or clear your draft first.',
@@ -47,6 +53,13 @@ const labels: Record<string, string> = {
   profile_transition_in_progress: 'An account change is still in progress. No action was retried.',
   launcher_restart_required: 'Start the service with the Otherme launcher before changing accounts.',
   profile_busy: 'A send is still in progress. Wait for its outcome before changing accounts.',
+  invalid_task_input: 'Check the task details and try again.',
+  invalid_task_cursor: 'The task list changed. Refresh it to continue.',
+  task_source_changed: 'This message changed or is no longer available.',
+  task_gone: 'This task is no longer available.',
+  task_duplicate: 'You already saved this task for this message.',
+  task_changed: 'This task changed. Refresh it before making more changes.',
+  tasks_unavailable: 'Tasks are unavailable. Try again later.',
   invalid_review_input: 'Check the catch-up time range and try again.',
   review_unavailable: 'Catch-up is unavailable. Try again later.',
   invalid_search_input: 'Check your search and try again.',
@@ -128,7 +141,9 @@ export class ApiClient {
     if(init.signal?.aborted) abort.abort();
     const searchRead = init.method === 'POST' && (path === searchPath || path === openSearchPath);
     const reviewRead = init.method === 'POST' && path === reviewPath;
-    const readOnly = init.method === undefined || init.method === 'GET' || searchRead || reviewRead;
+    const taskRead = path === taskSourcePath || path === taskListPath;
+    const taskRequest = taskRead || path === taskPath;
+    const readOnly = init.method === undefined || init.method === 'GET' || searchRead || reviewRead || taskRead;
     this.requests.set(abort,readOnly);
     const timeout = setTimeout(()=>abort.abort(),path.endsWith('/transcript-retry') && init.method==='POST' ? 100000 : expectedVersion ? 45000 : path === '/v1/snapshot' ? 20000 : 10000);
     const interrupted = () => readOnly
@@ -147,8 +162,9 @@ export class ApiClient {
     void aborted.catch(()=>{});
     const wait = <T,>(work: Promise<T>): Promise<T> => { void work.catch(()=>{}); return Promise.race([work,aborted]); };
     try {
-      const response = await wait(fetch(this.baseUrl.replace(/\/$/,'')+path,{...init,signal:abort.signal}));
+      const response = await wait(fetch(this.baseUrl.replace(/\/$/,'')+path,{...init,...(taskRequest ? {cache:'no-store'} : {}),signal:abort.signal}));
       check();
+      if (taskRequest && response.redirected) throw interrupted();
       if (!response.ok) {
         const endpoint = path.replace(/\?.*$/, '');
         const upgradeRequired = response.status === 426 || (endpoint === '/v1/session' && response.status === 404);
@@ -156,6 +172,13 @@ export class ApiClient {
         const parsed = Failure.safeParse(await wait(response.json().catch(()=>null)));
         check();
         if (parsed.success && !upgradeRequired) code = parsed.data.error;
+        if (taskRequest) {
+          if (response.status === 401) code = 'owner_auth_required';
+          if (!taskErrors.has(code)) {
+            if (!taskRead) throw interrupted();
+            code = 'tasks_unavailable';
+          }
+        }
         // A proxy error page is not an authoritative rejection from Otherme.
         const refreshRead = readOnly && (searchRead || reviewRead || endpoint === '/v1/session' || endpoint === '/v1/snapshot'
           || endpoint.endsWith('/history') || endpoint.endsWith('/history-page'));
@@ -220,13 +243,14 @@ export class ApiClient {
       throw error;
     }
   }
-  private async postRead<T>(path: typeof searchPath | typeof openSearchPath | typeof reviewPath,
-    input: MessageSearchInput | MessageSearchSource | CatchUpInput, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+  private async postRead<T>(path: typeof searchPath | typeof openSearchPath | typeof reviewPath | typeof taskSourcePath | typeof taskListPath,
+    input: unknown, inputSchema: z.ZodType, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
     this.requireScope();
+    const task = path === taskSourcePath || path === taskListPath;
     const review = path === reviewPath;
-    const unavailable = review ? labels.review_unavailable : labels.search_unavailable;
-    const body = (review ? CatchUpInput : path === searchPath ? MessageSearchInput : MessageSearchSource).safeParse(input);
-    if (!body.success) throw new ApiError(review ? 'invalid_review_input' : 'invalid_search_input');
+    const unavailable = task ? labels.tasks_unavailable : review ? labels.review_unavailable : labels.search_unavailable;
+    const body = inputSchema.safeParse(input);
+    if (!body.success) throw new ApiError(task ? 'invalid_task_input' : review ? 'invalid_review_input' : 'invalid_search_input');
     if (signal?.aborted) throw new ReadError(unavailable);
     const result = await this.fetchResponse(path,{
       method:'POST', headers:this.headers('application/json'), body:JSON.stringify(body.data), signal, redirect:'error',
@@ -237,16 +261,34 @@ export class ApiClient {
     return parsed.data;
   }
   searchMessages(input: MessageSearchInput, signal?: AbortSignal): Promise<MessageSearchPage> {
-    return this.postRead(searchPath,input,MessageSearchPage,signal);
+    return this.postRead(searchPath,input,MessageSearchInput,MessageSearchPage,signal);
   }
   openSearchSource(source: MessageSearchSource, signal?: AbortSignal): Promise<HistoryPage> {
-    return this.postRead(openSearchPath,source,HistoryPage,signal);
+    return this.postRead(openSearchPath,source,MessageSearchSource,HistoryPage,signal);
   }
   catchUp(input: CatchUpInput, signal?: AbortSignal): Promise<CatchUpDigest> {
-    return this.postRead(reviewPath,input,CatchUpDigest,signal);
+    return this.postRead(reviewPath,input,CatchUpInput,CatchUpDigest,signal);
+  }
+  taskSource(input: TaskSourceInput, signal?: AbortSignal): Promise<TaskSource> {
+    return this.postRead(taskSourcePath,input,TaskSourceInput,TaskSource,signal);
+  }
+  listTasks(input: TaskListInput, signal?: AbortSignal): Promise<TaskPage> {
+    return this.postRead(taskListPath,input,TaskListInput,TaskPage,signal);
+  }
+  async mutateTask(input: TaskMutation): Promise<TaskReceipt> {
+    this.requireScope();
+    const body = TaskMutation.safeParse(input);
+    if (!body.success) throw new ApiError('invalid_task_input');
+    const result = await this.fetchResponse(taskPath,{
+      method:'POST', headers:this.headers('application/json'), body:JSON.stringify(body.data), redirect:'error',
+    },'json');
+    const receipt = TaskReceipt.safeParse(result);
+    if (this.revoked || !receipt.success || receipt.data.deleted !== (body.data.action === 'delete')
+      || (body.data.action !== 'create' && receipt.data.id !== body.data.id)) throw new UnconfirmedMutationError(this.revoked);
+    return receipt.data;
   }
   async session(signal?: AbortSignal): Promise<SessionDiscovery> {
-    const result = await this.fetchResponse('/v1/session?capabilities=1&historyMedia=1&continuity=1&writingGuidance=1&messageSearch=1&catchUp=1',{headers:this.headers(),signal},'json');
+    const result = await this.fetchResponse('/v1/session?capabilities=1&historyMedia=1&continuity=1&writingGuidance=1&messageSearch=1&catchUp=1&tasks=1',{headers:this.headers(),signal},'json');
     this.assertActive();
     const parsed = SessionDiscovery.safeParse(result);
     if (!parsed.success) throw new ApiError('client_upgrade_required');

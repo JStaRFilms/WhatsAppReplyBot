@@ -5,6 +5,7 @@ import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { Action, OwnerAction, AiSpendingError, DomainError, Workflow, WRITING_STYLE_EXTRACTION_PROMPT, TranscriptRetry, requiredContextMessageIds, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
+import { TaskListInput, TaskMutation, TaskSourceInput } from '@replybot/core/api';
 import { CatchUpInput, MessageSearchInput, MessageSearchSource, WritingGuidanceInput, ContactMemoryInput, MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContinuityResetInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
 import { ProfileRegistry, bounded } from './profiles.ts';
 import { assistantTurn, attention } from './assistant.ts';
@@ -32,6 +33,8 @@ const logoutRoute = '/v1/auth/logout';
 const logoutOthersRoute = '/v1/auth/logout-others';
 const authRoutes = new Set([loginRoute, logoutRoute, logoutOthersRoute]);
 const emptyBody = z.object({}).strict();
+const taskErrors = new Set(['owner_auth_required','profile_transition_in_progress','profile_scope_changed',
+  'invalid_task_input','invalid_task_cursor','task_source_changed','task_duplicate','task_changed','task_gone','request_id_conflict']);
 const ownerAuthRequired = () => new DomainError('owner_auth_required', 401);
 export function createApp(options: { store: SqliteStore; token: string; accountId?: string; profileScope?: ProfileScope;
   profiles?: { registry: ProfileRegistry; onQuiesced?: (operation: ProfileOperation) => Promise<void>; activation?: boolean; drainTimeoutMs?: number };
@@ -227,6 +230,13 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     if (request.routeOptions.url === '/v1/contact-names/import' && error && typeof error === 'object'
       && 'code' in error && error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') return reply.code(413).send({error:'body_too_large'});
     const route = request.routeOptions.url;
+    if (route==='/v1/tasks' || route==='/v1/tasks/list' || route==='/v1/tasks/source') {
+      if (error instanceof DomainError && taskErrors.has(error.code)) return reply.code(error.status).send({error:error.code});
+      if (error && typeof error==='object' && 'statusCode' in error
+        && (error.statusCode===400 || error.statusCode===413 || error.statusCode===415))
+        return reply.code(422).send({error:'invalid_task_input'});
+      return reply.code(503).send({error:'tasks_unavailable'});
+    }
     if ((route==='/v1/reviews' || route==='/v1/message-search' || route==='/v1/message-search/open') && error && typeof error==='object' && 'statusCode' in error
       && (error.statusCode===400 || error.statusCode===413 || error.statusCode===415))
       return reply.code(422).send({error:route==='/v1/reviews'?'invalid_review_input':'invalid_search_input'});
@@ -246,7 +256,7 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     const read = options.store.historyRead(accountId,base.conversations);
     const effective = flow.effectiveConversations(read,base.outbox,at);
     // Store reads already validate persisted records. Rebuild projections on every poll.
-    return { ...base, profileScope:scope, serverTime:at, demo: !whatsapp, connection: whatsapp?.snapshot().state ?? 'disconnected', model: options.remoteModel ? 'openai/gpt-6-luna' : 'local-demo',
+    return { ...base, taskErasureVersion:options.store.tasks.erasureVersion(accountId), profileScope:scope, serverTime:at, demo: !whatsapp, connection: whatsapp?.snapshot().state ?? 'disconnected', model: options.remoteModel ? 'openai/gpt-6-luna' : 'local-demo',
       modelConsent: options.store.modelConsent(accountId), unreadCounts:options.store.unreadCounts(accountId,read,at),historyVersions:options.store.historyVersions(accountId,read),
       conversations:base.conversations.map(c=>options.store.historyGroup(accountId,c.id,read).id===c.id ? flow.effectiveConversation(c.id,read,at):c),
       historyGroups:effective.map(c=>({...options.store.historyGroup(accountId,c.id,read),aiBlocked:!aiAccess(c,accountId) || c.control==='manual' || !inPermittedHours(c,at)})),
@@ -300,6 +310,7 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     label: registry?.list().find(p => p.profileId === scope.profileId)?.label ?? 'Original account', transition: registry?.current() ?? null,
     ...(z.object({ capabilities: z.literal('1') }).safeParse(request.query).success ? { capabilities: { pcQrDisplay, desktopBrowser, ownerInstructions: true, contactBookNames: true,
       ...(z.object({historyMedia:z.literal('1')}).safeParse(request.query).success ? {historyPaging:true,privateMediaCache:true} : {}),
+      ...(z.object({tasks:z.literal('1')}).safeParse(request.query).success ? {tasks:true} : {}),
       ...(z.object({catchUp:z.literal('1')}).safeParse(request.query).success ? {catchUp:true} : {}),
       ...(z.object({messageSearch:z.literal('1')}).safeParse(request.query).success ? {messageSearch:true} : {}),
       ...(z.object({continuity:z.literal('1')}).safeParse(request.query).success ? {conversationContinuity:true} : {}),
@@ -444,12 +455,33 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     // A session admitted before body parsing may have expired or been revoked.
     if (publicPeers.has(request) && !ownerSessions?.authenticate(request.headers.authorization)) throw ownerAuthRequired();
   };
-  app.post('/v1/reviews',async request=>{
+  const checkActiveSession=(request:FastifyRequest)=>{
     checkHistorySession(request);
     if (blocked()) throw new DomainError('profile_transition_in_progress',409);
     const active=registry?.scope();
     if (active && (active.profileId!==scope.profileId || active.revision!==scope.revision || active.accountId!==accountId))
       throw new DomainError('profile_scope_changed',409);
+  };
+  app.post('/v1/tasks/source',async request=>{
+    checkActiveSession(request);
+    const input=TaskSourceInput.safeParse(request.body);
+    if (!input.success) throw new DomainError('invalid_task_input',422);
+    return options.store.tasks.source(accountId,input.data,now());
+  });
+  app.post('/v1/tasks/list',async request=>{
+    checkActiveSession(request);
+    const input=TaskListInput.safeParse(request.body);
+    if (!input.success) throw new DomainError('invalid_task_input',422);
+    return options.store.tasks.list(accountId,input.data,now());
+  });
+  app.post('/v1/tasks',async request=>{
+    checkActiveSession(request);
+    const input=TaskMutation.safeParse(request.body);
+    if (!input.success) throw new DomainError('invalid_task_input',422);
+    return options.store.tasks.mutate(accountId,input.data,now());
+  });
+  app.post('/v1/reviews',async request=>{
+    checkActiveSession(request);
     const input=CatchUpInput.safeParse(request.body);
     if (!input.success) throw new DomainError('invalid_review_input',422);
     return options.store.catchUp(accountId,input.data,now());

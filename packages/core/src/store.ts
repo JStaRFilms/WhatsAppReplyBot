@@ -1,3 +1,4 @@
+import { OwnerTaskStore } from './owner-tasks.ts';
 import { MessageSearch } from './message-search.ts';
 import { readCatchUp, reviewWindow } from './catch-up.ts';
 import type { CatchUpDigest, CatchUpInput, MessageSearchInput, MessageSearchSource } from './api.ts';
@@ -89,6 +90,7 @@ function utcPeriods(at:number) {
 
 export class SqliteStore {
   private readonly db: DatabaseSync;
+  readonly tasks: OwnerTaskStore;
   readonly memory: ContactMemoryStore;
   readonly guidance: WritingGuidanceStore;
   constructor(path = ':memory:', private readonly monotonicMs = () => Number(process.hrtime.bigint()/1_000_000n)) {
@@ -196,6 +198,45 @@ export class SqliteStore {
         expires_at REAL,last_used REAL NOT NULL,PRIMARY KEY(account_id,profile_id,source_key,content_id));
       CREATE INDEX IF NOT EXISTS asr_source ON asr_attempts(account_id,conversation_id,transport_id);
       UPDATE asr_attempts SET state='unknown' WHERE state='reserved';`);
+    this.transaction(()=>{
+      const existed=!!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='outbox_transports'").get();
+      this.db.exec(`CREATE TABLE IF NOT EXISTS outbox_transports (
+        outbox_id TEXT NOT NULL, component_index INTEGER NOT NULL,
+        account_id TEXT NOT NULL, conversation_id TEXT NOT NULL, transport_id TEXT NOT NULL,
+        PRIMARY KEY(outbox_id,component_index)) WITHOUT ROWID;`);
+      if (!existed) {
+        this.db.exec(`INSERT INTO outbox_transports(outbox_id,component_index,account_id,conversation_id,transport_id)
+          SELECT o.id,p.key,o.account_id,o.conversation_id,json_extract(p.value,'$.transportId')
+          FROM outbox o,json_each(o.payload,'$.components') p
+          WHERE json_type(o.payload,'$.components')='array'
+            AND CASE WHEN p.type='object' THEN json_type(p.value,'$.transportId') END='text'`);
+      }
+      this.db.exec(`CREATE INDEX IF NOT EXISTS outbox_transports_lookup
+          ON outbox_transports(account_id,conversation_id,transport_id);
+        CREATE TRIGGER IF NOT EXISTS outbox_transports_insert AFTER INSERT ON outbox BEGIN
+          DELETE FROM outbox_transports WHERE outbox_id=NEW.id;
+          INSERT INTO outbox_transports(outbox_id,component_index,account_id,conversation_id,transport_id)
+            SELECT NEW.id,p.key,NEW.account_id,NEW.conversation_id,json_extract(p.value,'$.transportId')
+            FROM json_each(NEW.payload,'$.components') p
+            WHERE json_type(NEW.payload,'$.components')='array'
+              AND CASE WHEN p.type='object' THEN json_type(p.value,'$.transportId') END='text';
+        END;
+        CREATE TRIGGER IF NOT EXISTS outbox_transports_update AFTER UPDATE ON outbox
+        WHEN OLD.id IS NOT NEW.id OR OLD.account_id IS NOT NEW.account_id
+          OR OLD.conversation_id IS NOT NEW.conversation_id OR OLD.payload IS NOT NEW.payload BEGIN
+          DELETE FROM outbox_transports WHERE outbox_id IN (OLD.id,NEW.id);
+          INSERT INTO outbox_transports(outbox_id,component_index,account_id,conversation_id,transport_id)
+            SELECT NEW.id,p.key,NEW.account_id,NEW.conversation_id,json_extract(p.value,'$.transportId')
+            FROM json_each(NEW.payload,'$.components') p
+            WHERE json_type(NEW.payload,'$.components')='array'
+              AND CASE WHEN p.type='object' THEN json_type(p.value,'$.transportId') END='text';
+        END;
+        CREATE TRIGGER IF NOT EXISTS outbox_transports_delete AFTER DELETE ON outbox BEGIN
+          DELETE FROM outbox_transports WHERE outbox_id=OLD.id;
+        END;`);
+    });
+    this.tasks = new OwnerTaskStore(this.db,this,(account,member,id,now)=>
+      this.searchRead(account,now,reader=>reader.ordinaryText(member,id)));
     this.memory = new ContactMemoryStore(this.db,this);
     this.guidance = new WritingGuidanceStore(this.db,this);
     this.pruneAsr(Date.now());
@@ -285,7 +326,7 @@ export class SqliteStore {
       .run(source.accountId,source.profileId,this.asrKey(source),source.contentId);
   }
   // Backend supplies protobuf evidence without introducing transport types into core.
-  inspectHistoryRaw: ((payload: string) => RawHistoryEvidence) | undefined;
+  inspectHistoryRaw: ((payload: string,forTask?:boolean) => RawHistoryEvidence) | undefined;
   private rawEvidence(payload: string | undefined): RawHistoryEvidence {
     if (!payload) return {deleted:false,viewOnce:false,expiresAt:null,mediaIdentity:null};
     if (this.inspectHistoryRaw) return this.inspectHistoryRaw(payload);
@@ -971,6 +1012,8 @@ export class SqliteStore {
     this.memory.resetProposalScope(accountId,canonical);
     this.db.prepare('INSERT INTO wa_aliases(account_id,alias,canonical) VALUES(?,?,?) ON CONFLICT(account_id,alias) DO NOTHING').run(accountId, alias, canonical);
     this.invalidateSearch(accountId);
+    this.tasks.recheck(accountId,alias);
+    this.tasks.recheck(accountId,canonical);
     this.bumpHistory(accountId,canonical,true,previous.revision,previous.sourceEpoch);
     const group=this.historyGroup(accountId,canonical);
     if (group.memberIds.includes(alias)) {
@@ -1011,6 +1054,7 @@ export class SqliteStore {
     }
     if (previous === payload) return;
     this.db.prepare('INSERT INTO wa_messages VALUES(?,?,?,?) ON CONFLICT(account_id,conversation_id,transport_id) DO UPDATE SET payload=excluded.payload').run(accountId, conversationId, transportId, payload);
+    this.tasks.recheck(accountId,this.waCanonical(accountId,conversationId),transportId);
     const evidence=this.searchEvidence(payload);
     // A search-only decoder restriction must not invalidate AI or media state.
     const historyState=(raw:RawHistoryEvidence)=>historyDigest({...raw,searchRestricted:undefined,activityMedia:undefined,plainPlaceholder:undefined});
@@ -1205,6 +1249,11 @@ export class SqliteStore {
     const previous = this.conversation(record.accountId,record.id);
     this.put('conversations', Conversation.parse(record));
     const group = this.historyGroup(record.accountId,record.id);
+    if (!previous || previous.kind!==record.kind || previous.contactId!==record.contactId) {
+      const canonical=this.waCanonical(record.accountId,record.id);
+      if (previous && previous.contactId!==record.contactId) this.tasks.reassign(record.accountId,canonical);
+      else this.tasks.recheck(record.accountId,canonical);
+    }
     if (previous ? previous.contactId!==record.contactId || previous.kind!==record.kind : group.memberIds.length>1)
       this.invalidateSearch(record.accountId);
     if (previous && previous.contactId !== record.contactId) {
@@ -1249,6 +1298,8 @@ export class SqliteStore {
     const changed=!!previous && JSON.stringify(content(previous)) !== JSON.stringify(content(message));
     this.bumpHistory(message.accountId,message.conversationId,changed);
     const group = this.historyGroup(message.accountId,message.conversationId);
+    this.tasks.recheck(message.accountId,group.id,message.transportId);
+    if (previous && previous.transportId!==message.transportId) this.tasks.recheck(message.accountId,group.id,previous.transportId);
     if (changed) this.memory.forgetCandidate(message.accountId,group.id,message.id);
     const duplicate=group.memberIds.length > 1 && !previous && this.eventMessages(message.accountId,group.id,message.transportId).length > 1;
     if (changed || duplicate || previous && previous.transportId!==message.transportId) this.invalidateSearch(message.accountId);
@@ -1369,7 +1420,14 @@ export class SqliteStore {
   saveGrant(record: Grant): void { this.put('delegations', Grant.parse(record)); }
   outboxes(accountId: string, conversationId?: string): Outbox[] { return this.list('outbox', accountId, Outbox, conversationId).map(outbox => this.projectOutbox(outbox)); }
   outbox(accountId: string, id: string): Outbox | undefined { const outbox = this.read('outbox', accountId, id, Outbox); return outbox ? this.projectOutbox(outbox) : undefined; }
-  saveOutbox(record: Outbox): void { const outbox = Outbox.parse(record); this.put('outbox', {...outbox,components:outbox.components.map(({outgoingReceipt: _receipt,...part}) => part)}); }
+  saveOutbox(record: Outbox): void {
+    if (!this.db.isTransaction) {this.transaction(()=>this.saveOutbox(record));return;}
+    const outbox=Outbox.parse(record);
+    const previous=this.read('outbox',record.accountId,record.id,Outbox);
+    this.put('outbox', {...outbox,components:outbox.components.map(({outgoingReceipt: _receipt,...part}) => part)});
+    const transports=new Set([...(previous?.components ?? []),...outbox.components].map(part=>part.transportId));
+    for (const id of transports) if (id) this.tasks.recheck(record.accountId,this.waCanonical(record.accountId,record.conversationId),id);
+  }
   proposal(accountId: string, id: string): Proposal | undefined { return this.read('owner_actions', accountId, id, Proposal); }
   saveProposal(record: Proposal): void { this.put('owner_actions', Proposal.parse(record)); }
   request(accountId: string, id: string): { hash: string; result: unknown } | undefined {

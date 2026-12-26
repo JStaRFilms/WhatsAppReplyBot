@@ -15,3 +15,21 @@ The adapter reads numeric `usage.cost` and integer `usage.prompt_tokens`, `compl
 `GET /v1/ai-usage` returns totals for the active account. `GET /v1/conversations/:id/ai-usage` restricts them to the chat's current same-account history group. Both use the normal bearer and profile checks. Neither accepts an account selector.
 
 The response contains `calls`, `knownCostUsd`, `unknownCostCalls` and `byPurpose`. Each purpose with calls has the same counts and cost plus `purpose` and `reportedTokens`, the sum of available total token counts. Sums are null when no values were reported. Show the unknown count alongside any partial spend.
+
+## Monthly spending controls
+
+The original GET responses stay unchanged. These routes use the same owner authentication and active profile. They never call a model.
+
+- `GET /v1/ai-usage/periods` returns `today`, `month` and `lifetime`, each in the original totals format. It includes `dayStart`, `dayEnd`, `monthStart` and `monthEnd` in Unix milliseconds. UTC calendar periods include the start and exclude the end. Calls count by dispatch start, even if they settle later.
+- `GET /v1/conversations/:id/ai-usage/periods` returns the same periods for the current history group, without account limits.
+- Only the account response includes `limits` with `warningUsd`, `stopUsd`, `warningReached` and `blockedReason`. Show the warning when reported monthly spend reaches the warning threshold. A warning alone never blocks. Show unknown calls separately, even when the warning is false.
+- `POST /v1/ai-usage/limits` replaces both thresholds. Example: `{"requestId":"settings-1","warningUsd":5,"stopUsd":10}`. Each amount must be a positive finite USD number or `null` to disable. Both default to null. The warning cannot exceed the stop. Invalid settings return 422. The response echoes the two amounts. Replaying a request ID returns the original result without changing current settings. Changing its payload returns 409. Refresh the account periods after saving.
+
+SQLite stores one `ai_limits` row per configured account and indexes `ai_usage` by account and start time. With a stop enabled, each OpenRouter reply, summary or transcription checks the current month's ledger and inserts its unknown-cost attempt in one immediate transaction. This includes earlier attempts made with limits off. No database lock spans the fetch. Other calls cannot pass while a cost is outstanding. The final admitted call can exceed the threshold because the provider reports its price only after dispatch. This is not an invoice cap.
+
+`blockedReason` is null when admission is open. Otherwise an owner draft request that needs a new call returns HTTP 429 with the reason in `error`:
+
+- `ai_monthly_limit`: reported spend reached the stop. Raise or disable it, or wait for the next UTC month.
+- `ai_cost_unknown`: wait for an in-flight call to settle and refresh. Missing costs and interrupted calls may remain unknown for the month. Raising the threshold does not clear them. Wait for the next UTC month or explicitly set `stopUsd` to null with a fresh request ID to accept the risk.
+
+A rejection records no provider attempt and never triggers automatic submission. A draft already in progress may have consumed a separate draft attempt or completed earlier calls. A blocked transcription releases its unused reservation. Disabling the stop does not erase the ledger, retry rejected work, or bypass consent and chat permissions. Request a fresh draft after recovery.

@@ -4,7 +4,7 @@ import cors from '@fastify/cors';
 import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
-import { Action, OwnerAction, DomainError, Workflow, WRITING_STYLE_EXTRACTION_PROMPT, TranscriptRetry, requiredContextMessageIds, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
+import { Action, OwnerAction, AiSpendingError, DomainError, Workflow, WRITING_STYLE_EXTRACTION_PROMPT, TranscriptRetry, requiredContextMessageIds, historyDigest, aiAccess, inPermittedHours, automaticDecision, latestTen, type Message, type SqliteStore } from '@replybot/core';
 import { MediaVariant, ProfileScope, ProfileTransitionInput, OwnerInstructionsInput, ContinuityResetInput, ContactNamesInput, ContactNamesImportInput, DismissAllDraftsInput, DismissStaleDraftsInput, EditMessageInput, DeleteMessageInput, type ClientSnapshot, type ProfileOperation } from '@replybot/core/api';
 import { ProfileRegistry, bounded } from './profiles.ts';
 import { assistantTurn, attention } from './assistant.ts';
@@ -72,7 +72,8 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     if(decision==='none' || flow.groupUnknown(c.id))return;
     let draft;
     try{draft=await generateDraft(c.id,'window-'+message.id+':'+c.workflowVersion,decision==='auto'?'auto_reply':'background');}
-    catch(error){if(error instanceof DomainError && ['stale_workflow','stale_draft','ai_access_denied','model_consent_revoked',
+    catch(error){if(error instanceof AiSpendingError)return;
+      if(error instanceof DomainError && ['stale_workflow','stale_draft','ai_access_denied','model_consent_revoked',
       'draft_awaiting_review','draft_generation_in_progress','contact_draft_limit','account_draft_limit','no_inbound_message'].includes(error.code))return;throw error;}
     if(decision!=='auto' || blocked() || !isCurrent() || whatsapp && whatsapp.snapshot().state!=='connected')return;
     const current=flow.effectiveConversation(c.id);const allowance=options.store.grants(accountId,c.id).find(g=>g.state==='active');
@@ -490,6 +491,16 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
   app.post('/v1/drafts/dismiss-stale', async request => {
     const {requestId} = DismissStaleDraftsInput.parse(request.body);
     return flow.dismissStaleDrafts(requestId);
+  });
+  app.post('/v1/ai-usage/limits', async request => {
+    const {requestId,...limits}=Request.loose().parse(request.body);
+    return options.store.saveAiLimits(accountId,requestId,limits);
+  });
+  app.get('/v1/ai-usage/periods', async () => options.store.aiUsagePeriods(accountId,now()));
+  app.get('/v1/conversations/:id/ai-usage/periods', async request => {
+    const {id}=Id.parse(request.params);
+    flow.conversation(id);
+    return options.store.aiUsagePeriods(accountId,now(),options.store.historyGroup(accountId,id).memberIds);
   });
   app.get('/v1/ai-usage', async () => options.store.aiUsage(accountId));
   app.get('/v1/conversations/:id/ai-usage', async request => {

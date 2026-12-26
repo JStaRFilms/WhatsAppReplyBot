@@ -54,6 +54,23 @@ function fixture(path=':memory:') {
   };
   return {store,flow,state,adapter,message,add,source,identity,service,guard};
 }
+test('spend rejection before ASR fetch releases only the unused reservation for an owner retry',async t=>{
+  const f=fixture(),audio=f.service(),accountId=f.flow.accountId;
+  t.after(()=>{audio.close();f.store.close();});
+  f.store.beginAiCall(accountId,phone,'reply','test');
+  f.store.saveAiLimits(accountId,'set',{warningUsd:null,stopUsd:1});
+  let calls=0;
+  const model=new OpenRouterClient({allowRemote:true,ownerConsent:true,apiKey:'synthetic',
+    usage:{store:f.store,accountId,conversationId:phone},
+    fetcher:async()=>{calls++;return Response.json({text:'Synthetic transcript',usage:{cost:0}});}});
+  await assert.rejects(audio.transcript(f.message,model,f.guard),/ai_cost_unknown/);
+  assert.equal(calls,0);
+  assert.equal(f.store.asrAttempt(f.identity(),f.state.now),undefined);
+  f.store.saveAiLimits(accountId,'disable',{warningUsd:null,stopUsd:null});
+  await audio.transcript(f.message,model,f.guard);
+  assert.equal(calls,1);
+});
+
 function deferred<T>() {
   let resolve:(value:T)=>void=()=>{};
   const promise=new Promise<T>(done=>{resolve=done;});return {promise,resolve};

@@ -65,6 +65,20 @@ export interface HistoryRead {
   statements: Map<string, StatementSync>;
 }
 
+const threshold=z.number().positive().nullable();
+const AiLimits=z.object({warningUsd:threshold,stopUsd:threshold}).strict()
+  .refine(({warningUsd,stopUsd})=>warningUsd===null || stopUsd===null || warningUsd<=stopUsd);
+
+export class AiSpendingError extends DomainError {
+  constructor(code:'ai_monthly_limit'|'ai_cost_unknown') { super(code,429); }
+}
+
+function utcPeriods(at:number) {
+  const date=new Date(at),year=date.getUTCFullYear(),month=date.getUTCMonth();
+  const dayStart=Date.UTC(year,month,date.getUTCDate());
+  return {dayStart,dayEnd:dayStart+86_400_000,monthStart:Date.UTC(year,month,1),monthEnd:Date.UTC(year,month+1,1)};
+}
+
 export class SqliteStore {
   private readonly db: DatabaseSync;
   constructor(path = ':memory:') {
@@ -82,6 +96,10 @@ export class SqliteStore {
         model TEXT NOT NULL, prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER,
         cost_usd REAL CHECK(cost_usd >= 0), PRIMARY KEY(account_id,call_id));
       CREATE INDEX IF NOT EXISTS ai_usage_chat ON ai_usage(account_id,conversation_id);
+      CREATE INDEX IF NOT EXISTS ai_usage_month ON ai_usage(account_id,started_at);
+      CREATE TABLE IF NOT EXISTS ai_limits (
+        account_id TEXT PRIMARY KEY, warning_usd REAL CHECK(warning_usd>0), stop_usd REAL CHECK(stop_usd>0),
+        CHECK(warning_usd<=stop_usd));
       CREATE TABLE IF NOT EXISTS draft_usage (
         account_id TEXT NOT NULL, day INTEGER NOT NULL, conversation_id TEXT NOT NULL,
         attempts INTEGER NOT NULL, background_attempts INTEGER NOT NULL,
@@ -222,6 +240,9 @@ export class SqliteStore {
       }
       return true;
     });
+  }
+  cancelUndispatchedAsr(accountId:string,attemptId:string):void {
+    this.db.prepare("DELETE FROM asr_attempts WHERE account_id=? AND attempt_id=? AND state='reserved'").run(accountId,attemptId);
   }
   unknownAsr(accountId:string,attemptId:string):void {
     this.db.prepare(`UPDATE asr_attempts SET state='unknown',transcript=NULL,provenance=NULL
@@ -1070,8 +1091,13 @@ export class SqliteStore {
   }
   beginAiCall(accountId:string,conversationId:string,purpose:'reply'|'summary'|'asr',model:string) {
     const callId=randomUUID();
-    this.db.prepare(`INSERT INTO ai_usage(account_id,call_id,conversation_id,started_at,purpose,model)
-      VALUES(?,?,?,?,?,?)`).run(accountId,callId,conversationId,Date.now(),purpose,model);
+    // BEGIN IMMEDIATE serializes admission across connections. Commit before the network call.
+    this.transaction(()=>{
+      const at=Date.now();
+      this.assertAiSpending(accountId,at);
+      this.db.prepare(`INSERT INTO ai_usage(account_id,call_id,conversation_id,started_at,purpose,model)
+        VALUES(?,?,?,?,?,?)`).run(accountId,callId,conversationId,at,purpose,model);
+    });
     // Keep an unknown-cost row even if the request times out or the process stops.
     return (usage:{promptTokens:number|null;completionTokens:number|null;totalTokens:number|null;costUsd:number|null})=>{
       this.db.prepare(`UPDATE ai_usage SET prompt_tokens=?,completion_tokens=?,total_tokens=?,cost_usd=?
@@ -1081,11 +1107,60 @@ export class SqliteStore {
     };
   }
 
-  aiUsage(accountId:string,memberIds?:string[]) {
+  private aiLimits(accountId:string) {
+    const row=this.db.prepare('SELECT warning_usd AS warningUsd,stop_usd AS stopUsd FROM ai_limits WHERE account_id=?').get(accountId);
+    return AiLimits.parse(row ?? {warningUsd:null,stopUsd:null});
+  }
+
+  saveAiLimits(accountId:string,requestId:string,input:unknown) {
+    const limits=AiLimits.parse(input);
+    const hash=historyDigest(['ai-limits',limits]);
+    return this.transaction(()=>{
+      const saved=this.request(accountId,requestId);
+      if(saved){
+        if(saved.hash!==hash)throw new DomainError('request_id_conflict');
+        return AiLimits.parse(saved.result);
+      }
+      this.db.prepare(`INSERT INTO ai_limits(account_id,warning_usd,stop_usd) VALUES(?,?,?)
+        ON CONFLICT(account_id) DO UPDATE SET warning_usd=excluded.warning_usd,stop_usd=excluded.stop_usd`)
+        .run(accountId,limits.warningUsd,limits.stopUsd);
+      this.saveRequest(accountId,requestId,hash,limits);
+      return limits;
+    });
+  }
+
+  private aiLimitStatus(limits:z.infer<typeof AiLimits>,month:{knownCostUsd:number|null;unknownCostCalls:number}) {
+    const {warningUsd,stopUsd}=limits;
+    const spent=month.knownCostUsd ?? 0;
+    // Decimal costs can sum one floating-point step below the threshold.
+    const reached=(limit:number|null)=>limit!==null && limit-spent<=Number.EPSILON*spent;
+    const blockedReason=reached(stopUsd) ? 'ai_monthly_limit' :
+      stopUsd!==null && month.unknownCostCalls>0 ? 'ai_cost_unknown' : null;
+    return {...limits,warningReached:reached(warningUsd),blockedReason} as const;
+  }
+
+  assertAiSpending(accountId:string,at:number) {
+    const limits=this.aiLimits(accountId);
+    if(limits.stopUsd===null)return;
+    const {monthStart,monthEnd}=utcPeriods(at);
+    const month=this.aiUsage(accountId,undefined,monthStart,monthEnd);
+    const {blockedReason}=this.aiLimitStatus(limits,month);
+    if(blockedReason)throw new AiSpendingError(blockedReason);
+  }
+
+  aiUsagePeriods(accountId:string,at:number,memberIds?:string[]) {
+    const periods=utcPeriods(at);
+    const today=this.aiUsage(accountId,memberIds,periods.dayStart,periods.dayEnd);
+    const month=this.aiUsage(accountId,memberIds,periods.monthStart,periods.monthEnd);
+    return {...periods,today,month,lifetime:this.aiUsage(accountId,memberIds),
+      ...(memberIds ? {} : {limits:this.aiLimitStatus(this.aiLimits(accountId),month)})};
+  }
+
+  aiUsage(accountId:string,memberIds?:string[],start=Number.MIN_SAFE_INTEGER,end=Number.MAX_SAFE_INTEGER) {
     const rows=this.db.prepare(`SELECT purpose,COUNT(*) AS calls,SUM(cost_usd) AS knownCostUsd,
       COUNT(*)-COUNT(cost_usd) AS unknownCostCalls,SUM(total_tokens) AS reportedTokens
-      FROM ai_usage WHERE account_id=? ${memberIds ? 'AND conversation_id IN (SELECT value FROM json_each(?))' : ''}
-      GROUP BY purpose ORDER BY purpose`).all(accountId,...(memberIds ? [JSON.stringify(memberIds)] : []));
+      FROM ai_usage WHERE account_id=? AND started_at>=? AND started_at<? ${memberIds ? 'AND conversation_id IN (SELECT value FROM json_each(?))' : ''}
+      GROUP BY purpose ORDER BY purpose`).all(accountId,start,end,...(memberIds ? [JSON.stringify(memberIds)] : []));
     const byPurpose=z.array(z.object({purpose:z.enum(['reply','summary','asr']),calls:z.number(),
       knownCostUsd:z.number().nullable(),unknownCostCalls:z.number(),reportedTokens:z.number().nullable()})).parse(rows);
     return {

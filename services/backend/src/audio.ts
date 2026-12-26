@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { AudioTranscript, DomainError, historyDigest, type Message, type Workflow, type AsrSource, type SqliteStore, type AsrProvenance } from '@replybot/core';
+import { AudioTranscript, AiSpendingError, DomainError, historyDigest, type Message, type Workflow, type AsrSource, type SqliteStore, type AsrProvenance } from '@replybot/core';
 
 export const MAX_AUDIO_BYTES=10*1024*1024;
 const PCM_LIMIT=300*16000*2;
@@ -163,6 +163,10 @@ export class AudioService {
             throw new DomainError('audio_attempt_unavailable',409);
           return transcript;
         }catch(error){
+          if(error instanceof AiSpendingError){
+            store.cancelUndispatchedAsr(identity.accountId,attemptId);
+            throw error;
+          }
           store.unknownAsr(identity.accountId,attemptId);
           if(error instanceof DomainError)throw error;
           throw new DomainError('transcription_unknown',502);

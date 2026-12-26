@@ -26,6 +26,8 @@ SQLite `owner_tasks` holds the account and task IDs, canonical chat and contact,
 
 Verify the original event across mapped identities, including restrictions on aliases without their own chat row. Media, status replies, disappearing messages, ambiguous authorship, assistant-written replies and unverifiable evidence are not eligible. A reaction on ordinary text does not change who wrote it.
 
-SQLite `task_source_edits` records the account, chat member, transport ID and sender direction of a scoped WhatsApp edit. Preflight checks all mapped members, even if the edit arrived before the original or could not be decrypted. This marker stores no text and does not change history or AI behavior.
+SQLite `outbox_transports` indexes component positions and transport IDs by account and chat without copying text. Startup indexes older sends once. SQLite triggers maintain the index on writes.
+
+`task_source_restrictions` records the account, chat member, transport ID and sender direction of a scoped WhatsApp edit or a replay with explicit bot metadata. Preflight checks all mapped members, even if the edit arrived before the original or could not be decrypted. This marker stores no text and does not change history or AI behavior.
 
 Erase linked items, including Done items, when the source is edited, deleted, restricted, lost or no longer attributable to the same contact. Recheck on access for changes such as expiry. Reject an old confirmation even if a reassigned chat later returns to its former contact. A reaction, receipt or AI permission change alone is not a source change.

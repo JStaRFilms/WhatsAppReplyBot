@@ -495,7 +495,7 @@ export class WhatsAppAdapter {
     const chat = this.scopedChat(key,target);
     if (!chat) return;
     // Task evidence depends on the original text, even when the replacement cannot be read.
-    if (typeof key.fromMe === 'boolean') this.flow.store.tasks.recordEdit(this.flow.accountId,chat,target.id,key.fromMe);
+    this.flow.store.tasks.restrictSource(this.flow.accountId,chat,target.id,key.fromMe);
     const secret = messageSecret(this.raw(chat,target.id));
     if (!secret?.length) {
       console.warn('WhatsApp secret edit skipped.', { reason: 'missing_message_secret' });
@@ -552,7 +552,7 @@ export class WhatsAppAdapter {
       return 'handled';
     }
     if (protocol && protocol.type !== protocolType.MESSAGE_EDIT) return 'handled';
-    if (typeof key.fromMe === 'boolean') this.flow.store.tasks.recordEdit(this.flow.accountId,chat,target.id,key.fromMe);
+    if (typeof key.fromMe === 'boolean') this.flow.store.tasks.restrictSource(this.flow.accountId,chat,target.id,key.fromMe);
     const edited = normalizeMessageContent(protocol?.editedMessage ?? wrapped?.message);
     const text = edited?.conversation ?? edited?.extendedTextMessage?.text;
     if (!text?.trim() || text.length > 100_000 || edited?.imageMessage || edited?.videoMessage || edited?.documentMessage) return 'handled';
@@ -620,6 +620,9 @@ export class WhatsAppAdapter {
       if(isViewOnce(raw)){this.flow.restrictSource(chat,transportId,'view_once');return false;}
       const {expiresAt:expiry,searchRestricted,activityMedia}=inspectHistoryRaw(encodeMessage(raw));
       // A replay can add restrictions without changing the displayed text or attachment.
+      if (raw.message?.messageContextInfo?.botMetadata && raw.key.fromMe === (existing.direction==='outbound')) {
+        this.flow.store.tasks.restrictSource(this.flow.accountId,existing.conversationId,transportId,raw.key.fromMe);
+      }
       if (searchRestricted && !(activityMedia && partialMessage(existing))
         && (!existing.media || !activityMedia && (existing.media.kind==='audio' || existing.media.kind==='image'))) {
         this.flow.store.saveWaMessage(this.flow.accountId,existing.conversationId,transportId,

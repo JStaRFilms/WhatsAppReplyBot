@@ -488,6 +488,23 @@ function taskInput(m:Message) {
     displayVersion:historyDigest([m.id,m.text,m.editedAt ?? null,m.occurredAt,m.direction,m.authorship])};
 }
 
+test('bot metadata on a replay disqualifies human task evidence without changing history',async t=>{
+  const f=await fixture(t);
+  const event=raw('target',chat,false);
+  await f.upsert([event],'append');
+  const m=f.store.message('a',`wa:${chat}:target`);assert.ok(m);
+  const input=taskInput(m),source=f.store.tasks.source('a',input,now);
+  const task=f.store.tasks.create('a',source,'private',null,now);
+  f.store.tasks.mutate('a',{action:'complete',id:task.id,expectedRevision:0,requestId:'finish-task'},now);
+  await f.upsert([{...event,message:{...event.message,messageContextInfo:{botMetadata:{}}}}],'append');
+  await f.upsert([event],'append');
+  assert.equal(f.store['db'].prepare('SELECT 1 FROM owner_tasks WHERE id=?').get(task.id),undefined);
+  assert.throws(()=>f.store.tasks.source('a',input,now),{code:'task_source_changed'});
+  assert.throws(()=>f.store.tasks.create('a',source,'stale',null,now),{code:'task_source_changed'});
+  assert.deepEqual(f.store.message('a',m.id),m);
+  assert.deepEqual(f.incoming,[]);
+});
+
 test('missing secret erases Done and fences task saves only for the matching sender and chat',async t=>{
   const f=await fixture(t);
   await f.upsert([raw('target',chat,true)],'append');
@@ -498,7 +515,7 @@ test('missing secret erases Done and fences task saves only for the matching sen
   db.prepare('UPDATE owner_tasks SET completed_at=? WHERE id=?').run(now,task.id);
   const edit=secretEdit({remoteJid:chat,id:'target'},{conversation:'Changed'});
   const send=(jid:string,fromMe:boolean)=>f.upsert([{...raw('envelope',jid,fromMe),message:{secretEncryptedMessage:edit}}]);
-  f.store.tasks.recordEdit('b',chat,'target',true);
+  f.store.tasks.restrictSource('b',chat,'target',true);
   await send(foreign,true);await send(chat,false);
   assert.equal(f.store.tasks.get('a',task.id,now)?.completedAt,now);
   await send(chat,true);

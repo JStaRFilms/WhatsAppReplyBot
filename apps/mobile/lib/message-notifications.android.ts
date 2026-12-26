@@ -45,22 +45,28 @@ export function useMessageNotifications() {
     const foreground=AppState.addEventListener('change',state=>{if(state==='active') sync(false);});
     const rotation=Notifications.addPushTokenListener(token=>{if(token.type==='android') sync(false,token.data);});
     const received=Notifications.addNotificationReceivedListener(()=>{void refresh();});
-    const open=async(response:Notifications.NotificationResponse)=>{
+    const alertId=(response:Notifications.NotificationResponse)=>{
       const {content,trigger}=response.notification.request;
-      const id=content.data?.alertId ?? (trigger && 'remoteMessage' in trigger ? trigger.remoteMessage?.data.alertId : undefined);
+      return content.data?.alertId ?? (trigger && 'remoteMessage' in trigger ? trigger.remoteMessage?.data.alertId : undefined);
+    };
+    const handled=(id:string)=>{
+      lastTap.current=id;
+      const saved=Notifications.getLastNotificationResponse();
+      if(saved && alertId(saved)===id)Notifications.clearLastNotificationResponse();
+    };
+    const open=async(response:Notifications.NotificationResponse)=>{
+      const id=alertId(response);
       if (typeof id!=='string' || !z.uuid().safeParse(id).success || id===lastTap.current || id===opening) return;
       opening=id;
       try {
         const {conversationId}=await client.request(route+'/'+id,target);
         if (!active || opening!==id) return;
         router.push({pathname:'/conversation/[id]',params:{id:conversationId}});
-        lastTap.current=id;
-        Notifications.clearLastNotificationResponse();
+        handled(id);
       } catch (error) {
         if (!active || opening!==id) return;
         if (error instanceof ApiError && error.code==='notification_expired') {
-          lastTap.current=id;
-          Notifications.clearLastNotificationResponse();
+          handled(id);
         }
         reportError('Open Chats to find this message.');
       } finally {

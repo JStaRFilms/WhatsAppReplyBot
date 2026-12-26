@@ -12,6 +12,7 @@ test('Android registers after public sign-in, follows one cold tap and clears re
   const expired='cd53f477-c0be-4387-86c9-452cabc34a10';
   const alertId='ad53f477-c0be-4387-86c9-452cabc34a10';
   const response={notification:{request:{content:{data:{alertId}}}}};
+  let saved=response;
   const app={publicAccess:false,status:'online',client:{scope:{},async request(path,schema,body){
     if(body){tokens.push(body.token);return schema.parse({ok:true});}
     if(path.endsWith(expired))throw new ApiError('notification_expired');
@@ -28,8 +29,8 @@ test('Android registers after public sign-in, follows one cold tap and clears re
       getPermissionsAsync:async()=>({granted,status:granted?'granted':'denied',canAskAgain:true}),
       requestPermissionsAsync:async()=>{prompts++;granted=true;return {granted};},getDevicePushTokenAsync:async()=>{reads++;return {data:'first'};},
       addPushTokenListener:listen('rotate'),addNotificationReceivedListener:listen('received'),
-      addNotificationResponseReceivedListener:listen('tap'),getLastNotificationResponse:()=>response,
-      clearLastNotificationResponse:()=>cleared++,
+      addNotificationResponseReceivedListener:listen('tap'),getLastNotificationResponse:()=>saved,
+      clearLastNotificationResponse:()=>{cleared++;saved=null;},
     },
   });
   h.render(useMessageNotifications);h.flush();
@@ -52,9 +53,12 @@ test('Android registers after public sign-in, follows one cold tap and clears re
   assert.deepEqual(opened,['chat']);
   assert.equal(cleared,1);
   const stale={notification:{request:{content:{data:{alertId:expired}}}}};
+  saved=stale;
+  listeners.get('tap')(stale);
+  saved=response; // Expo has stored the newer tap before its JS callback arrives.
+  await flush();
   listeners.get('tap')(stale);await flush();
-  listeners.get('tap')(stale);await flush();
-  assert.equal(cleared,2);assert.equal(errors.length,1);
+  assert.equal(cleared,1);assert.equal(saved,response);assert.equal(errors.length,1);
   cleanup();
   assert.equal(listeners.size,0);
 });

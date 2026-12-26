@@ -1,84 +1,67 @@
 # Otherme roadmap
 
-## Current position
+## What the owner is testing
 
-The final public name is Otherme, published by JStar Studios at jstarstudios.com.
-Owner corrected the earlier Order Me typo. Existing branding remains Otherme.
-The owner requested dedicated release signing from the first APK.
+Otherme is JStar Studios’ personal WhatsApp client. The owner is testing signed
+Android 0.1.5 (version code 6). Public HTTPS sign-in and generic Android push
+notifications run on the VPS. The phone needs neither Metro nor an awake Windows
+PC. Tailscale is a fallback. The Windows launcher remains manual.
 
-Personal WhatsApp pairing, authenticated chats, owner text/photo/voice sends,
-draft review, quotes, reactions, bounded automation, contact exclusions, timed
-cooldown, local composer holds, images/stickers/GIF understanding and incoming
-voice transcription are implemented. Voice's baseline is c9b9c86 with 85 tests,
-Android/web exports and synthetic paid ASR verification. A dedicated signed Android APK and manual Windows launcher are now built;
-133 tests/types and actual signature/archive checks pass. Installation and native
-hardware behavior still need the owner's phone check.
+The daily-driver branch merged in [PR #2](https://github.com/JStaRFilms/WhatsAppReplyBot/pull/2).
+It includes email-first sign-in, a smaller chat header, contact controls, swipe
+and hold for AI pauses, day dividers, private notification previews and portrait
+MP4 playback. A merge does not update the installed app or deploy the service.
 
-## Now
+## Next phone check
 
-The owner requested composer/key/Resume/reaction fixes, broader emoji reactions,
-typing presence and paced two-to-five-message replies. Tasks 14 and 15 implement
-that pass. Existing working message quoting should stay unchanged. Verify actual
-phone reactions, presence visibility and microphone behavior after integration.
+Keep collecting feedback on 0.1.5. When the owner requests the next build,
+use 0.1.6 and the original signing key. Check lock-screen privacy, replacing
+notifications per chat, tapping through to the right account, swipe gestures,
+microphone capture, typing presence and playback on the phone. Synthetic tests
+cannot confirm how Android or the device vendor handles these.
 
-## Next: use it without development tools
-
-The first signed APK and Otherme.cmd are built. The APK has its JS bundle embedded.
-Phone installation and usage testing are the next owner step. The original build
-goal was an installable Android app with its JS bundle embedded, so the phone no
-longer needs Expo Go or Metro. Keep the Windows-hosted service, backend-only key
-and existing pairing/data. Give the owner a single-click start/stop/status entry
-instead of terminal commands. Decide whether startup at Windows sign-in is wanted.
-First-run service address/token setup, persistence, safe reconnect and stopped-PC
-feedback belong in this pass. Windows still must be awake and reachable.
-
-The owner chose Android APK plus a Windows launcher and click-to-start, not
-Windows sign-in startup. Do not add startup entries. Prefer
-local personal-use APK if the available Android toolchain supports it. Cloud build
-would upload source and need separate authorization/Expo credentials. Never put
-OpenRouter keys, owner token, SQLite or WhatsApp session in the APK/build archive.
-Do not silently install a service, add startup entries or alter firewall rules.
-
-## Then: focused UI polish
-
-Owner-led spacing, hierarchy, chat/header/composer interaction and theme polish.
-No parallel UI writer while the current composer pass is active. A separate thread
-can be useful once the daily-use baseline is committed and ownership is clear.
+Keep model keys, owner credentials, SQLite and WhatsApp sessions out of build
+archives. Keep Firebase billing off. Do not change startup or firewall settings
+as part of a client release.
 
 ## Reliability still needing real-device evidence
 
 Delivery/read reconciliation is not complete. Transport acceptance is not proof
-of delivery. Test PC restarts, Wi-Fi changes, foreground/background transitions,
+of delivery. Test service restarts, Wi-Fi changes, foreground/background transitions,
 paired-session recovery and unknown outcomes without blind resend. Native WhatsApp
 typing detection and complete historical sync are not promised. Historical voice
 rows already marked unsupported are not currently rewritten.
 
-## Proposed conversation continuity follow-up
+## Merged work and next steps
 
-The owner requested an [architecture handoff](features/Conversation_Context_and_Writing_Profile.md)
-for durable audio transcripts, an approved global writing profile, ten authentic
-writing examples, growing conversation sessions and token-budgeted compaction.
-It includes implementation order, acceptance checks, a deferred contact-memory
-task and an evidence-based transcription-provider comparison. The companion
-[extraction prompt](features/Writing_Style_Extraction_Prompt.md) preserves the
-owner's supplied template in full. This is planning, not implemented behavior
-or authorization for paid/private-data tests. Coordinate with account-switching
-and UI work rather than overwriting it.
+1. **Daily use.** The Echo launcher and web icons, video viewer priority and
+   owner-confirmed voice transcription retry are merged. Verify linking and
+   relinking across profiles. Video still requires a full download and is
+   limited to 10 MiB MP4 files.
+2. **Spending.** [AI usage](features/AI_Usage.md) shows reported costs by account,
+   chat and purpose for today, this month and recorded history. Missing costs
+   stay unknown. Optional monthly stops block new calls at the threshold or
+   while costs are unknown. The last call can exceed the threshold.
+3. **Memory.** [Conversation continuity](features/Conversation_Context_and_Writing_Profile.md)
+   uses one rolling summary per chat. [Contact memory](features/Contact_Memory.md)
+   stores facts and preferences with evidence the owner can inspect, correct
+   or erase. Using confirmed entries in replies requires separate permission.
+   Session-end suggestions are still in development. Automatic learning is off.
+4. **Contact details.** Add [Insights](features/Contact_Insights_and_Activity_Log.md)
+   alongside Contact memory and Conversation continuity. Keep reply rules as
+   the default view. Show recorded messages by direction and authorship, recent
+   activity without message text, and coverage limits. Do not infer interventions
+   from routine manual sends or edited drafts. Add contact-specific writing
+   style and instructions separately from account profiles.
+5. **Assistant.** Add search, digests, reminders and commitment tracking.
+   Bound delegated tasks by objective, allowed actions and stopping conditions.
+   Hand control back to the owner and report what actually happened.
+6. **Scheduling.** Propose calendar entries and time-zone-aware greetings.
+   Require explicit approval of recipients, timing and content before scheduling.
+7. **Attachments and personalization.** Explore larger videos with bounded
+   storage, stickers, GIF search, documents, camera capture, contact sharing
+   and wallpaper. Raising the video cap alone can exhaust the download budget.
+8. **Feasibility checks.** Assess status publishing, calls and generated media
+   against transport support, privacy and cost before promising them.
 
-## Deferred contact insights
-
-Owner proposed a per-contact page from the avatar/chat-header name, with recorded
-message/authorship counts, human interventions, activity and model spend. First
-[audit available versus missing data](features/Contact_Insights_and_Activity_Log.md),
-agree on what Intercepted means and verify provider-reported usage/cost. Then run
-a UI/UX design pass. Do not invent missing history or costs, collect private logs
-now or add this to the current release gate. This is separate from account profiles.
-
-## Later, not daily-use blockers
-
-Longer-term contact facts/style memory beyond recent transcript examples,
-birthdays/greetings and scheduled recipient lists, calendar proposals,
-completion/follow-up reports, calls/status publishing/full attachment parity,
-GIF search/generated media, secure off-LAN access or hosting. Commercial billing,
-licensing and multi-owner hosting are a separate product, not required to finish
-this personal app. No dates or completion claims for those items.
+Commercial billing, licensing and multi-owner hosting belong to a separate product.

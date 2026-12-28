@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assertReleaseManifest } from '../verify-apk.mjs';
 
-const badging = `package: name='com.jstarstudios.otherme' versionCode='6' versionName='0.1.5'
+const badging = `package: name='com.jstarstudios.otherme' versionCode='7' versionName='0.1.6'
 application-label:'Otherme'
 uses-permission: name='android.permission.INTERNET'
 uses-permission: name='android.permission.POST_NOTIFICATIONS'
@@ -29,7 +29,7 @@ const manifest = `E: manifest (line=2)
 test('release policy accepts the actual aapt element form and rejects the previous version or wrong keyboard mode', () => {
   assert.doesNotThrow(() => assertReleaseManifest(badging, manifest));
   assert.doesNotThrow(() => assertReleaseManifest(badging, manifest.replace('com.jstarstudios.otherme.MainActivity', '.MainActivity')));
-  assert.throws(() => assertReleaseManifest(badging.replace("versionCode='6'", "versionCode='5'"), manifest), /release version/);
+  assert.throws(() => assertReleaseManifest(badging.replace("versionCode='7'", "versionCode='6'"), manifest), /release version/);
   assert.throws(() => assertReleaseManifest(badging, manifest.replace('(type 0x11)0x10', '(type 0x11)0x20')), /adjustResize/);
   assert.throws(() => assertReleaseManifest(badging+'application-debuggable\n', manifest), /debuggable/);
 });

@@ -3,13 +3,13 @@
     "name": "Otherme",
     "slug": "whatsapp-reply-bot",
     "scheme": "replybot",
-    "version": "0.1.5",
+    "version": "0.1.6",
     "icon": "./assets/icon.png",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "com.jstarstudios.otherme",
-      "versionCode": 6,
+      "versionCode": 7,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#131619"

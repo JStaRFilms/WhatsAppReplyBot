@@ -123,11 +123,13 @@ export class WhatsAppAdapter {
     }
     const savedOwner = jidNormalizedUser(state.creds.me?.id);
     // Never let an automatic protocol refresh fall through to a new pairing.
-    if (this.protocolRetryOwner && savedOwner !== this.protocolRetryOwner) {
+    const retryOwner = this.protocolRetryOwner;
+    if (retryOwner && savedOwner !== retryOwner) {
       this.stopped = true;
       this.fail('WhatsApp login changed. Check the saved login and use Link WhatsApp again.');
       return;
     }
+    owner ??= retryOwner;
     const unpaired = () => !state.creds.me && !state.creds.registered;
     const pairing = unpaired() ? { id: this.pairingId ?? randomUUID(), unpaired } : undefined;
     this.pairing = pairing;
@@ -186,13 +188,13 @@ export class WhatsAppAdapter {
       if (this.stopped || this.socket !== socket || generation !== this.generation) return;
       // Pairing can trigger a restart-required close before open or the queued save.
       const me = update.me ?? state.creds.me;
-      if (owner && me && jidNormalizedUser(me.id) !== owner) {
+      if (owner && (me || retryOwner) && jidNormalizedUser(me?.id) !== owner) {
         rejectIdentity('This WhatsApp login belongs to a different number. Scan with the original number or choose “Create profile” in Settings for a different number.');
         return;
       }
       this.credentialsSaved = this.credentialsSaved.then(async () => {
         if (this.stopped || generation !== this.generation) return;
-        if (owner && state.creds.me && jidNormalizedUser(state.creds.me.id) !== owner) return;
+        if (owner && (state.creds.me || retryOwner) && jidNormalizedUser(state.creds.me?.id) !== owner) return;
         await saveCreds();
       }).catch(() => {
         if (!this.stopped && generation === this.generation) this.status = { ...this.status, error: 'WhatsApp credentials could not be saved.' };
@@ -200,6 +202,10 @@ export class WhatsAppAdapter {
     });
     socket.ev.on('connection.update', update => {
       if (this.stopped || this.socket !== socket || generation !== this.generation) return;
+      if (retryOwner && (update.qr || update.isNewLogin)) {
+        rejectIdentity('WhatsApp requested a new login. Check linked devices before using Link WhatsApp.');
+        return;
+      }
       if (update.isNewLogin || update.connection === 'open' || !unpaired()) this.pairing = undefined;
       if (update.isNewLogin && !this.verifiedSocket) this.status = { ...this.status, state: 'connecting', qr: null };
       if (update.qr) {
@@ -210,7 +216,7 @@ export class WhatsAppAdapter {
       if (update.connection === 'open') {
         const me = state.creds.me?.id;
         const owner = jidNormalizedUser(me);
-        if (!directJid(owner)) { rejectIdentity('WhatsApp did not provide a valid owner identity.'); return; }
+        if (!directJid(owner) || (retryOwner && owner !== retryOwner)) { rejectIdentity('WhatsApp did not provide a valid owner identity.'); return; }
         const path = join(this.authDir, 'owner-identity.json');
         try {
           if (existsSync(path)) {

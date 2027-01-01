@@ -212,15 +212,16 @@ test('logout, conflicts and invalid sessions never create an automatic replaceme
   }
 });
 
-function protocolFixture() {
-  let now = 100_000;
-  const f = fixture(true, () => now);
+function protocolFixture(requireLock = true) {
+  let now = 100_000, saves = 0;
+  const f = fixture(requireLock, () => now);
+  if (!requireLock) unlinkSync(join(f.auth, 'owner-identity.json'));
   const sockets: EventEmitter[] = [], versions: number[] = [];
   const creds: { me?: { id: string } } = { me: { id: '456:1@s.whatsapp.net' } };
   const refresh = deferred();
   let revision = 0;
   Object.defineProperties(f.adapter, {
-    loadAuth: { value: async () => ({ state: { creds, keys: {} }, saveCreds: async () => assert.fail('unexpected credential write') }) },
+    loadAuth: { value: async () => ({ state: { creds, keys: {} }, saveCreds: async () => { saves++; } }) },
     loadVersion: { value: async () => {
       if (++revision === 2) await refresh.promise;
       return [2, 3000, revision];
@@ -231,7 +232,7 @@ function protocolFixture() {
       return { ev, end: () => {} };
     } },
   });
-  return { ...f, creds, versions, refresh, fetches: () => revision, advance: (ms: number) => { now += ms; },
+  return { ...f, creds, versions, refresh, saves: () => saves, fetches: () => revision, advance: (ms: number) => { now += ms; },
     current: () => { const socket = sockets.at(-1); assert.ok(socket); return socket; } };
 }
 
@@ -262,6 +263,32 @@ test('paired 405 refreshes once across short opens and transient retries; Link a
     assert.equal(f.adapter.snapshot().state, 'error');
   } finally { await f.adapter.stop(); f.dispose(); }
 });
+
+for (const event of ['qr', 'new login', 'wrong update', 'wrong open']) {
+  test(`paired 405 retry without a lock rejects ${event} before pairing or saving`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = protocolFixture(false); f.refresh.resolve();
+    try {
+      await f.adapter.start(); disconnect(f.current(), 405);
+      t.mock.timers.tick(1000); await flush();
+      assert.equal(f.fetches(), 2);
+      const socket = f.current();
+      if (event === 'qr') socket.emit('connection.update', { qr: 'synthetic-only' });
+      if (event === 'new login') socket.emit('connection.update', { isNewLogin: true });
+      if (event === 'qr' || event === 'new login') assert.equal(f.adapter.snapshot().state, 'error');
+      f.creds.me = { id: '999:1@s.whatsapp.net' };
+      if (event !== 'wrong open') socket.emit('creds.update', { me: f.creds.me });
+      await flush();
+      socket.emit('connection.update', { connection: 'open' });
+      await f.adapter['events'];
+      assert.equal(f.adapter.snapshot().state, 'error');
+      assert.equal(f.adapter.snapshot().qr, null);
+      assert.equal(f.adapter.pairingId, undefined);
+      assert.equal(f.saves(), 0);
+      assert.throws(() => readFileSync(join(f.auth, 'owner-identity.json')), { code: 'ENOENT' });
+    } finally { await f.adapter.stop(); f.dispose(); }
+  });
+}
 
 test('stop cancels 405 backoff and shutdown invalidates an in-flight version refresh', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

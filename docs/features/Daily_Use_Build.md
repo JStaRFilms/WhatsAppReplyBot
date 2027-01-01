@@ -130,10 +130,18 @@ to overwrite an existing account. Keep both input files out of the repository
 and discard them after setup. No WhatsApp data or SQLite schema changes.
 
 Settings sends credentials only to the fixed HTTPS login endpoint. The server
-issues a new random bearer token for each successful login. It stores a digest
-in memory. The app saves the token with the accepted profile in browser session
-storage or native SecureStore. The browser session lasts up to 12 hours and
-the phone session up to 30 days. Restarting the backend ends all public sessions.
+issues a new random bearer token for each successful login. The live backend
+persists token digests, not bearer tokens, separately from WhatsApp profiles.
+The headless service atomically replaces `.runtime/public-sessions.json`
+(mode 0600) on login, revocation and phone registration changes. It contains
+expiry, device type and any registered Firebase token. Keep it private and do
+not restore an older copy, which could undo a sign-out. The service verifies
+the snapshot against the current owner credentials before restoring sessions.
+The app saves the token with the accepted profile in browser session storage
+or native SecureStore. A restart preserves new sessions without extending their
+original expiry (12 hours for browsers, 30 days for phones). Closing the browser
+tab can still clear its session. Changing the owner password invalidates the
+previous sessions. Sessions issued before this upgrade require one more sign-in.
 Use **Sign out** on this device or **Sign out other devices** to revoke every
 other public session. Neither action disconnects WhatsApp or Tailscale.
 
@@ -151,7 +159,8 @@ Sign in with the owner email on Android and allow notifications. The app
 registers its Firebase Cloud Messaging device token with the phone session
 at `POST /v1/android/notifications`. Turning off notifications in Android
 settings clears that registration the next time Otherme comes to the foreground.
-Sign in again after a backend restart, session expiry or revocation.
+The registration follows the phone session across restarts. Sign in again after
+session expiry, revocation or a password reset.
 
 Unreleased: Android opens email sign-in first when signed out. Saved private
 connections remain available under Advanced. In a chat, tap the contact name

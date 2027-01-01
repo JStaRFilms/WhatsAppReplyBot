@@ -42,12 +42,12 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
   onShutdownPhase?: (phase: 'gating' | 'transport' | 'requests' | 'reply-work' | 'workflow' | 'profile-transition' | 'storage' | 'stopped') => void;
   now?: () => number; seed?: boolean; remoteModel?: RemoteModel; accountBackgroundDraftLimit?: number;
   whatsapp?: { authDir: string; requireOwnerLock?: boolean }; allowedOrigins?: string[]; launcher?: { rootId:string; instanceId:string };
-  publicOwner?: OwnerConfig; pushSender?: PushSender }) {
+  publicOwner?: OwnerConfig; publicSessionPath?: string; pushSender?: PushSender }) {
   // Outlast the upstream's usual 90s idle pool, but bound incomplete request bodies.
   // Neither timeout cuts off admitted work during the graceful drain.
   const app = Fastify({ logger: false, bodyLimit: 16384, trustProxy: false, keepAliveTimeout: 95_000, requestTimeout: 120_000 });
   const now = options.now ?? Date.now;
-  const ownerSessions = options.publicOwner && new OwnerSessions(options.publicOwner, now);
+  const ownerSessions = options.publicOwner && new OwnerSessions(options.publicOwner, now, options.publicSessionPath);
   const accountBackgroundDraftLimit = options.accountBackgroundDraftLimit ?? null;
   const accountId = options.accountId ?? (options.whatsapp ? 'whatsapp-owner' : DEMO_ACCOUNT);
   const scope = Object.freeze(ProfileScope.parse(options.profileScope ?? { profileId: 'original', accountId, revision: 0 }));
@@ -144,7 +144,7 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     const origin = request.headers.origin;
     const forwardedIp = request.headers[publicIpHeader];
     if (forwardedIp !== undefined || isPublicHost(request.headers.host)) {
-      if (!ownerSessions) return reply.code(503).send({ error: 'public_auth_unavailable' });
+      if (!ownerSessions?.available) return reply.code(503).send({ error: 'public_auth_unavailable' });
       if (origin !== undefined && origin !== publicOrigin) return reply.code(403).send({ error: 'origin_denied' });
       let path: string;
       try { path = posix.normalize(decodeURIComponent(request.url.split('?', 1)[0] ?? '')); }
@@ -227,6 +227,7 @@ export function createApp(options: { store: SqliteStore; token: string; accountI
     admitted.get(request.id)?.resolve(); admitted.delete(request.id);
   });
   app.setErrorHandler((error, request, reply) => {
+    if (publicPeers.has(request) && !ownerSessions?.available) return reply.code(503).send({ error: 'public_auth_unavailable' });
     if (request.routeOptions.url === '/v1/contact-names/import' && error && typeof error === 'object'
       && 'code' in error && error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') return reply.code(413).send({error:'body_too_large'});
     const route = request.routeOptions.url;

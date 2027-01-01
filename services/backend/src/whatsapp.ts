@@ -54,6 +54,7 @@ export class WhatsAppAdapter {
   private rejectedSocketClosed: Promise<void> | undefined;
   private reconnect: ReturnType<typeof setTimeout> | undefined;
   private reconnectAttempts = 0;
+  private protocolRetryOwner: string | undefined;
   private openedAt = 0;
   private events: Promise<void> = Promise.resolve();
   private preOpenEvents: Array<() => Promise<void>> = [];
@@ -78,10 +79,12 @@ export class WhatsAppAdapter {
     this.status = { ...this.status, state: 'disconnected', qr: null, error: null };
     return this.stop();
   }
-  async start(): Promise<void> {
+  start(): Promise<void> { return this.startConnection(false); }
+  private async startConnection(automatic: boolean): Promise<void> {
     if (this.sealed || this.stopping) throw new DomainError('profile_transition_in_progress', 409);
     if (this.starting) return this.starting;
     if (this.socket && ['connecting','connected','qr'].includes(this.status.state)) return;
+    if (!automatic) this.protocolRetryOwner = undefined;
     this.stopped = false;
     clearTimeout(this.reconnect); this.reconnect = undefined;
     this.starting = this.connect(this.generation);
@@ -94,7 +97,7 @@ export class WhatsAppAdapter {
     this.reconnect = setTimeout(() => {
       this.reconnect = undefined;
       if (this.stopped || this.sealed || generation !== this.generation) return;
-      void this.start().catch(() => {
+      void this.startConnection(true).catch(() => {
         if (!this.stopped && generation === this.generation) this.fail('WhatsApp reconnection failed. Check the saved login and use Connect WhatsApp again.');
       });
     }, delay);
@@ -118,6 +121,15 @@ export class WhatsAppAdapter {
       this.fail('The saved WhatsApp login belongs to a different number. In Settings, choose “Relink this profile” for the original number or “Create profile” for a different number.');
       return;
     }
+    const savedOwner = jidNormalizedUser(state.creds.me?.id);
+    // Never let an automatic protocol refresh fall through to a new pairing.
+    const retryOwner = this.protocolRetryOwner;
+    if (retryOwner && savedOwner !== retryOwner) {
+      this.stopped = true;
+      this.fail('WhatsApp login changed. Check the saved login and use Link WhatsApp again.');
+      return;
+    }
+    owner ??= retryOwner;
     const unpaired = () => !state.creds.me && !state.creds.registered;
     const pairing = unpaired() ? { id: this.pairingId ?? randomUUID(), unpaired } : undefined;
     this.pairing = pairing;
@@ -176,13 +188,13 @@ export class WhatsAppAdapter {
       if (this.stopped || this.socket !== socket || generation !== this.generation) return;
       // Pairing can trigger a restart-required close before open or the queued save.
       const me = update.me ?? state.creds.me;
-      if (owner && me && jidNormalizedUser(me.id) !== owner) {
+      if (owner && (me || retryOwner) && jidNormalizedUser(me?.id) !== owner) {
         rejectIdentity('This WhatsApp login belongs to a different number. Scan with the original number or choose “Create profile” in Settings for a different number.');
         return;
       }
       this.credentialsSaved = this.credentialsSaved.then(async () => {
         if (this.stopped || generation !== this.generation) return;
-        if (owner && state.creds.me && jidNormalizedUser(state.creds.me.id) !== owner) return;
+        if (owner && (state.creds.me || retryOwner) && jidNormalizedUser(state.creds.me?.id) !== owner) return;
         await saveCreds();
       }).catch(() => {
         if (!this.stopped && generation === this.generation) this.status = { ...this.status, error: 'WhatsApp credentials could not be saved.' };
@@ -190,6 +202,10 @@ export class WhatsAppAdapter {
     });
     socket.ev.on('connection.update', update => {
       if (this.stopped || this.socket !== socket || generation !== this.generation) return;
+      if (retryOwner && (update.qr || update.isNewLogin)) {
+        rejectIdentity('WhatsApp requested a new login. Check linked devices before using Link WhatsApp.');
+        return;
+      }
       if (update.isNewLogin || update.connection === 'open' || !unpaired()) this.pairing = undefined;
       if (update.isNewLogin && !this.verifiedSocket) this.status = { ...this.status, state: 'connecting', qr: null };
       if (update.qr) {
@@ -200,7 +216,7 @@ export class WhatsAppAdapter {
       if (update.connection === 'open') {
         const me = state.creds.me?.id;
         const owner = jidNormalizedUser(me);
-        if (!directJid(owner)) { rejectIdentity('WhatsApp did not provide a valid owner identity.'); return; }
+        if (!directJid(owner) || (retryOwner && owner !== retryOwner)) { rejectIdentity('WhatsApp did not provide a valid owner identity.'); return; }
         const path = join(this.authDir, 'owner-identity.json');
         try {
           if (existsSync(path)) {
@@ -221,7 +237,10 @@ export class WhatsAppAdapter {
       if (update.connection === 'close') {
         this.connectionLife.abort(); this.clearPresence(); this.onConnectionLost?.();
         const wasVerified = this.verifiedSocket === socket;
-        if (wasVerified && this.clock() - this.openedAt >= 30000) this.reconnectAttempts = 0;
+        if (wasVerified && this.clock() - this.openedAt >= 30000) {
+          this.reconnectAttempts = 0;
+          this.protocolRetryOwner = undefined;
+        }
         this.socket = undefined; this.verifiedSocket = undefined; this.preOpenEvents = [];
         this.status = { ...this.status, state: 'disconnected', qr: null, error: null };
         const disconnect = Disconnect.safeParse(update.lastDisconnect?.error);
@@ -234,7 +253,11 @@ export class WhatsAppAdapter {
         const transportError = /^(WebSocket Error|Stream Errored)\b/.test(disconnect.data?.message ?? '');
         const transient500 = code === DisconnectReason.badSession && !badSession
           && (wasVerified || transportError || this.reconnectAttempts > 0) && this.reconnectAttempts < 5;
-        if (!conflict && (transient500 || code !== undefined && recoverableDisconnects.has(code) || !update.lastDisconnect?.error)) {
+        if (code === 405 && !conflict && !badSession && !this.protocolRetryOwner
+          && directJid(savedOwner) && jidNormalizedUser(state.creds.me?.id) === savedOwner) {
+          this.protocolRetryOwner = savedOwner;
+          this.scheduleReconnect(generation);
+        } else if (!conflict && (transient500 || code !== undefined && recoverableDisconnects.has(code) || !update.lastDisconnect?.error)) {
           this.scheduleReconnect(generation);
         } else {
           console.warn('WhatsApp connection closed.', { code: code ?? null, conflict });

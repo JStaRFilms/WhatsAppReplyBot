@@ -136,7 +136,11 @@ The headless service atomically replaces `.runtime/public-sessions.json`
 (mode 0600) on login, revocation and phone registration changes. It contains
 expiry, device type and any registered Firebase token. Keep it private and do
 not restore an older copy, which could undo a sign-out. The service verifies
-the snapshot against the current owner credentials before restoring sessions.
+the snapshot against the current owner credentials and requires a durable write
+before restoring sessions. A failed sign-out returns an error, not confirmation.
+If the volume becomes read-only, stop the service and invalidate the snapshot
+before restarting on repaired storage. Replacing the owner password also
+invalidates sessions. Never restore a pre-failure session file.
 The app saves the token with the accepted profile in browser session storage
 or native SecureStore. A restart preserves new sessions without extending their
 original expiry (12 hours for browsers, 30 days for phones). Closing the browser

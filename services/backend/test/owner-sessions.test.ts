@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { SqliteStore } from '@replybot/core';
 import { OwnerSessions, makeOwnerConfig, publicOrigin } from '../src/owner-auth.ts';
 import { createApp } from '../src/server.ts';
@@ -76,6 +76,39 @@ test('phone transfer, removal and both revocations survive restart without priva
   assert.equal(restart().authenticate(second.bearer), undefined);
   notify(restart());
   assert.equal(sent.length, 2);
+});
+
+test('a read-only session directory cannot restore authorization or push after failed logout', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, async t => {
+  const path = fixture(t);
+  const sessions = new OwnerSessions(config, Date.now, path);
+  const phone = await login(sessions, 'phone');
+  sessions.registerPhone(phone.key, 'synthetic-firebase-registration');
+  chmodSync(dirname(path), 0o500);
+  try {
+    assert.throws(() => sessions.logout(phone.key), /public_auth_unavailable/);
+    const restarted = new OwnerSessions(config, Date.now, path);
+    assert.equal(restarted.authenticate(phone.bearer), undefined);
+    let pushes = 0;
+    restarted.notify('test', { title: 'test', body: 'test' }, async () => { pushes++; });
+    assert.equal(pushes, 0);
+  } finally { chmodSync(dirname(path), 0o700); }
+  assert.equal(new OwnerSessions(config, Date.now, path).authenticate(phone.bearer), undefined);
+});
+
+test('a browser logout prunes expired phone registrations from disk', async t => {
+  const path = fixture(t);
+  let now = Date.now();
+  const sessions = new OwnerSessions(config, () => now, path);
+  const phone = await login(sessions, 'phone');
+  const push = 'synthetic-expired-registration';
+  sessions.registerPhone(phone.key, push);
+  now += 719 * hour;
+  const browser = await login(sessions, 'browser');
+  now += hour;
+  sessions.logout(browser.key);
+  assert.ok(!readFileSync(path, 'utf8').includes(push));
 });
 
 test('public sessions follow the active profile, never grant private access and fail closed on write failure', async t => {

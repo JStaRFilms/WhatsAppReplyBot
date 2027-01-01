@@ -1,6 +1,6 @@
 import type { Preview, PushSender } from './android-push.ts';
 import { createHash, createHmac, randomUUID, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
-import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isIP, SocketAddress } from 'node:net';
 import { dirname } from 'node:path';
 import { z } from 'zod';
@@ -84,6 +84,8 @@ export class OwnerSessions {
       for (const [key, record] of records) {
         if (record.expiry > at) this.sessions.set(key, record);
       }
+      // Never restore authorization or push delivery from a read-only store.
+      this.persist();
     } catch {
       this.sessions.clear();
       this.unavailable = true;
@@ -101,6 +103,8 @@ export class OwnerSessions {
     if (!this.path) return;
     const temp = this.path + '.' + randomUUID();
     try {
+      const now = this.now();
+      for (const [key, session] of this.sessions) if (session.expiry <= now) this.sessions.delete(key);
       const records = [...this.sessions];
       const data = JSON.stringify({ mac: this.mac(records).toString('hex'), records });
       writeFileSync(temp, data, { mode: 0o600, flag: 'wx', flush: true });
@@ -111,7 +115,20 @@ export class OwnerSessions {
       this.sessions.clear();
       this.unavailable = true;
       // If storage is full, dropping the old snapshot can still prevent stale revocations on restart.
-      try { unlinkSync(this.path); } catch { /* Storage may be read-only. */ }
+      try { unlinkSync(this.path); } catch {
+        // A non-writable directory can still contain a writable snapshot. Invalidate
+        // it in place so restoring directory permissions cannot revive old sessions.
+        try {
+          const fd = openSync(this.path, constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+          try {
+            const file = fstatSync(fd);
+            if (file.isFile() && file.nlink === 1 && !(file.mode & 0o077)) {
+              ftruncateSync(fd, 0);
+              fsyncSync(fd);
+            }
+          } finally { closeSync(fd); }
+        } catch { /* Fully read-only storage requires operator recovery. */ }
+      }
       try { unlinkSync(temp); } catch { /* Best effort only. */ }
       throw new Error('public_auth_unavailable');
     }

@@ -212,6 +212,89 @@ test('logout, conflicts and invalid sessions never create an automatic replaceme
   }
 });
 
+function protocolFixture() {
+  let now = 100_000;
+  const f = fixture(true, () => now);
+  const sockets: EventEmitter[] = [], versions: number[] = [];
+  const creds: { me?: { id: string } } = { me: { id: '456:1@s.whatsapp.net' } };
+  const refresh = deferred();
+  let revision = 0;
+  Object.defineProperties(f.adapter, {
+    loadAuth: { value: async () => ({ state: { creds, keys: {} }, saveCreds: async () => assert.fail('unexpected credential write') }) },
+    loadVersion: { value: async () => {
+      if (++revision === 2) await refresh.promise;
+      return [2, 3000, revision];
+    } },
+    makeSocket: { value: ({ version }: { version: [number, number, number] }) => {
+      versions.push(version[2]);
+      const ev = new EventEmitter(); sockets.push(ev);
+      return { ev, end: () => {} };
+    } },
+  });
+  return { ...f, creds, versions, refresh, fetches: () => revision, advance: (ms: number) => { now += ms; },
+    current: () => { const socket = sockets.at(-1); assert.ok(socket); return socket; } };
+}
+
+test('paired 405 refreshes once across short opens and transient retries; Link and stable connections renew the budget', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = protocolFixture(); f.refresh.resolve();
+  try {
+    await f.adapter.start();
+    disconnect(f.current(), 405);
+    t.mock.timers.tick(999); await flush(); assert.deepEqual(f.versions, [1]);
+    t.mock.timers.tick(1); await flush(); assert.deepEqual(f.versions, [1, 2]);
+    f.current().emit('connection.update', { connection: 'open' });
+    disconnect(f.current(), 405);
+    t.mock.timers.tick(60_000); await flush();
+    assert.deepEqual(f.versions, [1, 2]);
+    assert.equal(f.adapter.snapshot().state, 'error');
+    assert.match(f.adapter.snapshot().error ?? '', /405.*Link WhatsApp/);
+    await f.adapter.start();
+    disconnect(f.current(), 405);
+    t.mock.timers.tick(1000); await flush(); assert.deepEqual(f.versions, [1, 2, 3, 4]);
+    f.current().emit('connection.update', { connection: 'open' });
+    f.adapter.requireReady(); f.advance(30_000);
+    disconnect(f.current(), 405);
+    t.mock.timers.tick(1000); await flush(); assert.deepEqual(f.versions, [1, 2, 3, 4, 5]);
+    disconnect(f.current(), DisconnectReason.connectionLost);
+    t.mock.timers.tick(2000); await flush(); assert.deepEqual(f.versions, [1, 2, 3, 4, 5, 5]);
+    disconnect(f.current(), 405);
+    assert.equal(f.adapter.snapshot().state, 'error');
+  } finally { await f.adapter.stop(); f.dispose(); }
+});
+
+test('stop cancels 405 backoff and shutdown invalidates an in-flight version refresh', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = protocolFixture();
+  try {
+    await f.adapter.start(); disconnect(f.current(), 405);
+    await f.adapter.stop(); t.mock.timers.tick(60_000); await flush();
+    assert.equal(f.fetches(), 1);
+  } finally { f.refresh.resolve(); await f.adapter.stop(); f.dispose(); }
+  const g = protocolFixture();
+  try {
+    await g.adapter.start(); disconnect(g.current(), 405);
+    t.mock.timers.tick(1000); await flush(); assert.equal(g.fetches(), 2);
+    const closing = g.adapter.quiesce(); g.refresh.resolve(); await closing;
+    assert.deepEqual(g.versions, [1]); assert.equal(g.adapter.snapshot().state, 'disconnected');
+  } finally { g.refresh.resolve(); await g.adapter.stop(); g.dispose(); }
+});
+
+test('405 cannot override conflict, bad session, or missing or mismatched saved identity', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const reason of ['conflict', 'bad-session', 'missing', 'changed']) {
+    const f = protocolFixture(); f.refresh.resolve();
+    try {
+      await f.adapter.start(); disconnect(f.current(), 405, reason);
+      if (reason === 'missing') delete f.creds.me;
+      if (reason === 'changed') f.creds.me = { id: '999:1@s.whatsapp.net' };
+      t.mock.timers.tick(60_000); await flush();
+      assert.deepEqual(f.versions, [1]); assert.equal(f.fetches(), 1);
+      assert.equal(f.adapter.snapshot().state, 'error'); assert.equal(f.adapter.pairingId, undefined);
+    } finally { await f.adapter.stop(); f.dispose(); }
+  }
+});
+
 test('adapter passes fetched WA Web version, caches it across reconnects, and invalidates cache on 405', async () => {
   const f = fixture();
   const seenVersions: unknown[] = [];

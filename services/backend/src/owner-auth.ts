@@ -1,7 +1,8 @@
 import type { Preview, PushSender } from './android-push.ts';
 import { createHash, createHmac, randomUUID, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isIP, SocketAddress } from 'node:net';
+import { dirname } from 'node:path';
 import { z } from 'zod';
 
 export const publicOrigin = 'https://otherme.jstarstudios.com';
@@ -50,11 +51,19 @@ const maxFailures = 30;
 const maxSessions = 64;
 const duration = { browser: 12 * 60 * minute, phone: 30 * 24 * 60 * minute };
 
+const hexDigest = z.string().regex(/^[a-f0-9]{64}$/);
+const sessionRecord = z.object({
+  expiry: z.number().int().positive(), device: loginInput.shape.device,
+  pushToken: z.string().min(20).max(4096).optional(),
+}).strict();
+const snapshot = z.object({
+  mac: hexDigest, records: z.array(z.tuple([hexDigest, sessionRecord])).max(maxSessions),
+}).strict();
+
 export class OwnerSessions {
-  // Expiry is absolute. Restarts clear sessions and rate limits.
-  private readonly sessions = new Map<string, {
-    expiry: number; device: 'browser'|'phone'; pushToken?: string;
-  }>();
+  private readonly sessions = new Map<string, z.infer<typeof sessionRecord>>();
+  private unavailable = false;
+  get available() { return !this.unavailable; }
   private readonly tagKey=randomBytes(32);
   private readonly alerts = new Map<string, string>();
   private readonly ipFailures = new Map<string, number>();
@@ -62,9 +71,54 @@ export class OwnerSessions {
   private resetAt = 0;
   private verifying = false;
 
-  constructor(private readonly config: OwnerConfig, private readonly now: () => number) {}
+  constructor(private readonly config: OwnerConfig, private readonly now: () => number, private readonly path?: string) {
+    if (!path) return;
+    try {
+      const file = lstatSync(path, { throwIfNoEntry: false });
+      if (!file) return;
+      if (!file.isFile() || (file.mode & 0o077) || file.size > 2_000_000) throw new Error();
+      const { mac, records } = snapshot.parse(JSON.parse(readFileSync(path, 'utf8')));
+      // A new credential generation starts empty, as does a tampered snapshot.
+      if (!timingSafeEqual(Buffer.from(mac, 'hex'), this.mac(records))) return;
+      const at = now();
+      for (const [key, record] of records) {
+        if (record.expiry > at) this.sessions.set(key, record);
+      }
+    } catch {
+      this.sessions.clear();
+      this.unavailable = true;
+    }
+  }
+
+  private mac(records: z.infer<typeof snapshot>['records']) {
+    const { email, salt, hash } = this.config;
+    return createHmac('sha256', Buffer.from(hash, 'hex'))
+      .update(JSON.stringify(['owner-sessions-v1', email, salt, records])).digest();
+  }
+
+  // Single writer. Never acknowledge a mutation before the replacement is durable.
+  private persist() {
+    if (!this.path) return;
+    const temp = this.path + '.' + randomUUID();
+    try {
+      const records = [...this.sessions];
+      const data = JSON.stringify({ mac: this.mac(records).toString('hex'), records });
+      writeFileSync(temp, data, { mode: 0o600, flag: 'wx', flush: true });
+      renameSync(temp, this.path);
+      const dir = openSync(dirname(this.path), 'r');
+      try { fsyncSync(dir); } finally { closeSync(dir); }
+    } catch {
+      this.sessions.clear();
+      this.unavailable = true;
+      // If storage is full, dropping the old snapshot can still prevent stale revocations on restart.
+      try { unlinkSync(this.path); } catch { /* Storage may be read-only. */ }
+      try { unlinkSync(temp); } catch { /* Best effort only. */ }
+      throw new Error('public_auth_unavailable');
+    }
+  }
 
   async login(input: z.infer<typeof loginInput>, ip: string) {
+    if (this.unavailable) throw new Error('public_auth_unavailable');
     // Each verification costs about 128 MiB. Do not accumulate a queue.
     if (this.verifying) return { retryAfter: 1 };
     const at = this.now();
@@ -86,6 +140,7 @@ export class OwnerSessions {
         this.ipFailures.set(ip, failures + 1);
         return {};
       }
+      if (this.unavailable) throw new Error('public_auth_unavailable');
       const issuedAt = this.now();
       for (const [key, session] of this.sessions) if (session.expiry <= issuedAt) this.sessions.delete(key);
       if (this.sessions.size >= maxSessions) {
@@ -94,6 +149,7 @@ export class OwnerSessions {
       }
       const token = randomBytes(32).toString('base64url');
       this.sessions.set(digest(token).toString('hex'), {expiry:issuedAt + duration[input.device],device:input.device});
+      this.persist();
       return { token };
     } finally { this.verifying = false; }
   }
@@ -114,6 +170,7 @@ export class OwnerSessions {
     for (const other of this.sessions.values()) if (other.pushToken===token) delete other.pushToken;
     if (token) session.pushToken=token;
     else delete session.pushToken;
+    this.persist();
     return true;
   }
 
@@ -134,9 +191,10 @@ export class OwnerSessions {
 
   alertTarget(alertId:string) { return this.alerts.get(alertId); }
 
-  logout(key: string) { this.sessions.delete(key); }
+  logout(key: string) { this.sessions.delete(key); this.persist(); }
 
   logoutOthers(key: string) {
     for (const other of this.sessions.keys()) if (other !== key) this.sessions.delete(other);
+    this.persist();
   }
 }

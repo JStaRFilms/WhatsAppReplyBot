@@ -60,7 +60,9 @@ const replyClient = (conversationId:string,audioModel?:string) => new OpenRouter
 const publicOwner = readOwnerConfig();
 const firebaseKey=join(runtime,'firebase-messaging.json');
 const app = createApp({ store, token, accountId, profileScope,
-  ...(live && headless && existsSync(firebaseKey) ? {pushSender:firebaseSender(firebaseKey)} : {}), ...(publicOwner ? { publicOwner } : {}),
+  ...(live && headless && existsSync(firebaseKey) ? {pushSender:firebaseSender(firebaseKey)} : {}),
+  ...(publicOwner ? { publicOwner } : {}),
+  ...(live && headless ? { publicSessionPath: join(runtime, 'public-sessions.json') } : {}),
   ...(accountBackgroundDraftLimit === undefined ? {} : {accountBackgroundDraftLimit}),
   ...(registry ? { profiles: { registry, activation, ...(owningLauncher ? { onQuiesced: operation => notifyQuiesced(operation.requestId) } : {}) } } : {}),
   launcher:{rootId,instanceId}, headless,

@@ -153,6 +153,14 @@ only after the backend rejects anonymous and private-token public requests.
 Verify the private fallback before and after the change. To roll back, restore
 the Caddy test response and reload Caddy.
 
+## WhatsApp connection recovery
+
+If WhatsApp rejects the protocol version (405) for a saved, paired account,
+Otherme discards the cached version and retries the connection once after
+backoff. A second rejection stops the retry. Choose **Link WhatsApp** to try
+again. Thirty seconds of verified connectivity also renews the retry budget.
+This does not resend a message, replace a pairing or bypass an identity error.
+
 ## Android message alerts (0.1.5, version code 6)
 
 Sign in with the owner email on Android and allow notifications. The app
